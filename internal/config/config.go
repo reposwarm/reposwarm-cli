@@ -41,6 +41,9 @@ type Config struct {
 	APIToken     string `json:"apiToken"`
 	Region       string `json:"region"`
 	DefaultModel string `json:"defaultModel"`
+	// ModelChosen is true when the user set DefaultModel on purpose (see
+	// ChosenModel). Only then is it sent with each run.
+	ModelChosen  bool   `json:"modelChosen,omitempty"`
 	ChunkSize    int    `json:"chunkSize"`
 	OutputFormat string `json:"outputFormat"`
 
@@ -96,6 +99,33 @@ func (c *Config) EffectiveDynamoDBTable() string {
 func (c *Config) EffectiveModel() string {
 	if c.DefaultModel != "" { return c.DefaultModel }
 	return DefaultModelID
+}
+
+// builtInDefaultModels are the values a CLI release saved as defaultModel by
+// itself, without the user asking: the DefaultConfig value of v1.3.186 and
+// earlier (us.anthropic.claude-sonnet-4-6), the current DefaultModelID, and
+// what 'config provider set' turned those into when switching provider.
+var builtInDefaultModels = map[string]bool{
+	DefaultModelID:                   true,
+	"us.anthropic.claude-sonnet-5-5": true,
+	"us.anthropic.claude-sonnet-4-6": true,
+	"claude-sonnet-4-6":              true,
+}
+
+// ChosenModel returns the model to send with a run or an ask, or "" when the
+// user has not chosen one, so the worker uses its own model.
+//
+// A saved defaultModel counts as chosen when ModelChosen is set (written by
+// 'config model set', 'config set defaultModel', provider setup with a model,
+// 'config provider set --model'). A config saved before ModelChosen existed
+// has no marker: its defaultModel counts as chosen unless it is one of the
+// values a release saved by itself (builtInDefaultModels).
+func (c *Config) ChosenModel() string {
+	m := strings.TrimSpace(c.DefaultModel)
+	if m == "" || (!c.ModelChosen && builtInDefaultModels[m]) {
+		return ""
+	}
+	return m
 }
 
 func (c *Config) EffectiveTemporalPort() string {
@@ -228,10 +258,19 @@ func Set(cfg *Config, key, value string) error {
 	case "region":
 		cfg.Region = value
 	case "defaultModel":
+		if strings.TrimSpace(value) == "" {
+			// Reset: no model is sent, the worker uses its own.
+			cfg.DefaultModel, cfg.ModelChosen = "", false
+			return nil
+		}
+		value, err := NormalizeModelInput(value, cfg.EffectiveProvider())
+		if err != nil {
+			return fmt.Errorf("defaultModel: %w", err)
+		}
 		if reason := RetiredModelReason(value); reason != "" {
 			return fmt.Errorf("defaultModel: %s (current: %s)", reason, DefaultModelID)
 		}
-		cfg.DefaultModel = value
+		cfg.DefaultModel, cfg.ModelChosen = value, true
 	case "chunkSize":
 		var n int
 		if _, err := fmt.Sscanf(value, "%d", &n); err != nil {
@@ -284,6 +323,14 @@ func Set(cfg *Config, key, value string) error {
 	case "proxyKey":
 		cfg.ProviderConfig.ProxyKey = value
 	case "smallModel":
+		if strings.TrimSpace(value) != "" {
+			var err error
+			if value, err = NormalizeModelInput(value, cfg.EffectiveProvider()); err != nil {
+				return fmt.Errorf("smallModel: %w", err)
+			}
+		} else {
+			value = ""
+		}
 		if reason := RetiredModelReason(value); reason != "" {
 			return fmt.Errorf("smallModel: %s (current: %s)", reason, DefaultSmallModel(cfg.EffectiveProvider()))
 		}

@@ -13,15 +13,8 @@ import (
 // the user's config.
 func savedModelChecks(cfg *config.Config) []checkResult {
 	var results []checkResult
-	if reason := config.RetiredModelReason(cfg.DefaultModel); reason != "" {
-		results = append(results, checkResult{"Model: defaultModel", "fail",
-			fmt.Sprintf("saved model %s. Fix: reposwarm config model set sonnet --sync", reason)})
-	}
-	if reason := config.RetiredModelReason(cfg.ProviderConfig.SmallModel); reason != "" {
-		results = append(results, checkResult{"Model: smallModel", "fail",
-			fmt.Sprintf("saved small model %s. Fix: reposwarm config set smallModel %s",
-				reason, config.DefaultSmallModel(cfg.EffectiveProvider()))})
-	}
+	// Pins first: while a stale pin exists, 'config model set <alias>' resolves
+	// to it and fails, so the pin fix has to come before the defaultModel fix.
 	aliases := make([]string, 0, len(cfg.ProviderConfig.ModelPins))
 	for alias := range cfg.ProviderConfig.ModelPins {
 		aliases = append(aliases, alias)
@@ -32,6 +25,15 @@ func savedModelChecks(cfg *config.Config) []checkResult {
 			results = append(results, checkResult{"Model: pin " + alias, "fail",
 				fmt.Sprintf("pinned model %s. Fix: reposwarm config model pin", reason)})
 		}
+	}
+	if reason := config.RetiredModelReason(cfg.DefaultModel); reason != "" {
+		results = append(results, checkResult{"Model: defaultModel", "fail",
+			fmt.Sprintf("saved model %s. Fix: reposwarm config model set sonnet --sync", reason)})
+	}
+	if reason := config.RetiredModelReason(cfg.ProviderConfig.SmallModel); reason != "" {
+		results = append(results, checkResult{"Model: smallModel", "fail",
+			fmt.Sprintf("saved small model %s. Fix: reposwarm config set smallModel %s",
+				reason, config.DefaultSmallModel(cfg.EffectiveProvider()))})
 	}
 	return results
 }

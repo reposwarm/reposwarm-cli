@@ -33,7 +33,9 @@ Examples:
 
 			cfg, _ := config.Load()
 			if model == "" {
-				model = cfg.DefaultModel
+				// Only a model the user chose; otherwise none is sent and
+				// the worker uses its own (Config.ChosenModel).
+				model = cfg.ChosenModel()
 			}
 			if chunkSize == 0 {
 				chunkSize = cfg.ChunkSize

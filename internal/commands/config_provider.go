@@ -215,15 +215,23 @@ Examples:
 				cfg.ProviderConfig.ProxyKey = proxyKey
 			}
 
-			// Resolve model
-			if model == "" {
+			// Resolve model. A model given by flag or at the prompt is the
+			// user's choice and is sent with each run; the "sonnet" fallback
+			// is not (see Config.ChosenModel).
+			modelChosen := model != ""
+			if modelChosen {
+				var err error
+				if model, err = config.NormalizeModelInput(model, config.Provider(provider)); err != nil {
+					return fmt.Errorf("%w (aliases: %s)", err, aliasList())
+				}
+			} else {
 				model = "sonnet"
 			}
 			resolved := config.ResolveModel(model, config.Provider(provider), nil)
 			if reason := config.RetiredModelReason(resolved); reason != "" {
 				return fmt.Errorf("model %s (aliases: %s)", reason, aliasList())
 			}
-			cfg.DefaultModel = resolved
+			cfg.DefaultModel, cfg.ModelChosen = resolved, modelChosen
 
 			// Clear old pins from different provider, then optionally re-pin
 			if !pin {
@@ -266,6 +274,7 @@ Examples:
 			client, clientErr := getClient()
 			inferenceOK := false
 			workerRestarted := false
+			var syncErrs []string // worker env values that were not written
 
 			// For Docker Compose installs, write worker env to worker.env file
 			cfgLocal, cfgErr := config.Load()
@@ -274,6 +283,7 @@ Examples:
 				if composeDir != "" {
 					workerEnvPath := filepath.Join(composeDir, "worker.env")
 					if err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider); err != nil {
+						syncErrs = append(syncErrs, fmt.Sprintf("%s: %v", workerEnvPath, err))
 						if !flagJSON {
 							output.F.Warning(fmt.Sprintf("Could not write worker.env: %v", err))
 						}
@@ -319,6 +329,7 @@ Examples:
 						body := map[string]string{"value": v}
 						var resp any
 						if err := client.Put(ctx(), "/workers/worker-1/env/"+k, body, &resp); err != nil {
+							syncErrs = append(syncErrs, fmt.Sprintf("%s: %v", k, err))
 							if !flagJSON {
 								output.F.Warning(fmt.Sprintf("Could not set worker env %s: %v", k, err))
 							}
@@ -410,7 +421,17 @@ Examples:
 				return fmt.Errorf("saving config: %w", err)
 			}
 
+			syncErr := error(nil)
+			if len(syncErrs) > 0 {
+				sort.Strings(syncErrs)
+				syncErr = fmt.Errorf("worker env not updated (%d of %d values failed: %s); local config was saved but the worker was not fully updated. Retry: reposwarm config provider setup",
+					len(syncErrs), len(workerVars), strings.Join(syncErrs, "; "))
+			}
+
 			if flagJSON {
+				if syncErr != nil {
+					return syncErr
+				}
 				return output.JSON(map[string]any{
 					"provider":       provider,
 					"model":          resolved,
@@ -436,6 +457,9 @@ Examples:
 			}
 			fmt.Println()
 
+			if syncErr != nil {
+				return syncErr
+			}
 			if clientErr == nil {
 				output.Successf("Worker env vars synced (%d vars)", len(workerVars))
 				if !workerRestarted {
@@ -506,7 +530,12 @@ func newProviderSetCmd() *cobra.Command {
 			// Re-resolve default model for new provider
 			if setModel != "" {
 				// User explicitly set a model — resolve it
-				cfg.DefaultModel = config.ResolveModel(setModel, config.Provider(provider), cfg.ProviderConfig.ModelPins)
+				input, err := config.NormalizeModelInput(setModel, config.Provider(provider))
+				if err != nil {
+					return fmt.Errorf("%w (aliases: %s)", err, aliasList())
+				}
+				cfg.DefaultModel = config.ResolveModel(input, config.Provider(provider), cfg.ProviderConfig.ModelPins)
+				cfg.ModelChosen = true
 				if reason := config.RetiredModelReason(cfg.DefaultModel); reason != "" {
 					return fmt.Errorf("model %s (aliases: %s)", reason, aliasList())
 				}

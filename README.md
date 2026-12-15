@@ -743,7 +743,7 @@ Set via `reposwarm config set <key> <value>`:
 | `apiUrl` | `http://localhost:3000/v1` | API server URL |
 | `apiToken` | — | Bearer token |
 | `region` | `us-east-1` | AWS region |
-| `defaultModel` | `claude-sonnet-5-5` | Default LLM model (mapped to its Bedrock ID on Bedrock) |
+| `defaultModel` | — (worker's own model) | Model sent with each run. Sent only once you choose one (`config model set`, `config set defaultModel`, `config provider setup --model`); until then the worker uses its own `ANTHROPIC_MODEL`. `config set defaultModel ""` goes back to that |
 | `chunkSize` | `10` | Files per investigation chunk |
 | `installDir` | `~/.reposwarm` | Local installation directory |
 | `temporalPort` | `7233` | Temporal gRPC port |

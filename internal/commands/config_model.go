@@ -38,18 +38,21 @@ Examples:
   reposwarm config model set sonnet --sync`,
 		Args: friendlyExactArgs(1, "reposwarm config model set <alias|model-id>\n\nAliases: sonnet, opus, haiku, fable, sonnet-4.6, opus-4.6\n\nExample:\n  reposwarm config model set opus"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			input := args[0]
 			cfg, err := config.Load()
 			if err != nil {
 				return err
 			}
 
 			provider := cfg.EffectiveProvider()
+			input, err := config.NormalizeModelInput(args[0], provider)
+			if err != nil {
+				return fmt.Errorf("%w (aliases: %s; to stop sending a model and use the worker's own: reposwarm config set defaultModel \"\")", err, aliasList())
+			}
 			resolved := config.ResolveModel(input, provider, cfg.ProviderConfig.ModelPins)
 			if reason := config.RetiredModelReason(resolved); reason != "" {
 				return fmt.Errorf("model %s (aliases: %s; a stale pin is fixed by 'reposwarm config model pin')", reason, aliasList())
 			}
-			cfg.DefaultModel = resolved
+			cfg.DefaultModel, cfg.ModelChosen = resolved, true
 
 			if err := config.Save(cfg); err != nil {
 				return err
@@ -57,11 +60,8 @@ Examples:
 
 			// Sync to worker env
 			if syncWorker {
-				client, err := getClient()
-				if err == nil {
-					body := map[string]string{"value": resolved}
-					var resp any
-					client.Put(ctx(), "/workers/worker-1/env/ANTHROPIC_MODEL", body, &resp)
+				if err := syncWorkerModel(resolved); err != nil {
+					return fmt.Errorf("worker env not updated: %w (local config was saved with model %s; retry: reposwarm config model set %s --sync)", err, resolved, input)
 				}
 			}
 
@@ -90,6 +90,16 @@ Examples:
 
 	cmd.Flags().BoolVar(&syncWorker, "sync", false, "Also update worker env var")
 	return cmd
+}
+
+// syncWorkerModel sets ANTHROPIC_MODEL in the worker env through the API.
+func syncWorkerModel(model string) error {
+	client, err := getClient()
+	if err != nil {
+		return err
+	}
+	var resp any
+	return client.Put(ctx(), "/workers/worker-1/env/ANTHROPIC_MODEL", map[string]string{"value": model}, &resp)
 }
 
 func newModelShowCmd() *cobra.Command {

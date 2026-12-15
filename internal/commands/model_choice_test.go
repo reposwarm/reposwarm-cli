@@ -1,0 +1,217 @@
+package commands
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/reposwarm/reposwarm-cli/internal/config"
+)
+
+// recordingServer answers every request (PUTs with putStatus) and keeps the
+// JSON body of each POST /investigate/single.
+type recordingServer struct {
+	mu     sync.Mutex
+	bodies []map[string]any
+	puts   []string
+}
+
+func newRecordingServer(t *testing.T, putStatus int, cfg map[string]any) *recordingServer {
+	t.Helper()
+	rs := &recordingServer{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		rs.mu.Lock()
+		defer rs.mu.Unlock()
+		switch {
+		case r.Method == http.MethodPut:
+			rs.puts = append(rs.puts, r.URL.Path)
+			w.WriteHeader(putStatus)
+			if putStatus >= 400 {
+				_, _ = w.Write([]byte(`{"error":"stub refused"}`))
+				return
+			}
+		case r.URL.Path == "/investigate/single":
+			var body map[string]any
+			_ = json.Unmarshal(raw, &body)
+			rs.bodies = append(rs.bodies, body)
+		}
+		_, _ = w.Write([]byte(`{"data":{"workflowId":"wf-1"}}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	config.ResetProvidersCache()
+	t.Cleanup(config.ResetProvidersCache)
+	if cfg == nil {
+		cfg = map[string]any{}
+	}
+	cfg["apiUrl"], cfg["apiToken"] = srv.URL, "test-token"
+	writeTestConfig(t, cfg)
+	return rs
+}
+
+func writeTestConfig(t *testing.T, cfg map[string]any) {
+	t.Helper()
+	dir := filepath.Join(os.Getenv("HOME"), ".reposwarm")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(cfg)
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func loadTestConfig(t *testing.T) *config.Config {
+	t.Helper()
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func TestInvestigateSendsModelOnlyWhenChosen(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  map[string]any
+		args []string
+		want any // nil: no "model" key
+	}{
+		{"fresh install", nil, nil, nil},
+		{"legacy built-in default", map[string]any{"defaultModel": "us.anthropic.claude-sonnet-4-6"}, nil, nil},
+		{"legacy saved choice", map[string]any{"defaultModel": "claude-opus-5-5"}, nil, "claude-opus-5-5"},
+		{"chosen default", map[string]any{"defaultModel": config.DefaultModelID, "modelChosen": true}, nil, config.DefaultModelID},
+		{"flag", nil, []string{"--model", "claude-haiku-5-5"}, "claude-haiku-5-5"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rs := newRecordingServer(t, 200, tt.cfg)
+			args := append([]string{"investigate", "my-repo", "--force", "--json"}, tt.args...)
+			if _, err := runCmd(t, args...); err != nil {
+				t.Fatalf("investigate: %v", err)
+			}
+			if len(rs.bodies) != 1 {
+				t.Fatalf("got %d investigate requests", len(rs.bodies))
+			}
+			got, has := rs.bodies[0]["model"]
+			if (tt.want == nil && has) || (tt.want != nil && got != tt.want) {
+				t.Errorf("body = %v, want model %v", rs.bodies[0], tt.want)
+			}
+			if rs.bodies[0]["chunk_size"] != float64(10) {
+				t.Errorf("chunk_size = %v, want 10", rs.bodies[0]["chunk_size"])
+			}
+		})
+	}
+}
+
+func TestConfigModelSetGuards(t *testing.T) {
+	newRecordingServer(t, 200, nil)
+	for _, in := range []string{"", "  ", "claude-3-5-sonnet-20241022", "us.anthropic.claude-opus-4-6-v1:0"} {
+		if _, err := runCmd(t, "config", "model", "set", in); err == nil {
+			t.Errorf("config model set %q was accepted", in)
+		}
+	}
+	if cfg := loadTestConfig(t); cfg.ModelChosen || cfg.ChosenModel() != "" {
+		t.Fatalf("refused input changed the config: %+v", cfg)
+	}
+
+	if _, err := runCmd(t, "config", "model", "set", " SONNET "); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := loadTestConfig(t); cfg.DefaultModel != "claude-sonnet-5-5" || cfg.ChosenModel() != "claude-sonnet-5-5" {
+		t.Errorf("SONNET saved as %q (chosen %q)", cfg.DefaultModel, cfg.ChosenModel())
+	}
+}
+
+func TestConfigModelSetLiteLLMKeepsName(t *testing.T) {
+	newRecordingServer(t, 200, map[string]any{"providerConfig": map[string]any{"provider": "litellm"}})
+	if _, err := runCmd(t, "config", "model", "set", " My-Proxy-Model "); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadTestConfig(t).ChosenModel(); got != "My-Proxy-Model" {
+		t.Errorf("litellm model saved as %q", got)
+	}
+}
+
+func TestConfigModelSetSyncReportsFailure(t *testing.T) {
+	rs := newRecordingServer(t, 500, nil)
+	out, err := runCmd(t, "config", "model", "set", "opus", "--sync")
+	if err == nil {
+		t.Fatalf("failed sync returned no error; output: %s", out)
+	}
+	if !strings.Contains(err.Error(), "worker env not updated") || !strings.Contains(err.Error(), "local config was saved") {
+		t.Errorf("error = %v", err)
+	}
+	if strings.Contains(out, "synced") {
+		t.Errorf("output claims a sync: %s", out)
+	}
+	if len(rs.puts) != 1 {
+		t.Errorf("puts = %v", rs.puts)
+	}
+	if got := loadTestConfig(t).ChosenModel(); got != "claude-opus-5-5" {
+		t.Errorf("local config not saved: %q", got)
+	}
+
+	rs2 := newRecordingServer(t, 200, nil)
+	if _, err := runCmd(t, "config", "model", "set", "opus", "--sync"); err != nil || len(rs2.puts) != 1 {
+		t.Errorf("working sync: err=%v puts=%v", err, rs2.puts)
+	}
+}
+
+func TestProviderSetupReportsSyncFailure(t *testing.T) {
+	rs := newRecordingServer(t, 500, nil)
+	out, err := runCmd(t, "config", "provider", "setup", "--non-interactive", "--provider", "litellm",
+		"--proxy-url", "http://127.0.0.1:9", "--proxy-key", "fake-proxy-key")
+	if err == nil {
+		t.Fatalf("failed sync returned no error; output: %s", out)
+	}
+	if !strings.Contains(err.Error(), "worker env not updated") || !strings.Contains(err.Error(), "local config was saved") {
+		t.Errorf("error = %v", err)
+	}
+	if strings.Contains(out, "synced") {
+		t.Errorf("output claims a sync: %s", out)
+	}
+	if len(rs.puts) == 0 {
+		t.Error("no worker env PUTs were tried")
+	}
+	cfg := loadTestConfig(t)
+	if cfg.EffectiveProvider() != config.ProviderLiteLLM {
+		t.Errorf("local config not saved: %+v", cfg.ProviderConfig)
+	}
+	// No --model in non-interactive mode: the "sonnet" fallback is not a choice.
+	if cfg.ChosenModel() != "" {
+		t.Errorf("fallback model counted as chosen: %q", cfg.ChosenModel())
+	}
+}
+
+func TestDoctorConfigCheckReadsSavedModels(t *testing.T) {
+	newRecordingServer(t, 200, map[string]any{
+		"defaultModel": "claude-3-5-sonnet-20241022",
+		"providerConfig": map[string]any{
+			"modelPins": map[string]string{"sonnet": "sonnet-3.5"},
+		},
+	})
+	checks := checkConfig()
+	var names []string
+	for _, c := range checks {
+		if strings.HasPrefix(c.Name, "Model: ") {
+			names = append(names, c.Name)
+		}
+	}
+	if strings.Join(names, ",") != "Model: pin sonnet,Model: defaultModel" {
+		t.Fatalf("model checks = %v", names)
+	}
+	acts := buildRecommendedActions(checks)
+	if len(acts) < 2 || acts[0].cmd != "reposwarm config model pin" || !strings.HasPrefix(acts[1].cmd, "reposwarm config model set") {
+		t.Errorf("actions = %+v, want the pin fix first", acts)
+	}
+}
