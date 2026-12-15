@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -119,5 +120,22 @@ func TestConnectionError(t *testing.T) {
 	err := client.Get(context.Background(), "/health", nil)
 	if err == nil {
 		t.Fatal("expected connection error")
+	}
+}
+
+// A URL that does not parse (a raw % in the password) must not be quoted in
+// the error: the parse error carries the whole URL.
+func TestRequestErrorHidesURLPassword(t *testing.T) {
+	c := New("http://u:odd%zzSECRET@127.0.0.1:1/v1", "test-token")
+	var out any
+	err := c.Get(context.Background(), "/health", &out)
+	if err == nil {
+		t.Fatal("bad URL gave no error")
+	}
+	if strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), "odd") {
+		t.Errorf("error leaks the password: %v", err)
+	}
+	if !strings.Contains(err.Error(), "invalid API URL") {
+		t.Errorf("error does not name the cause: %v", err)
 	}
 }

@@ -38,6 +38,7 @@ Valid services:
 			if err != nil {
 				return err
 			}
+			url = config.RedactURL(url) // printed, never with a password
 
 			// JSON output
 			if flagJSON {
@@ -92,7 +93,7 @@ func printAllURLs(cfg *config.Config) error {
 		{"temporal", fmt.Sprintf("http://localhost:%s", cfg.EffectiveTemporalUIPort())},
 		{"temporal-grpc", fmt.Sprintf("localhost:%s", cfg.EffectiveTemporalPort())},
 		{"ui", fmt.Sprintf("http://localhost:%s", cfg.EffectiveUIPort())},
-		{"api", cfg.APIUrl},
+		{"api", config.RedactURL(cfg.APIUrl)},
 		{"hub", cfg.EffectiveHubURL()},
 	}
 

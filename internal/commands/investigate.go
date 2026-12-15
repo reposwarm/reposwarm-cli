@@ -2,6 +2,7 @@ package commands
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -10,6 +11,20 @@ import (
 	"github.com/reposwarm/reposwarm-cli/internal/output"
 	"github.com/spf13/cobra"
 )
+
+// runModel is the model to send with a run that starts now: the --model flag,
+// else a model the user saved on purpose, else "" (the worker's own). It
+// prints a notice on stderr when a saved model is skipped as retired.
+func runModel(cfg *config.Config, flag string) string {
+	if cfg == nil {
+		return flag
+	}
+	m, notice := cfg.RunModel(flag)
+	if notice != "" {
+		fmt.Fprintln(os.Stderr, "  ⚠ "+notice)
+	}
+	return m
+}
 
 func newInvestigateCmd() *cobra.Command {
 	var model string
@@ -32,9 +47,7 @@ Examples:
 			}
 
 			cfg, _ := config.Load()
-			if model == "" {
-				model = cfg.DefaultModel
-			}
+			model = runModel(cfg, model)
 			if chunkSize == 0 {
 				chunkSize = cfg.ChunkSize
 			}
@@ -61,7 +74,7 @@ Examples:
 
 				// Pre-flight checks (unless --force)
 				if !force {
-					checks := runPreflightChecks(repoArg)
+					checks := runPreflightChecks(repoArg, model)
 					failed := 0
 					for _, c := range checks {
 						if c.Status == "fail" {
@@ -109,7 +122,7 @@ Examples:
 
 				if dryRun {
 					if flagJSON {
-						checks := runPreflightChecks(repoArg)
+						checks := runPreflightChecks(repoArg, model)
 						return output.JSON(map[string]any{
 							"dryRun": true,
 							"checks": checks,
@@ -173,7 +186,7 @@ Examples:
 
 				// Pre-flight (check once, not per repo)
 				if !force {
-					checks := runPreflightChecks("")
+					checks := runPreflightChecks("", model)
 					failed := 0
 					for _, c := range checks {
 						if c.Status == "fail" {

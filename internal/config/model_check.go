@@ -66,6 +66,25 @@ func RetiredModelReason(id string) string {
 	return ""
 }
 
+// NormalizeModelInput cleans a model name or alias the user typed. It refuses
+// an empty name and trims spaces, which the worker rejects on every provider.
+// It lower-cases the name, because the worker rejects upper-case Claude IDs,
+// except on LiteLLM (the proxy names its own models, any case) and for ARNs.
+func NormalizeModelInput(input string, provider Provider) (string, error) {
+	m := strings.TrimSpace(input)
+	if m == "" {
+		return "", fmt.Errorf("model name is empty")
+	}
+	if provider != ProviderLiteLLM && !strings.HasPrefix(m, "arn:") {
+		if strings.HasPrefix(strings.ToLower(m), "arn:") {
+			// The rest of an ARN is case-sensitive, so do not lower-case it.
+			return "", fmt.Errorf("model ARN must start with lower-case 'arn:' (got %q)", m[:4])
+		}
+		m = strings.ToLower(m)
+	}
+	return m, nil
+}
+
 // ModelEnvVars are the worker env vars that hold model IDs.
 var ModelEnvVars = []string{
 	"ANTHROPIC_MODEL",

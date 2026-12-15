@@ -215,15 +215,23 @@ Examples:
 				cfg.ProviderConfig.ProxyKey = proxyKey
 			}
 
-			// Resolve model
-			if model == "" {
+			// Resolve model. A model given by flag or at the prompt is the
+			// user's choice and is sent with each run; the "sonnet" fallback
+			// is not (see Config.ChosenModel).
+			modelChosen := model != ""
+			if modelChosen {
+				var err error
+				if model, err = config.NormalizeModelInput(model, config.Provider(provider)); err != nil {
+					return fmt.Errorf("%w (aliases: %s)", err, aliasList())
+				}
+			} else {
 				model = "sonnet"
 			}
 			resolved := config.ResolveModel(model, config.Provider(provider), nil)
 			if reason := config.RetiredModelReason(resolved); reason != "" {
 				return fmt.Errorf("model %s (aliases: %s)", reason, aliasList())
 			}
-			cfg.DefaultModel = resolved
+			cfg.DefaultModel, cfg.ModelChosen = resolved, modelChosen
 
 			// Clear old pins from different provider, then optionally re-pin
 			if !pin {
@@ -266,6 +274,7 @@ Examples:
 			client, clientErr := getClient()
 			inferenceOK := false
 			workerRestarted := false
+			var syncErrs []string // worker env values that were not written
 
 			// For Docker Compose installs, write worker env to worker.env file
 			cfgLocal, cfgErr := config.Load()
@@ -274,6 +283,7 @@ Examples:
 				if composeDir != "" {
 					workerEnvPath := filepath.Join(composeDir, "worker.env")
 					if err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider); err != nil {
+						syncErrs = append(syncErrs, fmt.Sprintf("%s: %v", workerEnvPath, err))
 						if !flagJSON {
 							output.F.Warning(fmt.Sprintf("Could not write worker.env: %v", err))
 						}
@@ -319,6 +329,7 @@ Examples:
 						body := map[string]string{"value": v}
 						var resp any
 						if err := client.Put(ctx(), "/workers/worker-1/env/"+k, body, &resp); err != nil {
+							syncErrs = append(syncErrs, fmt.Sprintf("%s: %v", k, err))
 							if !flagJSON {
 								output.F.Warning(fmt.Sprintf("Could not set worker env %s: %v", k, err))
 							}
@@ -410,12 +421,22 @@ Examples:
 				return fmt.Errorf("saving config: %w", err)
 			}
 
+			syncErr := error(nil)
+			if len(syncErrs) > 0 {
+				sort.Strings(syncErrs)
+				syncErr = fmt.Errorf("worker env not updated (%d of %d values failed: %s); local config was saved but the worker was not fully updated. Retry: %s",
+					len(syncErrs), len(workerVars), strings.Join(syncErrs, "; "), setupRetryCommand(cmd))
+			}
+
 			if flagJSON {
+				if syncErr != nil {
+					return syncErr
+				}
 				return output.JSON(map[string]any{
 					"provider":       provider,
 					"model":          resolved,
 					"region":         region,
-					"proxyUrl":       proxyURL,
+					"proxyUrl":       config.RedactURL(proxyURL),
 					"pinned":         pin,
 					"workerVars":     workerVars,
 					"inferenceCheck": inferenceOK,
@@ -429,13 +450,16 @@ Examples:
 				output.F.KeyValue("Region", region)
 			}
 			if proxyURL != "" {
-				output.F.KeyValue("Proxy URL", proxyURL)
+				output.F.KeyValue("Proxy URL", config.RedactURL(proxyURL))
 			}
 			if pin {
 				output.F.KeyValue("Pinned", "yes")
 			}
 			fmt.Println()
 
+			if syncErr != nil {
+				return syncErr
+			}
 			if clientErr == nil {
 				output.Successf("Worker env vars synced (%d vars)", len(workerVars))
 				if !workerRestarted {
@@ -445,6 +469,9 @@ Examples:
 				output.F.Warning("Could not sync to worker API — set env vars manually")
 				fmt.Println()
 				for k, v := range workerVars {
+					if k == "ANTHROPIC_BASE_URL" {
+						v = config.RedactURL(v) // the proxy URL may hold a password
+					}
 					fmt.Printf("  %s=%s\n", k, v)
 				}
 			}
@@ -469,6 +496,39 @@ Examples:
 	cmd.Flags().StringVar(&bedrockAPIKeyFlag, "bedrock-key", "", "Bedrock API key (for api-keys auth)")
 	cmd.Flags().StringVar(&apiKeyFlag, "api-key", "", "Anthropic API key (for anthropic provider)")
 	return cmd
+}
+
+// setupRetryCommand repeats 'config provider setup' with the flags the user
+// passed. Secret values are replaced by a placeholder, never printed.
+func setupRetryCommand(cmd *cobra.Command) string {
+	secret := map[string]bool{"api-key": true, "proxy-key": true, "aws-key": true, "aws-secret": true, "bedrock-key": true, "api-token": true}
+	parts := []string{"reposwarm config provider setup"}
+	for _, name := range []string{"non-interactive", "provider", "region", "auth-method", "auth", "aws-profile", "model", "pin",
+		"proxy-url", "proxy-key", "api-key", "aws-key", "aws-secret", "bedrock-key", "api-url", "api-token"} {
+		f := cmd.Flag(name)
+		if f == nil || !f.Changed {
+			continue
+		}
+		v := f.Value.String()
+		switch {
+		case f.Value.Type() == "bool":
+			if v == "true" {
+				parts = append(parts, "--"+name)
+			}
+			continue
+		case secret[name]:
+			v = "<" + name + ">"
+		case name == "api-url" || name == "proxy-url":
+			v = config.RedactURL(v) // a password in the URL is a secret too
+			if strings.ContainsAny(v, " \t'\"$`\\|&;<>()*?") {
+				v = "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
+			}
+		case v == "" || strings.ContainsAny(v, " \t'\"$`\\|&;<>()*?"):
+			v = "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
+		}
+		parts = append(parts, "--"+name+" "+v)
+	}
+	return strings.Join(parts, " ")
 }
 
 func newProviderSetCmd() *cobra.Command {
@@ -506,7 +566,12 @@ func newProviderSetCmd() *cobra.Command {
 			// Re-resolve default model for new provider
 			if setModel != "" {
 				// User explicitly set a model — resolve it
-				cfg.DefaultModel = config.ResolveModel(setModel, config.Provider(provider), cfg.ProviderConfig.ModelPins)
+				input, err := config.NormalizeModelInput(setModel, config.Provider(provider))
+				if err != nil {
+					return fmt.Errorf("%w (aliases: %s)", err, aliasList())
+				}
+				cfg.DefaultModel = config.ResolveModel(input, config.Provider(provider), cfg.ProviderConfig.ModelPins)
+				cfg.ModelChosen = true
 				if reason := config.RetiredModelReason(cfg.DefaultModel); reason != "" {
 					return fmt.Errorf("model %s (aliases: %s)", reason, aliasList())
 				}
@@ -731,7 +796,7 @@ func newProviderShowCmd() *cobra.Command {
 					"provider":    string(provider),
 					"model":       model,
 					"awsRegion":   pc.AWSRegion,
-					"proxyUrl":    pc.ProxyURL,
+					"proxyUrl":    config.RedactURL(pc.ProxyURL),
 					"smallModel":  pc.SmallModel,
 					"modelPins":   pc.ModelPins,
 				}
@@ -773,7 +838,7 @@ func newProviderShowCmd() *cobra.Command {
 					F.KeyValue("AWS Profile", orDefault(pc.AWSProfile, "(not set)"))
 				}
 			case config.ProviderLiteLLM:
-				F.KeyValue("Proxy URL", orDefault(pc.ProxyURL, "(not set)"))
+				F.KeyValue("Proxy URL", orDefault(config.RedactURL(pc.ProxyURL), "(not set)"))
 				if pc.ProxyKey != "" {
 					F.KeyValue("Proxy Key", config.MaskedToken(pc.ProxyKey))
 				}
@@ -846,6 +911,9 @@ func newProviderShowCmd() *cobra.Command {
 							displayVal := val
 							if strings.Contains(req.Key, "KEY") || strings.Contains(req.Key, "SECRET") || strings.Contains(req.Key, "TOKEN") {
 								displayVal = config.MaskedToken(val)
+							}
+							if req.Key == "ANTHROPIC_BASE_URL" {
+								displayVal = config.RedactURL(val) // the proxy URL may hold a password
 							}
 							// Special handling for CLAUDE_CODE_USE_BEDROCK
 							if req.Key == "CLAUDE_CODE_USE_BEDROCK" {

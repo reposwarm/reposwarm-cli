@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"github.com/reposwarm/reposwarm-cli/internal/config"
 )
 
 // Client talks to the RepoSwarm API server.
@@ -74,7 +76,9 @@ func (c *Client) do(ctx context.Context, method, path string, body any, result a
 
 	req, err := http.NewRequestWithContext(ctx, method, url, bodyReader)
 	if err != nil {
-		return fmt.Errorf("creating request: %w", err)
+		// The parse error quotes the whole URL, password included; name
+		// only the redacted base URL.
+		return fmt.Errorf("creating request: invalid API URL %s (check apiUrl or --api-url)", config.RedactURL(c.BaseURL))
 	}
 
 	req.Header.Set("Authorization", "Bearer "+c.Token)

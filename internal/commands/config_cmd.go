@@ -42,7 +42,7 @@ func newConfigInitCmd() *cobra.Command {
 			F := output.F
 			F.Section("RepoSwarm CLI Setup")
 
-			fmt.Printf("  API URL [%s]: ", cfg.APIUrl)
+			fmt.Printf("  API URL [%s]: ", config.RedactURL(cfg.APIUrl))
 			if line, _ := reader.ReadString('\n'); strings.TrimSpace(line) != "" {
 				cfg.APIUrl = strings.TrimSpace(line)
 			}
@@ -56,7 +56,7 @@ func newConfigInitCmd() *cobra.Command {
 				}
 			}
 
-			F.Info(fmt.Sprintf("Testing connection to %s...", cfg.APIUrl))
+			F.Info(fmt.Sprintf("Testing connection to %s...", config.RedactURL(cfg.APIUrl)))
 			client := api.New(cfg.APIUrl, cfg.APIToken)
 			health, err := client.Health(ctx())
 			if err != nil {
@@ -89,7 +89,7 @@ func newConfigShowCmd() *cobra.Command {
 
 			if flagJSON {
 				display := map[string]any{
-					"apiUrl":       cfg.APIUrl,
+					"apiUrl":       config.RedactURL(cfg.APIUrl),
 					"apiToken":     config.MaskedToken(cfg.APIToken),
 					"region":       cfg.Region,
 					"defaultModel": cfg.DefaultModel,
@@ -116,10 +116,10 @@ func newConfigShowCmd() *cobra.Command {
 
 			F := output.F
 			F.Section("RepoSwarm CLI Configuration")
-			F.KeyValue("apiUrl", cfg.APIUrl)
+			F.KeyValue("apiUrl", config.RedactURL(cfg.APIUrl))
 			F.KeyValue("apiToken", config.MaskedToken(cfg.APIToken))
 			F.KeyValue("region", cfg.Region)
-			F.KeyValue("defaultModel", cfg.DefaultModel)
+			F.KeyValue("defaultModel", cfg.ModelLabel())
 			F.KeyValue("chunkSize", fmt.Sprint(cfg.ChunkSize))
 			F.KeyValue("outputFormat", cfg.OutputFormat)
 			F.KeyValue("installDir", cfg.EffectiveInstallDir())
@@ -147,11 +147,11 @@ func newConfigShowCmd() *cobra.Command {
 			}
 			if cfg.ProviderConfig.Provider == config.ProviderLiteLLM {
 				if cfg.ProviderConfig.ProxyURL != "" {
-					F.KeyValue("proxyUrl", cfg.ProviderConfig.ProxyURL)
+					F.KeyValue("proxyUrl", config.RedactURL(cfg.ProviderConfig.ProxyURL))
 				}
 			}
 			if cfg.DefaultModel != "" {
-				F.KeyValue("model", cfg.DefaultModel)
+				F.KeyValue("model", cfg.ModelLabel())
 			}
 			if cfg.ProviderConfig.SmallModel != "" {
 				F.KeyValue("smallModel", cfg.ProviderConfig.SmallModel)
@@ -240,7 +240,11 @@ func newConfigSetCmd() *cobra.Command {
 				return err
 			}
 
-			output.F.Success(fmt.Sprintf("Set %s = %s", args[0], args[1]))
+			shown := args[1]
+			if args[0] == "apiUrl" || args[0] == "proxyUrl" {
+				shown = config.RedactURL(shown) // the URL may hold a password
+			}
+			output.F.Success(fmt.Sprintf("Set %s = %s", args[0], shown))
 			return nil
 		},
 	}

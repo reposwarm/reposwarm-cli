@@ -34,10 +34,11 @@ Valid targets:
 			if err != nil {
 				return err
 			}
+			shown := config.RedactURL(url) // the browser gets url; output gets shown
 
 			// For agent mode: just print URL and message
 			if flagAgent {
-				fmt.Printf("%s\n(agent mode: URL not opened)\n", url)
+				fmt.Printf("%s\n(agent mode: URL not opened)\n", shown)
 				return nil
 			}
 
@@ -49,7 +50,7 @@ Valid targets:
 				}
 				return output.JSON(map[string]any{
 					"target": target,
-					"url":    url,
+					"url":    shown,
 					"opened": opened,
 				})
 			}
@@ -58,11 +59,11 @@ Valid targets:
 			F := output.F
 			if err := openBrowser(url); err != nil {
 				F.Error(fmt.Sprintf("Failed to open browser: %s", err))
-				F.Info(fmt.Sprintf("URL: %s", url))
+				F.Info(fmt.Sprintf("URL: %s", shown))
 				return nil
 			}
 
-			F.Success(fmt.Sprintf("Opened %s in browser: %s", target, url))
+			F.Success(fmt.Sprintf("Opened %s in browser: %s", target, shown))
 			return nil
 		},
 	}

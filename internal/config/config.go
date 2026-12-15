@@ -4,6 +4,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,6 +42,9 @@ type Config struct {
 	APIToken     string `json:"apiToken"`
 	Region       string `json:"region"`
 	DefaultModel string `json:"defaultModel"`
+	// ModelChosen is true when the user set DefaultModel on purpose (see
+	// ChosenModel). Only then is it sent with each run.
+	ModelChosen  bool   `json:"modelChosen,omitempty"`
 	ChunkSize    int    `json:"chunkSize"`
 	OutputFormat string `json:"outputFormat"`
 
@@ -96,6 +100,61 @@ func (c *Config) EffectiveDynamoDBTable() string {
 func (c *Config) EffectiveModel() string {
 	if c.DefaultModel != "" { return c.DefaultModel }
 	return DefaultModelID
+}
+
+// builtInDefaultModels are the values a CLI release saved as defaultModel by
+// itself, without the user asking: the DefaultConfig value of v1.3.186 and
+// earlier (us.anthropic.claude-sonnet-4-6), the current DefaultModelID, and
+// what 'config provider set' turned those into when switching provider.
+var builtInDefaultModels = map[string]bool{
+	DefaultModelID:                   true,
+	"us.anthropic.claude-sonnet-5-5": true,
+	"us.anthropic.claude-sonnet-4-6": true,
+	"claude-sonnet-4-6":              true,
+}
+
+// ChosenModel returns the model to send with a run or an ask, or "" when the
+// user has not chosen one, so the worker uses its own model.
+//
+// A saved defaultModel counts as chosen when ModelChosen is set (written by
+// 'config model set', 'config set defaultModel', provider setup with a model,
+// 'config provider set --model'). A config saved before ModelChosen existed
+// has no marker: its defaultModel counts as chosen unless it is one of the
+// values a release saved by itself (builtInDefaultModels).
+//
+// A retired model is never sent, chosen or not: v1.3.186 provider setup saved
+// claude-sonnet-4-20250514 without being asked, and the worker rejects it.
+func (c *Config) ChosenModel() string {
+	m := strings.TrimSpace(c.DefaultModel)
+	if m == "" || (!c.ModelChosen && builtInDefaultModels[m]) || RetiredModelReason(m) != "" {
+		return ""
+	}
+	return m
+}
+
+// WorkerOwnModel is what the CLI shows when no model is sent with a run.
+const WorkerOwnModel = "worker's own model"
+
+// RunModel is the model to send with a run: the --model flag when given,
+// else the model the user saved on purpose (ChosenModel), else "" so the
+// worker uses its own. notice is set when a saved model is skipped because it
+// is retired; the caller prints it.
+func (c *Config) RunModel(flag string) (model, notice string) {
+	if flag != "" {
+		return flag, ""
+	}
+	if reason := RetiredModelReason(c.DefaultModel); reason != "" {
+		return "", fmt.Sprintf("saved model %s, so the %s is used. Fix: reposwarm config model set sonnet", reason, WorkerOwnModel)
+	}
+	return c.ChosenModel(), ""
+}
+
+// ModelLabel names the model a run without --model will use, for display.
+func (c *Config) ModelLabel() string {
+	if m := c.ChosenModel(); m != "" {
+		return m
+	}
+	return WorkerOwnModel
 }
 
 func (c *Config) EffectiveTemporalPort() string {
@@ -228,10 +287,19 @@ func Set(cfg *Config, key, value string) error {
 	case "region":
 		cfg.Region = value
 	case "defaultModel":
+		if strings.TrimSpace(value) == "" {
+			// Reset: no model is sent, the worker uses its own.
+			cfg.DefaultModel, cfg.ModelChosen = "", false
+			return nil
+		}
+		value, err := NormalizeModelInput(value, cfg.EffectiveProvider())
+		if err != nil {
+			return fmt.Errorf("defaultModel: %w", err)
+		}
 		if reason := RetiredModelReason(value); reason != "" {
 			return fmt.Errorf("defaultModel: %s (current: %s)", reason, DefaultModelID)
 		}
-		cfg.DefaultModel = value
+		cfg.DefaultModel, cfg.ModelChosen = value, true
 	case "chunkSize":
 		var n int
 		if _, err := fmt.Sscanf(value, "%d", &n); err != nil {
@@ -284,6 +352,14 @@ func Set(cfg *Config, key, value string) error {
 	case "proxyKey":
 		cfg.ProviderConfig.ProxyKey = value
 	case "smallModel":
+		if strings.TrimSpace(value) != "" {
+			var err error
+			if value, err = NormalizeModelInput(value, cfg.EffectiveProvider()); err != nil {
+				return fmt.Errorf("smallModel: %w", err)
+			}
+		} else {
+			value = ""
+		}
 		if reason := RetiredModelReason(value); reason != "" {
 			return fmt.Errorf("smallModel: %s (current: %s)", reason, DefaultSmallModel(cfg.EffectiveProvider()))
 		}
@@ -293,6 +369,20 @@ func Set(cfg *Config, key, value string) error {
 		return fmt.Errorf("unknown config key: %s (valid: %s)", key, strings.Join(ValidKeys(), ", "))
 	}
 	return nil
+}
+
+// RedactURL hides a password in a URL (http://user:pass@host becomes
+// http://user:xxxxx@host) so it is safe to print. Other URLs are returned as is.
+func RedactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		if strings.Contains(raw, "@") {
+			// shortcut: unparseable value with userinfo; hide it all rather than guess.
+			return "(url hidden: contains '@')"
+		}
+		return raw
+	}
+	return u.Redacted()
 }
 
 // MaskedToken returns a token with most characters replaced by *.
