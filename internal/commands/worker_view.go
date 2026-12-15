@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/reposwarm/reposwarm-cli/internal/api"
 )
@@ -55,10 +57,11 @@ func loadWorkerView(client *api.Client, workers []api.WorkerInfo) workerView {
 			local = true
 		}
 	}
-	// An API that names no source cannot tell us; keep trusting its status.
+	// No remote verdict on missing evidence: an API that names no source, or
+	// a worker list that failed or came back empty, keeps the strict checks.
 	// shortcut: a local install with no worker .env and a stopped worker looks
 	// remote too; upgrade when the API reports Temporal pollers per worker.
-	v.Remote = named && !local
+	v.Remote = named && !local && len(workers) > 0
 	return v
 }
 
@@ -74,9 +77,14 @@ func remoteWorkerCheck(health *api.HealthResponse) preflightCheck {
 		"API reports no worker connected on %s — investigations will queue but not run", health.Temporal.TaskQueue)}
 }
 
+// remoteMark is in every message about a remote worker's settings. Doctor
+// recommends no local-only fix for such a check: writing a worker .env
+// through the API would make the stack look local and fail again.
+const remoteMark = "remote worker"
+
 // remoteNotChecked is the message for a setting the API cannot read on a
 // remote worker.
-const remoteNotChecked = "not checked: the worker runs off the API host, so the API cannot read its settings"
+const remoteNotChecked = "not checked: " + remoteMark + " (runs off the API host), so the API cannot read its settings"
 
 // startNotes returns what the API said about a start request beyond
 // success: its warnings (model not sent, name mapped) and the fields it
@@ -100,13 +108,26 @@ func startNotes(reply any) []string {
 	return notes
 }
 
-// printNotes shows API notes on stderr in human mode; JSON mode keeps them
-// in the printed reply instead.
+// printNotes shows API notes on stderr, with terminal control codes removed.
+// Callers skip it in plain --json mode, where the printed reply keeps them raw.
 func printNotes(prefix string, notes []string) {
-	if flagJSON {
-		return
-	}
 	for _, n := range notes {
-		fmt.Fprintf(os.Stderr, "  ⚠ %s%s\n", prefix, n)
+		fmt.Fprintf(os.Stderr, "  ⚠ %s%s\n", prefix, safeText(n))
 	}
+}
+
+// escSeq matches ESC-led terminal sequences: CSI (ESC [ ... final), OSC
+// (ESC ] ... BEL or ESC \\), and two-byte escapes.
+var escSeq = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[ -~]?`)
+
+// safeText drops terminal control codes (ESC sequences, C0 incl. \r, DEL,
+// C1) from text that came from the API before it reaches a terminal.
+func safeText(s string) string {
+	s = escSeq.ReplaceAllString(s, "")
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
 }

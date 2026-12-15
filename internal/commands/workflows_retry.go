@@ -110,7 +110,7 @@ Equivalent to:
 			}
 
 			output.F.Printf("  %s Started new investigation: %s\n", output.Green("✓"), investResult.WorkflowID)
-			printNotes("", notes)
+			printNotes("", notes) // --json returned above
 			output.F.Println()
 			output.F.Success(fmt.Sprintf("Retried '%s' — track with: reposwarm wf status %s -v", repo, investResult.WorkflowID))
 			return nil

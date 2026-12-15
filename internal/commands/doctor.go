@@ -320,6 +320,10 @@ func buildRecommendedActions(checks []checkResult) []recommendedAction {
 		var cmd, desc string
 
 		switch {
+		case strings.Contains(c.Message, remoteMark):
+			// Nothing to fix from here; a local-only command would write a
+			// worker .env through the API and bring the false failure back.
+			continue
 		case strings.HasPrefix(c.Name, "Model: ") && strings.Contains(c.Message, "Fix: "):
 			cmd = c.Message[strings.Index(c.Message, "Fix: ")+len("Fix: "):]
 			desc = fmt.Sprintf("Replace retired model (%s)", strings.TrimPrefix(c.Name, "Model: "))
@@ -1173,7 +1177,7 @@ func remoteInferenceCheck(client *api.Client) checkResult {
 	var c checkResult
 	switch err := client.Post(ctx(), "/workers/worker-1/inference-check", nil, &r); {
 	case err != nil:
-		c = checkResult{"Inference check", "warn", "endpoint not available"}
+		c = checkResult{"Inference check", "warn", "endpoint not available (" + remoteMark + ")"}
 	case r.Success:
 		c = checkResult{"Inference check", "ok", fmt.Sprintf("API's own check working (%dms)", r.LatencyMs)}
 	default:

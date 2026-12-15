@@ -21,6 +21,8 @@ type fakeStack struct {
 	inference map[string]any   // POST /workers/worker-1/inference-check
 	start     map[string]any   // POST /investigate/single
 
+	workersFail bool // GET /workers answers 500
+
 	mu      sync.Mutex
 	reveals int // env requests that asked for revealed values
 	starts  int // investigate requests
@@ -74,6 +76,11 @@ func (s *fakeStack) serve(t *testing.T) {
 				"dynamodb": map[string]any{"connected": true},
 				"worker":   map[string]any{"connected": true, "count": 1}})
 		case "GET /workers":
+			if s.workersFail {
+				w.WriteHeader(500)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "boom"})
+				return
+			}
 			reply(map[string]any{"workers": s.workers, "total": len(s.workers)})
 		case "GET /workers/worker-1/env":
 			if r.URL.Query().Get("reveal") != "" {
@@ -89,6 +96,8 @@ func (s *fakeStack) serve(t *testing.T) {
 				start = map[string]any{"workflowId": "investigate-single-my-repo-1", "status": "started"}
 			}
 			reply(start)
+		case "GET /workflows":
+			reply(map[string]any{"executions": []any{}})
 		case "GET /repos":
 			reply([]map[string]any{{"name": "my-repo", "enabled": true}})
 		case "POST /workflows/investigate-single-my-repo-1/terminate":
@@ -329,5 +338,71 @@ func TestInvestigateOldAPIWithoutWarnings(t *testing.T) {
 	}
 	if strings.Contains(stderr, "⚠") {
 		t.Errorf("warning printed with none from the API: %q", stderr)
+	}
+}
+
+// A failed worker list is missing evidence, not proof the worker is remote.
+func TestPreflightWorkersCallFails(t *testing.T) {
+	s := ecsBedrockStack()
+	s.workersFail = true
+	s.serve(t)
+	if ready, checks := preflightJSON(t); ready || checks["Workers"].Status != "fail" {
+		t.Errorf("ready = %v, Workers = %+v; want not ready", ready, checks["Workers"])
+	}
+}
+
+// Doctor on a healthy remote stack recommends no local-only fix: provider
+// setup would write a worker .env through the API and flip the stack local.
+func TestDoctorRemoteRecommendsNoLocalSetup(t *testing.T) {
+	ecsBedrockStack().serve(t)
+	out, err := runCmd(t, "doctor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{"config provider setup", "config worker-env set"} {
+		if strings.Contains(out, cmd) {
+			t.Errorf("doctor recommends %q on a remote stack:\n%s", cmd, out)
+		}
+	}
+}
+
+func TestInvestigateJSONWaitKeepsWarnings(t *testing.T) {
+	warnedStack().serve(t)
+	out, stderr, _ := runCmdStderr(t, "investigate", "my-repo", "--force", "--json", "--wait")
+	if !strings.Contains(stderr, notSent) {
+		t.Errorf("--json --wait: stderr lacks the warning: %q", stderr)
+	}
+	var v any
+	if err := json.Unmarshal([]byte(out), &v); err != nil {
+		t.Errorf("--json --wait: stdout is not one JSON document (%v): %q", err, out)
+	}
+}
+
+const hostile = "model \x1b[2Jx\x1b]0;pwned\x07 not sent\rOVERWRITE\u009b\x7f"
+
+func TestSafeText(t *testing.T) {
+	if got, want := safeText(hostile), "model x not sentOVERWRITE"; got != want {
+		t.Errorf("safeText = %q, want %q", got, want)
+	}
+}
+
+func TestInvestigateStripsControlCodesFromWarnings(t *testing.T) {
+	s := ecsBedrockStack()
+	s.start = map[string]any{"workflowId": "investigate-single-my-repo-1", "warnings": []string{hostile}}
+	s.serve(t)
+	_, stderr, err := runCmdStderr(t, "investigate", "my-repo", "--force")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.ContainsAny(stderr, "\x1b\r\x07\x7f") || strings.ContainsRune(stderr, 0x9b) || !strings.Contains(stderr, "not sentOVERWRITE") {
+		t.Errorf("stderr = %q, want the warning without control codes", stderr)
+	}
+	out, err := runCmd(t, "investigate", "my-repo", "--force", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r struct{ Warnings []string }
+	if json.Unmarshal([]byte(out), &r) != nil || len(r.Warnings) != 1 || r.Warnings[0] != hostile {
+		t.Errorf("--json warnings = %q, want the raw value", r.Warnings)
 	}
 }

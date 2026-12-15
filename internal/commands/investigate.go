@@ -148,6 +148,8 @@ Examples:
 				if !flagJSON {
 					output.Successf("Investigation started for %s", output.Bold(repoArg))
 				}
+				// --json --wait prints progress JSON, not this reply: the notes
+				// go to stderr so stdout stays one JSON document.
 				printNotes("", startNotes(result))
 
 				// If --wait, watch the progress
@@ -269,7 +271,9 @@ Examples:
 						output.Successf("Investigation started for %s", output.Bold(repoName))
 					}
 					notes := startNotes(result)
-					printNotes(repoName+": ", notes)
+					if !flagJSON || wait {
+						printNotes(repoName+": ", notes)
+					}
 					if len(notes) > 0 {
 						warnings[repoName] = notes
 					}
