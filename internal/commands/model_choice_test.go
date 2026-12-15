@@ -106,8 +106,9 @@ func TestInvestigateSendsModelOnlyWhenChosen(t *testing.T) {
 			if (tt.want == nil && has) || (tt.want != nil && got != tt.want) {
 				t.Errorf("body = %v, want model %v", rs.bodies[0], tt.want)
 			}
-			if rs.bodies[0]["chunk_size"] != float64(10) {
-				t.Errorf("chunk_size = %v, want 10", rs.bodies[0]["chunk_size"])
+			// The API ignores chunk_size on single runs; it goes only when set.
+			if _, has := rs.bodies[0]["chunk_size"]; has {
+				t.Errorf("chunk_size sent without --chunk-size: %v", rs.bodies[0])
 			}
 		})
 	}

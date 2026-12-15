@@ -86,23 +86,31 @@ Equivalent to:
 			}
 
 			var investResult struct {
-				WorkflowID string `json:"workflowId"`
-				Message    string `json:"message"`
+				WorkflowID string   `json:"workflowId"`
+				Message    string   `json:"message"`
+				Warnings   []string `json:"warnings"`
+				Ignored    []string `json:"ignored"`
 			}
 			if err := client.Post(ctx(), "/investigate/single", req, &investResult); err != nil {
 				return fmt.Errorf("failed to start investigation: %w\n\nWorkflow was terminated. Start manually:\n  reposwarm investigate %s", err, repo)
 			}
 
+			notes := startNotes(investResult)
 			if flagJSON {
-				return output.JSON(map[string]any{
+				out := map[string]any{
 					"terminated":    workflowID,
 					"repo":          repo,
 					"newWorkflowId": investResult.WorkflowID,
 					"status":        "retried",
-				})
+				}
+				if len(notes) > 0 {
+					out["warnings"] = notes
+				}
+				return output.JSON(out)
 			}
 
 			output.F.Printf("  %s Started new investigation: %s\n", output.Green("✓"), investResult.WorkflowID)
+			printNotes("", notes) // --json returned above
 			output.F.Println()
 			output.F.Success(fmt.Sprintf("Retried '%s' — track with: reposwarm wf status %s -v", repo, investResult.WorkflowID))
 			return nil
