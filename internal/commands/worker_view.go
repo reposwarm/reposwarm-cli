@@ -4,11 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"regexp"
 	"strings"
-	"unicode"
 
 	"github.com/reposwarm/reposwarm-cli/internal/api"
+	"github.com/reposwarm/reposwarm-cli/internal/output"
 )
 
 // workerView is what the API can see of worker-1.
@@ -116,18 +115,5 @@ func printNotes(prefix string, notes []string) {
 	}
 }
 
-// escSeq matches ESC-led terminal sequences: CSI (ESC [ ... final), OSC
-// (ESC ] ... BEL or ESC \\), and two-byte escapes.
-var escSeq = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[ -~]?`)
-
-// safeText drops terminal control codes (ESC sequences, C0 incl. \r, DEL,
-// C1) from text that came from the API before it reaches a terminal.
-func safeText(s string) string {
-	s = escSeq.ReplaceAllString(s, "")
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, s)
-}
+// safeText drops terminal control codes from API text; see output.SafeText.
+func safeText(s string) string { return output.SafeText(s) }

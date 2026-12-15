@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/reposwarm/reposwarm-cli/internal/config"
+	"github.com/reposwarm/reposwarm-cli/internal/output"
 )
 
 // Client talks to the RepoSwarm API server.
@@ -35,6 +36,35 @@ func New(baseURL, token string) *Client {
 type apiResponse struct {
 	Data  json.RawMessage `json:"data"`
 	Error string          `json:"error"`
+}
+
+// HTTPError is an API answer with status 400 or above. Body is the raw reply,
+// so a caller can read fields beside "error" (a 409 names the running run).
+type HTTPError struct {
+	StatusCode int
+	Body       []byte
+	msg        string
+}
+
+// Error is the message for a terminal: API text has its control codes removed.
+func (e *HTTPError) Error() string { return e.msg }
+
+func newHTTPError(code int, path string, body []byte) *HTTPError {
+	e := &HTTPError{StatusCode: code, Body: body}
+	switch code {
+	case 401:
+		e.msg = "authentication failed (401): run 'reposwarm config init' to update your token"
+	case 404:
+		e.msg = fmt.Sprintf("not found (404): %s", output.SafeText(path))
+	default:
+		text := string(body)
+		var apiErr apiResponse
+		if json.Unmarshal(body, &apiErr) == nil && apiErr.Error != "" {
+			text = apiErr.Error
+		}
+		e.msg = fmt.Sprintf("API error (%d): %s", code, output.SafeText(text))
+	}
+	return e
 }
 
 // Get performs a GET request and unmarshals the response data.
@@ -97,18 +127,8 @@ func (c *Client) do(ctx context.Context, method, path string, body any, result a
 		return fmt.Errorf("reading response: %w", err)
 	}
 
-	if resp.StatusCode == 401 {
-		return fmt.Errorf("authentication failed (401): run 'reposwarm config init' to update your token")
-	}
-	if resp.StatusCode == 404 {
-		return fmt.Errorf("not found (404): %s", path)
-	}
 	if resp.StatusCode >= 400 {
-		var apiErr apiResponse
-		if json.Unmarshal(respBody, &apiErr) == nil && apiErr.Error != "" {
-			return fmt.Errorf("API error (%d): %s", resp.StatusCode, apiErr.Error)
-		}
-		return fmt.Errorf("API error (%d): %s", resp.StatusCode, string(respBody))
+		return newHTTPError(resp.StatusCode, path, respBody)
 	}
 
 	if result == nil {

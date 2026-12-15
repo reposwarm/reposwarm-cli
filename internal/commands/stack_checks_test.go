@@ -21,7 +21,8 @@ type fakeStack struct {
 	inference map[string]any   // POST /workers/worker-1/inference-check
 	start     map[string]any   // POST /investigate/single
 
-	workersFail bool // GET /workers answers 500
+	workersFail  bool // GET /workers answers 500
+	temporalDown bool // /health says Temporal is not connected
 
 	mu      sync.Mutex
 	reveals int // env requests that asked for revealed values
@@ -72,7 +73,7 @@ func (s *fakeStack) serve(t *testing.T) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /health":
 			reply(map[string]any{"status": "healthy", "version": "1.0.0",
-				"temporal": map[string]any{"connected": true, "namespace": "default", "taskQueue": "investigate-task-queue"},
+				"temporal": map[string]any{"connected": !s.temporalDown, "namespace": "default", "taskQueue": "investigate-task-queue"},
 				"dynamodb": map[string]any{"connected": true},
 				"worker":   map[string]any{"connected": true, "count": 1}})
 		case "GET /workers":
@@ -100,6 +101,9 @@ func (s *fakeStack) serve(t *testing.T) {
 			reply(map[string]any{"executions": []any{}})
 		case "GET /repos":
 			reply([]map[string]any{{"name": "my-repo", "enabled": true}})
+		case "GET /workflows/investigate-single-my-repo-1":
+			reply(map[string]any{"workflowId": "investigate-single-my-repo-1", "status": "Completed",
+				"startTime": "2026-12-15T22:00:00Z"})
 		case "POST /workflows/investigate-single-my-repo-1/terminate":
 			reply(map[string]any{"ok": true})
 		default:
@@ -367,14 +371,60 @@ func TestDoctorRemoteRecommendsNoLocalSetup(t *testing.T) {
 }
 
 func TestInvestigateJSONWaitKeepsWarnings(t *testing.T) {
+	fastWait(t)
 	warnedStack().serve(t)
-	out, stderr, _ := runCmdStderr(t, "investigate", "my-repo", "--force", "--json", "--wait")
+	out, stderr, err := runCmdStderr(t, "investigate", "my-repo", "--force", "--json", "--wait")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(stderr, notSent) {
 		t.Errorf("--json --wait: stderr lacks the warning: %q", stderr)
 	}
-	var v any
-	if err := json.Unmarshal([]byte(out), &v); err != nil {
-		t.Errorf("--json --wait: stdout is not one JSON document (%v): %q", err, out)
+	jsonLines(t, out) // stdout is JSON Lines, warnings are not on it
+}
+
+// On a remote stack doctor must not advise reposwarm restart, which acts on
+// this machine, even when the stack's Temporal is down.
+func TestDoctorRemoteTemporalDownNoLocalRestart(t *testing.T) {
+	s := ecsBedrockStack()
+	s.temporalDown = true
+	s.serve(t)
+	out, _ := runCmd(t, "doctor")
+	if !strings.Contains(out, "Temporal") || strings.Contains(out, "restart temporal") {
+		t.Errorf("doctor on a remote stack with Temporal down:\n%s", out)
+	}
+	out, _ = runCmd(t, "doctor", "--fix")
+	if strings.Contains(out, "restart temporal") {
+		t.Errorf("doctor --fix on a remote stack advises restart temporal:\n%s", out)
+	}
+}
+
+// A local stack with Temporal down still gets the restart advice.
+func TestDoctorLocalTemporalDownAdvisesRestart(t *testing.T) {
+	s := localStack(map[string]any{"name": "worker-1", "status": "running", "pid": 4242, "envStatus": "OK"},
+		dotEnv("ANTHROPIC_API_KEY", true), dotEnv("ANTHROPIC_MODEL", true))
+	s.temporalDown = true
+	s.serve(t)
+	out, _ := runCmd(t, "doctor")
+	if !strings.Contains(out, "reposwarm restart temporal") {
+		t.Errorf("doctor on a local stack with Temporal down gives no restart advice:\n%s", out)
+	}
+}
+
+// Advice names the env var, not the check's label.
+func TestDoctorAdviceUsesEnvKeyName(t *testing.T) {
+	tests := []struct{ check, want string }{
+		{"Anthropic API key", "reposwarm config worker-env set ANTHROPIC_API_KEY <value>"},
+		{"AWS profile", "reposwarm config worker-env set AWS_PROFILE <value>"},
+		{"LiteLLM proxy URL", "reposwarm config worker-env set ANTHROPIC_BASE_URL <value>"},
+		{"ANTHROPIC_MODEL", "reposwarm config worker-env set ANTHROPIC_MODEL <value>"},
+		{"AWS credentials", "reposwarm config provider setup"},
+	}
+	for _, tt := range tests {
+		acts := buildRecommendedActions([]checkResult{{tt.check, "fail", "NOT SET"}})
+		if len(acts) != 1 || acts[0].cmd != tt.want {
+			t.Errorf("%s: actions %+v, want %q", tt.check, acts, tt.want)
+		}
 	}
 }
 

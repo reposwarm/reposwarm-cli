@@ -2,6 +2,7 @@ package commands
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"sort"
 	"sync/atomic"
@@ -143,7 +144,7 @@ func getCompletedSteps(client *api.Client, repoName string) (map[string]bool, er
 
 func getWorkflowStatus(client *api.Client, workflowID string) (string, string, error) {
 	var wf api.WorkflowExecution
-	if err := client.Get(ctx(), fmt.Sprintf("/workflows/%s", workflowID), &wf); err != nil {
+	if err := client.Get(ctx(), "/workflows/"+url.PathEscape(workflowID), &wf); err != nil {
 		return "", "", err
 	}
 	return wf.Status, wf.StartTime, nil
@@ -244,6 +245,8 @@ func showRepoSnapshot(client *api.Client, repoName, workflowID, model string) er
 	}
 }
 
+// watchRepoUntilDone follows one run, by its id, until it ends. It returns
+// nil only when the run completed.
 func watchRepoUntilDone(client *api.Client, repoName, workflowID, model string) error {
 	if flagJSON {
 		return watchRepoJSON(client, repoName, workflowID, model)
@@ -251,47 +254,58 @@ func watchRepoUntilDone(client *api.Client, repoName, workflowID, model string) 
 	return watchRepoHuman(client, repoName, workflowID, model)
 }
 
+// watchRepoJSON writes JSON Lines: one compact object per line, a
+// step_complete per step this run wrote, then one workflow_done.
 func watchRepoJSON(client *api.Client, repoName, workflowID, model string) error {
 	seen := map[string]bool{}
+	p := &runPoller{client: client, id: workflowID}
 	for {
-		status, _, err := getWorkflowStatus(client, workflowID)
+		status, startTime, err := p.poll()
 		if err != nil {
+			_ = output.JSONLine(map[string]any{"event": "workflow_lost", "repo": repoName, "workflowId": workflowID, "error": err.Error()})
 			return err
 		}
+		if status == "" {
+			time.Sleep(waitPoll)
+			continue
+		}
 
-		completed, _ := getCompletedSteps(client, repoName)
+		completed := stepsSince(client, repoName, startTime)
 		for _, step := range investigationSteps {
 			if completed[step.ID] && !seen[step.ID] {
 				seen[step.ID] = true
-				output.JSON(map[string]any{
-					"event":     "step_complete",
-					"repo":      repoName,
-					"step":      step.ID,
-					"label":     step.Label,
-					"completed": len(seen),
-					"total":     len(investigationSteps),
+				_ = output.JSONLine(map[string]any{
+					"event":      "step_complete",
+					"repo":       repoName,
+					"workflowId": workflowID,
+					"step":       step.ID,
+					"label":      step.Label,
+					"completed":  len(seen),
+					"total":      len(investigationSteps),
 				})
 			}
 		}
 
-		if status != "Running" {
-			output.JSON(map[string]any{
-				"event":     "workflow_done",
-					"model":      model,
-				"repo":      repoName,
-				"status":    status,
-				"completed": len(seen),
-				"total":     len(investigationSteps),
+		if runFinished(status) {
+			_ = output.JSONLine(map[string]any{
+				"event":      "workflow_done",
+				"model":      model,
+				"repo":       repoName,
+				"workflowId": workflowID,
+				"status":     status,
+				"completed":  len(seen),
+				"total":      len(investigationSteps),
 			})
-			return nil
+			return runResult(workflowID, status)
 		}
-		time.Sleep(3 * time.Second)
+		time.Sleep(waitPoll)
 	}
 }
 
 func watchRepoHuman(client *api.Client, repoName, workflowID, model string) error {
 	total := len(investigationSteps)
 	lastDone := -1
+	lastStatus := ""
 
 	// Set up 'q' to quit
 	oldState, rawErr := makeRaw(stdinFd())
@@ -316,18 +330,24 @@ func watchRepoHuman(client *api.Client, repoName, workflowID, model string) erro
 		}()
 	}
 
+	p := &runPoller{client: client, id: workflowID}
 	for {
 		if quit.Load() {
 			clearScreen()
 			fmt.Print("\n  👋 Closed.\n\n")
-			return nil
+			return fmt.Errorf("stopped watching; investigation %s was still %s", workflowID, safeText(lastStatus))
 		}
-		status, startTime, err := getWorkflowStatus(client, workflowID)
+		status, startTime, err := p.poll()
 		if err != nil {
 			return err
 		}
+		if status == "" {
+			time.Sleep(waitPoll)
+			continue
+		}
+		lastStatus = status
 
-		completed, _ := getCompletedSteps(client, repoName)
+		completed := stepsSince(client, repoName, startTime)
 		done := 0
 		for _, step := range investigationSteps {
 			if completed[step.ID] {
@@ -351,19 +371,19 @@ func watchRepoHuman(client *api.Client, repoName, workflowID, model string) erro
 			lastDone = done
 		}
 
-		if status != "Running" {
+		if runFinished(status) {
 			fmt.Println()
-			if status == "Completed" {
+			if runResult(workflowID, status) == nil {
 				fmt.Printf("  🎉 %s\n\n", output.Green("Investigation complete!"))
 				fmt.Printf("  View results: %s\n", output.Cyan(fmt.Sprintf("reposwarm results read %s", repoName)))
 				fmt.Printf("  Full report:  %s\n\n", output.Cyan(fmt.Sprintf("reposwarm results read %s --all", repoName)))
 			} else {
-				fmt.Printf("  %s Investigation ended with status: %s\n\n", output.Red("✗"), status)
+				fmt.Printf("  %s Investigation ended with status: %s\n\n", output.Red("✗"), safeText(status))
 			}
-			return nil
+			return runResult(workflowID, status)
 		}
 
-		time.Sleep(3 * time.Second)
+		time.Sleep(waitPoll)
 	}
 }
 

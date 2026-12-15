@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -137,5 +138,25 @@ func TestRequestErrorHidesURLPassword(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "invalid API URL") {
 		t.Errorf("error does not name the cause: %v", err)
+	}
+}
+
+// API error text reaches the terminal without control codes; the raw reply
+// stays in HTTPError.Body for callers that read fields from it.
+func TestErrorTextHasNoControlCodes(t *testing.T) {
+	hostile := "boom \x1b[2Jcleared\x07\r\u009b"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(409)
+		json.NewEncoder(w).Encode(map[string]string{"error": hostile, "workflowId": "wf-1"})
+	}))
+	defer server.Close()
+
+	err := New(server.URL, "t").Get(context.Background(), "/x", nil)
+	if err == nil || err.Error() != "API error (409): boom cleared" {
+		t.Fatalf("err = %q, want the text without control codes", err)
+	}
+	var he *HTTPError
+	if !errors.As(err, &he) || he.StatusCode != 409 || !strings.Contains(string(he.Body), "wf-1") {
+		t.Errorf("HTTPError = %+v", he)
 	}
 }
