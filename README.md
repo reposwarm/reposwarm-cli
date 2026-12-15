@@ -407,7 +407,7 @@ reposwarm investigate my-app --replace
 ### 🔧 Retry a Failed Investigation with a Different Model
 
 ```bash
-reposwarm wf retry <workflow-id> --model us.anthropic.claude-opus-4-6
+reposwarm wf retry <workflow-id> --model claude-opus-5-5
 ```
 
 ---
@@ -718,9 +718,21 @@ Set via `config git set <provider>` — determines which credentials are require
 
 | Alias | Anthropic API | Amazon Bedrock |
 |-------|---------------|----------------|
-| `sonnet` | `claude-sonnet-4-6` | `us.anthropic.claude-sonnet-4-6` |
-| `opus` | `claude-opus-4-6` | `us.anthropic.claude-opus-4-6-v1` |
-| `haiku` | `claude-haiku-4-5` | `us.anthropic.claude-haiku-4-5-20251001-v1:0` |
+| `sonnet` (default) | `claude-sonnet-5-5` | `us.anthropic.claude-sonnet-5-5` |
+| `opus` | `claude-opus-5-5` | `us.anthropic.claude-opus-5-5` |
+| `haiku` | `claude-haiku-5-5` | `us.anthropic.claude-haiku-5-5` |
+| `fable` | `claude-fable-5-2` | `us.anthropic.claude-fable-5-2` |
+| `sonnet-4.6` | `claude-sonnet-4-6` | `us.anthropic.claude-sonnet-4-6` |
+| `opus-4.6` | `claude-opus-4-6` | `us.anthropic.claude-opus-4-6-v1` |
+
+LiteLLM uses the Anthropic API names. The small/fast model defaults to Haiku 5.5.
+The table comes from `internal/config/providers.json`, a copy of reposwarm-api's
+`src/providers.json`; a running API server's bundle takes precedence.
+
+If you set up RepoSwarm with an older CLI, your config or worker env may still hold
+a retired model (for example `sonnet-3.5`, `claude-sonnet-4-20250514` or
+`ANTHROPIC_SMALL_FAST_MODEL=claude-haiku-4-5-20241022`). `reposwarm doctor` flags
+each one and prints the command that fixes it; it does not edit your files.
 
 ## Configurable Keys
 
@@ -731,7 +743,7 @@ Set via `reposwarm config set <key> <value>`:
 | `apiUrl` | `http://localhost:3000/v1` | API server URL |
 | `apiToken` | — | Bearer token |
 | `region` | `us-east-1` | AWS region |
-| `defaultModel` | `us.anthropic.claude-sonnet-4-6` | Default LLM model |
+| `defaultModel` | `claude-sonnet-5-5` | Default LLM model (mapped to its Bedrock ID on Bedrock) |
 | `chunkSize` | `10` | Files per investigation chunk |
 | `installDir` | `~/.reposwarm` | Local installation directory |
 | `temporalPort` | `7233` | Temporal gRPC port |

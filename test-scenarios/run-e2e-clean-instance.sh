@@ -85,7 +85,7 @@ cat > /home/ubuntu/.reposwarm/config.json << EOF
   "apiUrl": "http://localhost:3000/v1",
   "apiToken": "$API_TOKEN",
   "region": "us-east-1",
-  "defaultModel": "us.anthropic.claude-sonnet-4-6",
+  "defaultModel": "us.anthropic.claude-sonnet-5-5",
   "providerConfig": {
     "provider": "bedrock",
     "awsRegion": "us-east-1",
@@ -157,7 +157,7 @@ mkdir -p /home/ubuntu/reposwarm/worker
 cat > /home/ubuntu/reposwarm/worker/.env << EOF2
 CLAUDE_CODE_USE_BEDROCK=1
 AWS_REGION=us-east-1
-ANTHROPIC_MODEL=us.anthropic.claude-sonnet-4-6
+ANTHROPIC_MODEL=us.anthropic.claude-sonnet-5-5
 EOF2
 
 cd /home/ubuntu/e2e/api

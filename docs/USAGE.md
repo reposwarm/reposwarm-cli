@@ -107,7 +107,7 @@ reposwarm prompts import backup.json
 ### Server configuration
 ```bash
 reposwarm server-config show --json
-# {"defaultModel":"us.anthropic.claude-sonnet-4-6","chunkSize":10,...}
+# {"defaultModel":"claude-sonnet-5-5","chunkSize":10,...}
 ```
 
 ## Exit Codes

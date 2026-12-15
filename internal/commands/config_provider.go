@@ -162,7 +162,7 @@ Examples:
 
 				if model == "" {
 					fmt.Println()
-					fmt.Println("  Model aliases: sonnet, opus, haiku")
+					fmt.Println("  Model aliases: " + aliasList())
 					fmt.Println("  Or specify a full model ID.")
 					model = promptString(reader, "Model", "sonnet")
 				}
@@ -220,6 +220,9 @@ Examples:
 				model = "sonnet"
 			}
 			resolved := config.ResolveModel(model, config.Provider(provider), nil)
+			if reason := config.RetiredModelReason(resolved); reason != "" {
+				return fmt.Errorf("model %s (aliases: %s)", reason, aliasList())
+			}
 			cfg.DefaultModel = resolved
 
 			// Clear old pins from different provider, then optionally re-pin
@@ -504,6 +507,9 @@ func newProviderSetCmd() *cobra.Command {
 			if setModel != "" {
 				// User explicitly set a model — resolve it
 				cfg.DefaultModel = config.ResolveModel(setModel, config.Provider(provider), cfg.ProviderConfig.ModelPins)
+				if reason := config.RetiredModelReason(cfg.DefaultModel); reason != "" {
+					return fmt.Errorf("model %s (aliases: %s)", reason, aliasList())
+				}
 			} else {
 				for _, a := range config.KnownAliases() {
 					switch oldProvider {

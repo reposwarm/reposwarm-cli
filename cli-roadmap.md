@@ -14,7 +14,7 @@ The RepoSwarm worker uses Claude (via Anthropic API or Bedrock) for LLM calls du
 ### Bedrock Required Env Vars
 - `CLAUDE_CODE_USE_BEDROCK=1` — enables Bedrock mode
 - `AWS_REGION` — required (Bedrock doesn't read .aws config)
-- `ANTHROPIC_MODEL` — model ID (e.g. `us.anthropic.claude-sonnet-4-6`)
+- `ANTHROPIC_MODEL` — model ID (e.g. `us.anthropic.claude-sonnet-5-5`)
 - `ANTHROPIC_SMALL_FAST_MODEL` — optional fast/small model
 - `ANTHROPIC_DEFAULT_OPUS_MODEL` / `ANTHROPIC_DEFAULT_SONNET_MODEL` / `ANTHROPIC_DEFAULT_HAIKU_MODEL` — pin versions
 - AWS creds via standard chain (env vars, instance profile, SSO)
@@ -45,9 +45,11 @@ reposwarm config model list                # Available models for provider
 
 | Alias   | Anthropic API         | Bedrock                                          |
 |---------|-----------------------|--------------------------------------------------|
-| sonnet  | claude-sonnet-4-6     | us.anthropic.claude-sonnet-4-6                   |
-| opus    | claude-opus-4-6       | us.anthropic.claude-opus-4-6-v1                  |
-| haiku   | claude-haiku-4-5      | us.anthropic.claude-haiku-4-5-20251001-v1:0      |
+| sonnet  | claude-sonnet-5-5     | us.anthropic.claude-sonnet-5-5                   |
+| opus    | claude-opus-5-5       | us.anthropic.claude-opus-5-5                     |
+| haiku   | claude-haiku-5-5      | us.anthropic.claude-haiku-5-5                    |
+
+(Current table: `internal/config/providers.json`.)
 
 ### Config Changes
 
@@ -56,11 +58,11 @@ config.json adds:
 {
   "provider": "bedrock",
   "awsRegion": "us-east-1",
-  "smallModel": "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+  "smallModel": "us.anthropic.claude-haiku-5-5",
   "modelPins": {
-    "opus": "us.anthropic.claude-opus-4-6-v1",
-    "sonnet": "us.anthropic.claude-sonnet-4-6",
-    "haiku": "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+    "opus": "us.anthropic.claude-opus-5-5",
+    "sonnet": "us.anthropic.claude-sonnet-5-5",
+    "haiku": "us.anthropic.claude-haiku-5-5"
   }
 }
 ```

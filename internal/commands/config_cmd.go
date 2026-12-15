@@ -187,7 +187,7 @@ func newConfigShowCmd() *cobra.Command {
 					// Config drift warning — skip if models are aliases of the same thing
 					if cfg.EffectiveModel() != serverCfg.DefaultModel && serverCfg.DefaultModel != "" {
 						// Check if one model ID is a versioned form of the other
-						// e.g. "us.anthropic.claude-sonnet-4-6" vs "us.anthropic.claude-sonnet-4-20250514-v1:0"
+						// e.g. "claude-sonnet-5-5" vs "us.anthropic.claude-sonnet-5-5"
 						cliModel := cfg.EffectiveModel()
 						srvModel := serverCfg.DefaultModel
 						sameFamily := false
