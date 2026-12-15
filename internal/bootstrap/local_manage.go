@@ -9,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/reposwarm/reposwarm-cli/internal/config"
 )
 
 // ServiceStatus holds runtime info about a locally managed service.
@@ -341,7 +343,7 @@ func localStartWorker(installDir string, cfg *Config) error {
 		fmt.Sprintf("DYNAMODB_TABLE=%s", orDefaultStr(cfg.DynamoDBTable, "reposwarm-cache")),
 		fmt.Sprintf("DYNAMODB_TABLE_NAME=%s", orDefaultStr(cfg.DynamoDBTable, "reposwarm-cache")),
 		"DYNAMODB_ENDPOINT=http://localhost:8000",
-		fmt.Sprintf("DEFAULT_MODEL=%s", orDefaultStr(cfg.DefaultModel, "us.anthropic.claude-sonnet-4-6")),
+		fmt.Sprintf("DEFAULT_MODEL=%s", orDefaultStr(cfg.DefaultModel, config.DefaultModelID)),
 	)
 	// Add provider-specific env vars (CLAUDE_CODE_USE_BEDROCK, CLAUDE_PROVIDER, etc.)
 	for k, v := range cfg.ProviderEnvVars {

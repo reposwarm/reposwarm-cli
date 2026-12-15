@@ -95,7 +95,7 @@ func (c *Config) EffectiveDynamoDBTable() string {
 
 func (c *Config) EffectiveModel() string {
 	if c.DefaultModel != "" { return c.DefaultModel }
-	return "us.anthropic.claude-sonnet-4-6"
+	return DefaultModelID
 }
 
 func (c *Config) EffectiveTemporalPort() string {
@@ -129,7 +129,7 @@ func DefaultConfig() *Config {
 	return &Config{
 		APIUrl:       "http://localhost:3000/v1",
 		Region:       "us-east-1",
-		DefaultModel: "us.anthropic.claude-sonnet-4-6",
+		DefaultModel: DefaultModelID,
 		ChunkSize:    10,
 		OutputFormat: "pretty",
 	}
@@ -228,6 +228,9 @@ func Set(cfg *Config, key, value string) error {
 	case "region":
 		cfg.Region = value
 	case "defaultModel":
+		if reason := RetiredModelReason(value); reason != "" {
+			return fmt.Errorf("defaultModel: %s (current: %s)", reason, DefaultModelID)
+		}
 		cfg.DefaultModel = value
 	case "chunkSize":
 		var n int
@@ -281,6 +284,9 @@ func Set(cfg *Config, key, value string) error {
 	case "proxyKey":
 		cfg.ProviderConfig.ProxyKey = value
 	case "smallModel":
+		if reason := RetiredModelReason(value); reason != "" {
+			return fmt.Errorf("smallModel: %s (current: %s)", reason, DefaultSmallModel(cfg.EffectiveProvider()))
+		}
 		cfg.ProviderConfig.SmallModel = value
 
 	default:

@@ -71,13 +71,13 @@ reposwarm config provider setup \
 
 **Expected:**
 - `~/.reposwarm/temporal/worker.env` written with Bedrock config
-- Model resolves to full versioned ID: `us.anthropic.claude-sonnet-4-20250514-v1:0`
+- Model resolves to full versioned ID: `us.anthropic.claude-sonnet-5-5`
 - Worker container restarted
 
 **Verify:**
 ```bash
 grep ANTHROPIC_MODEL ~/.reposwarm/temporal/worker.env
-# Expected: ANTHROPIC_MODEL=us.anthropic.claude-sonnet-4-20250514-v1:0
+# Expected: ANTHROPIC_MODEL=us.anthropic.claude-sonnet-5-5
 ```
 
 ## Step 4: Configure Arch-Hub + GitHub Token
@@ -173,7 +173,7 @@ ask setup \
 **Expected:**
 - `~/.config/ask/config.json` created
 - `~/.ask/askbox.env` created with:
-  - `ANTHROPIC_MODEL=us.anthropic.claude-sonnet-4-20250514-v1:0` (full versioned ID, not alias)
+  - `ANTHROPIC_MODEL=us.anthropic.claude-sonnet-5-5` (full versioned ID, not alias)
   - `GITHUB_TOKEN=...` (auto-detected from RepoSwarm `worker.env`)
   - `ARCH_HUB_URL=https://github.com/<org>/e2e-arch-hub.git`
 - `~/.ask/docker-compose.yml` created with host bind mount at `~/.ask/arch-hub`
@@ -271,7 +271,7 @@ rm -rf ~/.reposwarm ~/.config/ask ~/.ask
 **Result:** ✅ All 11 steps passed
 
 All bugs from Run 1 have been fixed:
-- ✅ Model alias resolves to full versioned ID (`us.anthropic.claude-sonnet-4-20250514-v1:0`)
+- ✅ Model alias resolves to full versioned ID (`us.anthropic.claude-sonnet-5-5`)
 - ✅ Worker `git_manager.py` uses `x-access-token:TOKEN@` for all token types
 - ✅ Compose no longer overrides `GITHUB_TOKEN` with empty string
 - ✅ Askbox injects `GITHUB_TOKEN` for private arch-hub repos

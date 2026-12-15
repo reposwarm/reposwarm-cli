@@ -129,12 +129,12 @@ func ResolveModel(alias string, provider Provider, pins map[string]string) strin
 func DefaultSmallModel(provider Provider) string {
 	b, err := GetProviderBundle(provider)
 	if err != nil {
-		return "claude-haiku-4-5"
+		return "claude-haiku-5-5"
 	}
 	if b.SmallMod != "" {
 		return b.SmallMod
 	}
-	return "claude-haiku-4-5"
+	return "claude-haiku-5-5"
 }
 
 // WorkerEnvVars returns the env vars the worker needs for a given provider config.

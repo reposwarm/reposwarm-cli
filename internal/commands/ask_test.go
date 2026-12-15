@@ -11,7 +11,7 @@ func TestAskCmdSuccess(t *testing.T) {
 		"POST /ask": map[string]any{
 			"success":  true,
 			"answer":   "Use `reposwarm repos add <name> --url <url>` to add a repository.",
-			"model":    "us.anthropic.claude-haiku-4-5",
+			"model":    "us.anthropic.claude-haiku-5-5",
 			"latencyMs": 450,
 		},
 	})
@@ -33,7 +33,7 @@ func TestAskCmdJSON(t *testing.T) {
 		"POST /ask": map[string]any{
 			"success":  true,
 			"answer":   "Run `reposwarm doctor --fix` to auto-remediate issues.",
-			"model":    "us.anthropic.claude-haiku-4-5",
+			"model":    "us.anthropic.claude-haiku-5-5",
 			"latencyMs": 300,
 		},
 	})
@@ -78,7 +78,7 @@ func TestAskCmdMultipleWords(t *testing.T) {
 		"POST /ask": map[string]any{
 			"success":  true,
 			"answer":   "You can switch providers with config provider set.",
-			"model":    "claude-haiku-4-5",
+			"model":    "claude-haiku-5-5",
 			"latencyMs": 200,
 		},
 	})

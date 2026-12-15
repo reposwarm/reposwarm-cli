@@ -24,7 +24,7 @@ func newInvestigateCmd() *cobra.Command {
 Examples:
   reposwarm investigate is-odd              # Single repo
   reposwarm investigate --all               # All enabled repos
-  reposwarm investigate is-odd --model us.anthropic.claude-opus-4-6`,
+  reposwarm investigate is-odd --model claude-opus-5-5`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client, err := getClient()
 			if err != nil {

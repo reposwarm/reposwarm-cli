@@ -29,14 +29,14 @@ func newModelSetCmd() *cobra.Command {
 		Short: "Set the default investigation model",
 		Long: `Set the model used for investigations. Accepts aliases or full model IDs.
 
-Aliases: sonnet, opus, haiku, sonnet-3.5
+Aliases: sonnet (default), opus, haiku, fable, sonnet-4.6, opus-4.6
 These resolve to the correct model ID based on your configured provider.
 
 Examples:
   reposwarm config model set opus
-  reposwarm config model set us.anthropic.claude-opus-4-6-v1
+  reposwarm config model set claude-opus-5-5
   reposwarm config model set sonnet --sync`,
-		Args: friendlyExactArgs(1, "reposwarm config model set <alias|model-id>\n\nAliases: sonnet, opus, haiku\n\nExample:\n  reposwarm config model set opus"),
+		Args: friendlyExactArgs(1, "reposwarm config model set <alias|model-id>\n\nAliases: sonnet, opus, haiku, fable, sonnet-4.6, opus-4.6\n\nExample:\n  reposwarm config model set opus"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			input := args[0]
 			cfg, err := config.Load()
@@ -46,6 +46,9 @@ Examples:
 
 			provider := cfg.EffectiveProvider()
 			resolved := config.ResolveModel(input, provider, cfg.ProviderConfig.ModelPins)
+			if reason := config.RetiredModelReason(resolved); reason != "" {
+				return fmt.Errorf("model %s (aliases: %s; a stale pin is fixed by 'reposwarm config model pin')", reason, aliasList())
+			}
 			cfg.DefaultModel = resolved
 
 			if err := config.Save(cfg); err != nil {

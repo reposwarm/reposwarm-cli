@@ -32,7 +32,7 @@ func newDoctorCmd(currentVersion string) *cobra.Command {
 		Use:   "doctor",
 		Short: "Diagnose RepoSwarm installation health",
 		Long: `Runs a series of checks to verify your RepoSwarm setup is working:
-  - CLI configuration (API URL, token)
+  - CLI configuration (API URL, token, saved model IDs)
   - API server connectivity and health
   - Version compatibility (CLI ↔ API ↔ UI)
   - CLI update availability
@@ -41,7 +41,7 @@ func newDoctorCmd(currentVersion string) *cobra.Command {
   - Worker status
   - Local dependencies (Docker, Node, Python, Git)
   - Network connectivity
-  - Provider credentials
+  - Provider credentials and worker model IDs
 
 Use --fix to attempt automatic fixes for failed checks.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -320,6 +320,9 @@ func buildRecommendedActions(checks []checkResult) []recommendedAction {
 		var cmd, desc string
 
 		switch {
+		case strings.HasPrefix(c.Name, "Model: ") && strings.Contains(c.Message, "Fix: "):
+			cmd = c.Message[strings.Index(c.Message, "Fix: ")+len("Fix: "):]
+			desc = fmt.Sprintf("Replace retired model (%s)", strings.TrimPrefix(c.Name, "Model: "))
 		case strings.Contains(c.Name, "API Server version"):
 			cmd = "reposwarm upgrade api"
 			desc = "Upgrade API server to latest version"
@@ -414,6 +417,12 @@ func checkConfig() []checkResult {
 		results = append(results, c)
 	} else {
 		c := checkResult{"API token", "ok", config.MaskedToken(cfg.APIToken)}
+		printCheck(c)
+		results = append(results, c)
+	}
+
+	// Saved models the worker rejects (retired or never real)
+	for _, c := range savedModelChecks(cfg) {
 		printCheck(c)
 		results = append(results, c)
 	}
@@ -953,6 +962,12 @@ func checkProviderCredentials(priorChecks []checkResult) []checkResult {
 				}
 			}
 		}
+	}
+
+	// Worker model env vars the worker rejects (retired or never real)
+	for _, c := range workerEnvModelChecks(provider, currentEnv) {
+		printCheck(c)
+		results = append(results, c)
 	}
 
 	// Validate environment
