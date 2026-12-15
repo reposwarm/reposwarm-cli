@@ -912,6 +912,9 @@ func newProviderShowCmd() *cobra.Command {
 							if strings.Contains(req.Key, "KEY") || strings.Contains(req.Key, "SECRET") || strings.Contains(req.Key, "TOKEN") {
 								displayVal = config.MaskedToken(val)
 							}
+							if req.Key == "ANTHROPIC_BASE_URL" {
+								displayVal = config.RedactURL(val) // the proxy URL may hold a password
+							}
 							// Special handling for CLAUDE_CODE_USE_BEDROCK
 							if req.Key == "CLAUDE_CODE_USE_BEDROCK" {
 								F.KeyValue(fmt.Sprintf("✓ %s", req.Key), displayVal)

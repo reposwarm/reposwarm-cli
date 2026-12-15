@@ -240,7 +240,11 @@ func newConfigSetCmd() *cobra.Command {
 				return err
 			}
 
-			output.F.Success(fmt.Sprintf("Set %s = %s", args[0], args[1]))
+			shown := args[1]
+			if args[0] == "apiUrl" || args[0] == "proxyUrl" {
+				shown = config.RedactURL(shown) // the URL may hold a password
+			}
+			output.F.Success(fmt.Sprintf("Set %s = %s", args[0], shown))
 			return nil
 		},
 	}

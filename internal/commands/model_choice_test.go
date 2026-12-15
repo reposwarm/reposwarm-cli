@@ -402,3 +402,87 @@ func TestProviderSetupManualEnvHidesURLPassword(t *testing.T) {
 		t.Errorf("manual env list:\n%s", out)
 	}
 }
+
+const proxyPassword = "PROXYPW9q7"
+
+// litellmWorkerHome serves a worker env whose ANTHROPIC_BASE_URL holds a password.
+func litellmWorkerHome(t *testing.T) {
+	t.Helper()
+	srv, cleanup := testServer(t, map[string]any{
+		"GET /workers/worker-1/env": map[string]any{"entries": []map[string]any{
+			{"key": "ANTHROPIC_BASE_URL", "value": "http://puser:" + proxyPassword + "@127.0.0.1:4000", "set": true},
+			{"key": "ANTHROPIC_API_KEY", "value": "sk-fake-proxy-key-123456", "set": true},
+			{"key": "ANTHROPIC_MODEL", "value": "claude-sonnet-5-5", "set": true},
+		}},
+	})
+	t.Cleanup(cleanup)
+	config.ResetProvidersCache()
+	t.Cleanup(config.ResetProvidersCache)
+	writeTestConfig(t, map[string]any{
+		"apiUrl": srv.URL, "apiToken": "test-token",
+		"providerConfig": map[string]any{"provider": "litellm", "proxyUrl": "http://127.0.0.1:4000"},
+	})
+}
+
+func TestProviderShowHidesWorkerProxyPassword(t *testing.T) {
+	litellmWorkerHome(t)
+	for _, args := range [][]string{{"config", "provider", "show"}, {"config", "provider", "show", "--for-agent"}} {
+		out, err := runCmd(t, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out, proxyPassword) || !strings.Contains(out, "http://puser:xxxxx@127.0.0.1:4000") {
+			t.Errorf("%v:\n%s", args, out)
+		}
+	}
+}
+
+func TestDoctorProxyCheckHidesPassword(t *testing.T) {
+	litellmWorkerHome(t)
+	found := false
+	for _, c := range checkProviderCredentials(nil) {
+		if strings.Contains(c.Message, proxyPassword) {
+			t.Errorf("doctor %s prints the password: %s", c.Name, c.Message)
+		}
+		if c.Name == "LiteLLM proxy URL" && c.Message == "http://puser:xxxxx@127.0.0.1:4000" {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("doctor has no redacted LiteLLM proxy URL check")
+	}
+}
+
+func TestConfigSetHidesURLPassword(t *testing.T) {
+	newRecordingServer(t, 200, nil)
+	for _, key := range []string{"apiUrl", "proxyUrl"} {
+		for _, mode := range [][]string{nil, {"--for-agent"}, {"--json"}} {
+			args := append([]string{"config", "set", key, "http://apiuser:" + urlPassword + "@127.0.0.1:1/v1"}, mode...)
+			out, err := runCmd(t, args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(out, urlPassword) || !strings.Contains(out, "apiuser:xxxxx@") {
+				t.Errorf("%v: %s", args, out)
+			}
+		}
+	}
+	if cfg := loadTestConfig(t); !strings.Contains(cfg.APIUrl, urlPassword) || !strings.Contains(cfg.ProviderConfig.ProxyURL, urlPassword) {
+		t.Errorf("saved values lost the password: %q %q", cfg.APIUrl, cfg.ProviderConfig.ProxyURL)
+	}
+}
+
+func TestStatusHidesUnparseableURLPassword(t *testing.T) {
+	newRecordingServer(t, 200, nil)
+	writeTestConfig(t, map[string]any{"apiUrl": "http://u:odd%zz" + urlPassword + "@127.0.0.1:1/v1", "apiToken": "test-token"})
+	var out string
+	var err error
+	stderr := captureStderr(t, func() { out, err = runCmd(t, "status", "--for-agent") })
+	text := out + stderr
+	if err != nil {
+		text += err.Error()
+	}
+	if strings.Contains(text, urlPassword) || strings.Contains(text, "odd%zz") {
+		t.Errorf("status leaks the password: %s", text)
+	}
+}
