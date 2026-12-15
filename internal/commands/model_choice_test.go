@@ -180,6 +180,10 @@ func TestProviderSetupReportsSyncFailure(t *testing.T) {
 	if strings.Contains(out, "synced") {
 		t.Errorf("output claims a sync: %s", out)
 	}
+	retry := "Retry: reposwarm config provider setup --non-interactive --provider litellm --proxy-url http://127.0.0.1:9 --proxy-key <proxy-key>"
+	if !strings.Contains(err.Error(), retry) || strings.Contains(err.Error(), "fake-proxy-key") {
+		t.Errorf("retry hint wrong or leaks the key: %v", err)
+	}
 	if len(rs.puts) == 0 {
 		t.Error("no worker env PUTs were tried")
 	}
@@ -213,5 +217,104 @@ func TestDoctorConfigCheckReadsSavedModels(t *testing.T) {
 	acts := buildRecommendedActions(checks)
 	if len(acts) < 2 || acts[0].cmd != "reposwarm config model pin" || !strings.HasPrefix(acts[1].cmd, "reposwarm config model set") {
 		t.Errorf("actions = %+v, want the pin fix first", acts)
+	}
+}
+
+// captureStderr runs f and returns what it wrote to os.Stderr.
+func captureStderr(t *testing.T, f func()) string {
+	t.Helper()
+	old := os.Stderr
+	r, w, _ := os.Pipe()
+	os.Stderr = w
+	f()
+	w.Close()
+	os.Stderr = old
+	b, _ := io.ReadAll(r)
+	return string(b)
+}
+
+// Each command that starts a run uses one rule: --model, else a model saved
+// on purpose, else none. A retired saved model is never sent.
+func TestRunCommandsShareModelRule(t *testing.T) {
+	cmds := map[string][]string{
+		"investigate": {"investigate", "my-repo", "--force", "--json"},
+		"retry":       {"workflows", "retry", "investigate-single-my-repo-1797356359", "-y", "--json"},
+	}
+	tests := []struct {
+		name       string
+		cfg        map[string]any
+		flag       string
+		want       any // nil: no "model" key
+		wantNotice bool
+	}{
+		{"fresh install", nil, "", nil, false},
+		{"saved choice", map[string]any{"defaultModel": "claude-opus-5-5", "modelChosen": true}, "", "claude-opus-5-5", false},
+		{"legacy saved choice", map[string]any{"defaultModel": "claude-opus-5-5"}, "", "claude-opus-5-5", false},
+		{"flag over saved", map[string]any{"defaultModel": "claude-opus-5-5", "modelChosen": true}, "claude-haiku-5-5", "claude-haiku-5-5", false},
+		{"v1.3.186 setup default", map[string]any{"defaultModel": "claude-sonnet-4-20250514"}, "", nil, true},
+		{"v1.3.186 bedrock setup default", map[string]any{"defaultModel": "us.anthropic.claude-sonnet-4-20250514-v1:0",
+			"providerConfig": map[string]any{"provider": "bedrock", "awsRegion": "eu-west-1"}}, "", nil, true},
+		{"retired, chosen", map[string]any{"defaultModel": "claude-opus-4-20250514", "modelChosen": true}, "", nil, true},
+		{"flag over retired", map[string]any{"defaultModel": "claude-sonnet-4-20250514"}, "claude-haiku-5-5", "claude-haiku-5-5", false},
+	}
+	for cmdName, base := range cmds {
+		for _, tt := range tests {
+			t.Run(cmdName+"/"+tt.name, func(t *testing.T) {
+				cfg := map[string]any{}
+				for k, v := range tt.cfg {
+					cfg[k] = v
+				}
+				rs := newRecordingServer(t, 200, cfg)
+				args := append([]string{}, base...)
+				if tt.flag != "" {
+					args = append(args, "--model", tt.flag)
+				}
+				var err error
+				stderr := captureStderr(t, func() { _, err = runCmd(t, args...) })
+				if err != nil {
+					t.Fatalf("%v: %v", args, err)
+				}
+				if len(rs.bodies) != 1 {
+					t.Fatalf("got %d investigate requests", len(rs.bodies))
+				}
+				got, has := rs.bodies[0]["model"]
+				if (tt.want == nil && has) || (tt.want != nil && got != tt.want) {
+					t.Errorf("body = %v, want model %v", rs.bodies[0], tt.want)
+				}
+				hasNotice := strings.Contains(stderr, "retired") && strings.Contains(stderr, config.WorkerOwnModel)
+				if hasNotice != tt.wantNotice {
+					t.Errorf("stderr notice = %v, want %v: %q", hasNotice, tt.wantNotice, stderr)
+				}
+			})
+		}
+	}
+}
+
+func TestProviderSetModelMarksChoice(t *testing.T) {
+	newRecordingServer(t, 200, nil)
+	if _, err := runCmd(t, "config", "provider", "set", "bedrock", "--model", "sonnet"); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadTestConfig(t).ChosenModel(); got != "us.anthropic.claude-sonnet-5-5" {
+		t.Errorf("provider set --model sonnet: chosen = %q", got)
+	}
+	// Without --model the switch keeps the (unset) marker.
+	newRecordingServer(t, 200, nil)
+	if _, err := runCmd(t, "config", "provider", "set", "bedrock"); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadTestConfig(t).ChosenModel(); got != "" {
+		t.Errorf("provider set without --model: chosen = %q", got)
+	}
+}
+
+func TestConfigShowNamesWorkerModel(t *testing.T) {
+	newRecordingServer(t, 200, nil)
+	out, err := runCmd(t, "config", "show")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, config.WorkerOwnModel) || strings.Contains(out, config.DefaultModelID) {
+		t.Errorf("config show on a fresh install:\n%s", out)
 	}
 }

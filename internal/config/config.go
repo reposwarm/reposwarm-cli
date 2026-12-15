@@ -120,12 +120,40 @@ var builtInDefaultModels = map[string]bool{
 // 'config provider set --model'). A config saved before ModelChosen existed
 // has no marker: its defaultModel counts as chosen unless it is one of the
 // values a release saved by itself (builtInDefaultModels).
+//
+// A retired model is never sent, chosen or not: v1.3.186 provider setup saved
+// claude-sonnet-4-20250514 without being asked, and the worker rejects it.
 func (c *Config) ChosenModel() string {
 	m := strings.TrimSpace(c.DefaultModel)
-	if m == "" || (!c.ModelChosen && builtInDefaultModels[m]) {
+	if m == "" || (!c.ModelChosen && builtInDefaultModels[m]) || RetiredModelReason(m) != "" {
 		return ""
 	}
 	return m
+}
+
+// WorkerOwnModel is what the CLI shows when no model is sent with a run.
+const WorkerOwnModel = "worker's own model"
+
+// RunModel is the model to send with a run: the --model flag when given,
+// else the model the user saved on purpose (ChosenModel), else "" so the
+// worker uses its own. notice is set when a saved model is skipped because it
+// is retired; the caller prints it.
+func (c *Config) RunModel(flag string) (model, notice string) {
+	if flag != "" {
+		return flag, ""
+	}
+	if reason := RetiredModelReason(c.DefaultModel); reason != "" {
+		return "", fmt.Sprintf("saved model %s, so the %s is used. Fix: reposwarm config model set sonnet", reason, WorkerOwnModel)
+	}
+	return c.ChosenModel(), ""
+}
+
+// ModelLabel names the model a run without --model will use, for display.
+func (c *Config) ModelLabel() string {
+	if m := c.ChosenModel(); m != "" {
+		return m
+	}
+	return WorkerOwnModel
 }
 
 func (c *Config) EffectiveTemporalPort() string {

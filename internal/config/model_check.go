@@ -76,6 +76,10 @@ func NormalizeModelInput(input string, provider Provider) (string, error) {
 		return "", fmt.Errorf("model name is empty")
 	}
 	if provider != ProviderLiteLLM && !strings.HasPrefix(m, "arn:") {
+		if strings.HasPrefix(strings.ToLower(m), "arn:") {
+			// The rest of an ARN is case-sensitive, so do not lower-case it.
+			return "", fmt.Errorf("model ARN must start with lower-case 'arn:' (got %q)", m[:4])
+		}
 		m = strings.ToLower(m)
 	}
 	return m, nil

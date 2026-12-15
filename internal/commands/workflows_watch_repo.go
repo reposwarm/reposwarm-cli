@@ -78,7 +78,7 @@ func showRepoProgress(repoName string, wait bool) error {
 
 	// Get configured model
 	cliCfg, _ := config.Load()
-	model := cliCfg.EffectiveModel()
+	model := cliCfg.ModelLabel()
 
 	// Find the workflow for this repo
 	workflowID, err := findRepoWorkflow(client, repoName)

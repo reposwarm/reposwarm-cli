@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/reposwarm/reposwarm-cli/internal/api"
+	"github.com/reposwarm/reposwarm-cli/internal/config"
 	"github.com/reposwarm/reposwarm-cli/internal/output"
 	"github.com/spf13/cobra"
 )
@@ -78,11 +79,10 @@ Equivalent to:
 				output.F.Printf("  Starting new investigation for '%s'...\n", repo)
 			}
 
+			cfg, _ := config.Load()
 			req := api.InvestigateRequest{
 				RepoName: repo,
-			}
-			if model != "" {
-				req.Model = model
+				Model:    runModel(cfg, model), // same rule as investigate
 			}
 
 			var investResult struct {

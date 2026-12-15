@@ -424,8 +424,8 @@ Examples:
 			syncErr := error(nil)
 			if len(syncErrs) > 0 {
 				sort.Strings(syncErrs)
-				syncErr = fmt.Errorf("worker env not updated (%d of %d values failed: %s); local config was saved but the worker was not fully updated. Retry: reposwarm config provider setup",
-					len(syncErrs), len(workerVars), strings.Join(syncErrs, "; "))
+				syncErr = fmt.Errorf("worker env not updated (%d of %d values failed: %s); local config was saved but the worker was not fully updated. Retry: %s",
+					len(syncErrs), len(workerVars), strings.Join(syncErrs, "; "), setupRetryCommand(cmd))
 			}
 
 			if flagJSON {
@@ -493,6 +493,34 @@ Examples:
 	cmd.Flags().StringVar(&bedrockAPIKeyFlag, "bedrock-key", "", "Bedrock API key (for api-keys auth)")
 	cmd.Flags().StringVar(&apiKeyFlag, "api-key", "", "Anthropic API key (for anthropic provider)")
 	return cmd
+}
+
+// setupRetryCommand repeats 'config provider setup' with the flags the user
+// passed. Secret values are replaced by a placeholder, never printed.
+func setupRetryCommand(cmd *cobra.Command) string {
+	secret := map[string]bool{"api-key": true, "proxy-key": true, "aws-key": true, "aws-secret": true, "bedrock-key": true, "api-token": true}
+	parts := []string{"reposwarm config provider setup"}
+	for _, name := range []string{"non-interactive", "provider", "region", "auth-method", "auth", "aws-profile", "model", "pin",
+		"proxy-url", "proxy-key", "api-key", "aws-key", "aws-secret", "bedrock-key", "api-url", "api-token"} {
+		f := cmd.Flag(name)
+		if f == nil || !f.Changed {
+			continue
+		}
+		v := f.Value.String()
+		switch {
+		case f.Value.Type() == "bool":
+			if v == "true" {
+				parts = append(parts, "--"+name)
+			}
+			continue
+		case secret[name]:
+			v = "<" + name + ">"
+		case v == "" || strings.ContainsAny(v, " \t'\"$`\\|&;<>()*?"):
+			v = "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
+		}
+		parts = append(parts, "--"+name+" "+v)
+	}
+	return strings.Join(parts, " ")
 }
 
 func newProviderSetCmd() *cobra.Command {

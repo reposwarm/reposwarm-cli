@@ -119,7 +119,7 @@ func newConfigShowCmd() *cobra.Command {
 			F.KeyValue("apiUrl", cfg.APIUrl)
 			F.KeyValue("apiToken", config.MaskedToken(cfg.APIToken))
 			F.KeyValue("region", cfg.Region)
-			F.KeyValue("defaultModel", cfg.DefaultModel)
+			F.KeyValue("defaultModel", cfg.ModelLabel())
 			F.KeyValue("chunkSize", fmt.Sprint(cfg.ChunkSize))
 			F.KeyValue("outputFormat", cfg.OutputFormat)
 			F.KeyValue("installDir", cfg.EffectiveInstallDir())
@@ -151,7 +151,7 @@ func newConfigShowCmd() *cobra.Command {
 				}
 			}
 			if cfg.DefaultModel != "" {
-				F.KeyValue("model", cfg.DefaultModel)
+				F.KeyValue("model", cfg.ModelLabel())
 			}
 			if cfg.ProviderConfig.SmallModel != "" {
 				F.KeyValue("smallModel", cfg.ProviderConfig.SmallModel)

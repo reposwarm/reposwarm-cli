@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestChosenModel(t *testing.T) {
 	tests := []struct {
@@ -101,5 +104,61 @@ func TestDefaultSmallModelFallback(t *testing.T) {
 	got := DefaultSmallModel(Provider("no-such-provider"))
 	if got != "claude-haiku-5-5" || RetiredModelReason(got) != "" {
 		t.Errorf("fallback small model = %q, want claude-haiku-5-5", got)
+	}
+}
+
+// v1.3.186 'config provider setup' without --model saved these retired IDs.
+var v186SetupDefaults = []string{"claude-sonnet-4-20250514", "us.anthropic.claude-sonnet-4-20250514-v1:0"}
+
+func TestRetiredSavedModelIsNeverSent(t *testing.T) {
+	for _, m := range append(v186SetupDefaults, "claude-opus-4-20250514", "sonnet-3.5") {
+		for _, chosen := range []bool{false, true} {
+			c := &Config{DefaultModel: m, ModelChosen: chosen}
+			if got := c.ChosenModel(); got != "" {
+				t.Errorf("ChosenModel(%q, chosen=%v) = %q, want none", m, chosen, got)
+			}
+			got, notice := c.RunModel("")
+			if got != "" || !strings.Contains(notice, m) || !strings.Contains(notice, WorkerOwnModel) ||
+				!strings.Contains(notice, "reposwarm config model set") {
+				t.Errorf("RunModel(%q) = %q, notice %q", m, got, notice)
+			}
+			if got, notice := c.RunModel("claude-opus-5-5"); got != "claude-opus-5-5" || notice != "" {
+				t.Errorf("flag lost over retired %q: %q %q", m, got, notice)
+			}
+			if c.ModelLabel() != WorkerOwnModel {
+				t.Errorf("ModelLabel(%q) = %q", m, c.ModelLabel())
+			}
+		}
+	}
+}
+
+func TestRunModelOrder(t *testing.T) {
+	saved := &Config{DefaultModel: "claude-opus-5-5", ModelChosen: true}
+	fresh := DefaultConfig()
+	tests := []struct {
+		cfg  *Config
+		flag string
+		want string
+	}{
+		{saved, "claude-haiku-5-5", "claude-haiku-5-5"},
+		{saved, "", "claude-opus-5-5"},
+		{fresh, "", ""},
+		{fresh, "claude-haiku-5-5", "claude-haiku-5-5"},
+	}
+	for _, tt := range tests {
+		if got, notice := tt.cfg.RunModel(tt.flag); got != tt.want || notice != "" {
+			t.Errorf("RunModel(%q) on %q = %q, %q; want %q", tt.flag, tt.cfg.DefaultModel, got, notice, tt.want)
+		}
+	}
+	if fresh.ModelLabel() != WorkerOwnModel || saved.ModelLabel() != "claude-opus-5-5" {
+		t.Errorf("labels: %q %q", fresh.ModelLabel(), saved.ModelLabel())
+	}
+}
+
+func TestNormalizeModelInputRefusesUpperCaseARN(t *testing.T) {
+	for _, in := range []string{"ARN:aws:bedrock:eu-west-1:123:inference-profile/X", "Arn:aws:bedrock:us-east-1:123:application-inference-profile/AbC"} {
+		if got, err := NormalizeModelInput(in, ProviderBedrock); err == nil || !strings.Contains(err.Error(), "arn:") {
+			t.Errorf("NormalizeModelInput(%q) = %q, %v; want refused", in, got, err)
+		}
 	}
 }

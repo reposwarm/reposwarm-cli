@@ -36,7 +36,11 @@ Examples:
 				repo = args[0]
 			}
 
-			checks := runPreflightChecks(repo)
+			chosen := ""
+			if cfg, err := config.Load(); err == nil {
+				chosen = cfg.ChosenModel()
+			}
+			checks := runPreflightChecks(repo, chosen)
 
 			if flagJSON {
 				ok, warn, fail := 0, 0, 0
@@ -93,7 +97,9 @@ Examples:
 	return cmd
 }
 
-func runPreflightChecks(repo string) []preflightCheck {
+// model is the model the run will send ("" for none); the preflight command
+// passes the saved choice.
+func runPreflightChecks(repo, model string) []preflightCheck {
 	var checks []preflightCheck
 
 	// 1. API health
@@ -271,20 +277,12 @@ func runPreflightChecks(repo string) []preflightCheck {
 	// 6. Arch-hub target — verify repo exists and git token can push to it
 	checks = append(checks, checkArchHub(cfg, cfgErr, isDocker)...)
 
-	// 7. Model (prefer local config for consistent display, fall back to server)
-	cliCfg, _ := config.Load()
-	if cliCfg != nil && cliCfg.DefaultModel != "" {
-		checks = append(checks, preflightCheck{"Model", "ok", cliCfg.DefaultModel})
-	} else {
-		var serverCfg struct {
-			DefaultModel string `json:"defaultModel"`
-		}
-		if err := client.Get(ctx(), "/config", &serverCfg); err == nil && serverCfg.DefaultModel != "" {
-			checks = append(checks, preflightCheck{"Model", "ok", serverCfg.DefaultModel})
-		} else {
-			checks = append(checks, preflightCheck{"Model", "warn", "could not determine model"})
-		}
+	// 7. Model the run will send: model (--model or the saved choice), else
+	// none, and the worker uses its own.
+	if model == "" {
+		model = config.WorkerOwnModel
 	}
+	checks = append(checks, preflightCheck{"Model", "ok", model})
 
 	return checks
 }
