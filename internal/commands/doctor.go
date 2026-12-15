@@ -175,6 +175,9 @@ func runAutoFixes(checks []checkResult) {
 				output.Successf("done")
 				fixedCount++
 			}
+		} else if strings.Contains(c.Message, remoteMark) {
+			// A remote stack: no command here acts on it.
+			output.F.Info(fmt.Sprintf("  %s — fix it where the stack runs, not from this machine", c.Name))
 		} else {
 			// No auto-fix, show manual instructions
 			output.F.Info(fmt.Sprintf("  %s — no auto-fix available. Fix manually:", c.Name))
@@ -361,9 +364,12 @@ func buildRecommendedActions(checks []checkResult) []recommendedAction {
 			if isGitToken {
 				cmd = "reposwarm config git setup"
 				desc = "Configure git provider and credentials"
+			} else if key := checkEnvKey(c.Name); key != "" {
+				cmd = fmt.Sprintf("reposwarm config worker-env set %s <value>", key)
+				desc = fmt.Sprintf("Set missing env var: %s", key)
 			} else {
-				cmd = fmt.Sprintf("reposwarm config worker-env set %s <value>", c.Name)
-				desc = fmt.Sprintf("Set missing env var: %s", c.Name)
+				cmd = "reposwarm config provider setup"
+				desc = fmt.Sprintf("Configure provider (%s)", c.Name)
 			}
 		case strings.Contains(c.Name, "Required:") && strings.Contains(c.Message, "NOT SET"):
 			cmd = "reposwarm config provider setup"
@@ -379,6 +385,26 @@ func buildRecommendedActions(checks []checkResult) []recommendedAction {
 	}
 
 	return actions
+}
+
+// checkEnvKeys maps check labels to the worker env var they check. A label
+// for more than one var (AWS credentials) has none: provider setup sets them.
+var checkEnvKeys = map[string]string{
+	"Anthropic API key": "ANTHROPIC_API_KEY",
+	"AWS profile":       "AWS_PROFILE",
+	"AWS region":        "AWS_REGION",
+	"LiteLLM proxy URL": "ANTHROPIC_BASE_URL",
+}
+
+var envKeyName = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
+
+// checkEnvKey is the env var a check is about: its name when that is already
+// a key (ANTHROPIC_MODEL), else the key behind its label, else "".
+func checkEnvKey(name string) string {
+	if envKeyName.MatchString(name) {
+		return name
+	}
+	return checkEnvKeys[name]
 }
 
 func checkConfig() []checkResult {
@@ -464,6 +490,11 @@ func checkAPI() []checkResult {
 		c = checkResult{"Temporal", "ok", fmt.Sprintf("connected (ns: %s, queue: %s)", health.Temporal.Namespace, health.Temporal.TaskQueue)}
 	} else {
 		c = checkResult{"Temporal", "fail", "not connected"}
+		if loadWorkerView(client, gatherWorkerInfo(client)).Remote {
+			// reposwarm restart acts on this machine; a remote stack's
+			// Temporal is restarted where that stack runs.
+			c.Message = "not connected (stack with a " + remoteMark + ": restart Temporal where the stack runs)"
+		}
 	}
 	printCheck(c)
 	results = append(results, c)

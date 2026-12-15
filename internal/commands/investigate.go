@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/reposwarm/reposwarm-cli/internal/api"
 	"github.com/reposwarm/reposwarm-cli/internal/config"
@@ -39,7 +38,18 @@ func newInvestigateCmd() *cobra.Command {
 Examples:
   reposwarm investigate is-odd              # Single repo
   reposwarm investigate --all               # All enabled repos
-  reposwarm investigate is-odd --model claude-opus-5-5`,
+  reposwarm investigate is-odd --model claude-opus-5-5
+  reposwarm investigate is-odd --wait       # Follow this run to its end
+
+--wait follows the run this command started (or, when the API answers that
+one is already running, the run it names) by its workflow id. Exit code 0
+only when that run completed; non-zero when it failed, was terminated or
+canceled, timed out, or could not be read for about a minute.
+
+--json without --wait prints one JSON document. --json --wait prints JSON
+Lines: one compact JSON object per line (step_complete ..., then
+workflow_done; with --all, start_failed, workflow_done per repo and a last
+all_done). Warnings go to stderr.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client, err := getClient()
 			if err != nil {
@@ -140,7 +150,17 @@ Examples:
 				}
 				var result any
 				if err := client.Post(ctx(), "/investigate/single", req, &result); err != nil {
-					return err
+					runningID, running := alreadyRunning(err)
+					if !running || !wait {
+						return err
+					}
+					// 409: a run of this repo is going. Follow that one, by
+					// the id the API named; never guess it from the repo name.
+					if runningID == "" {
+						return fmt.Errorf("%w; the API did not name the running investigation, so --wait cannot follow it (see: reposwarm wf list)", err)
+					}
+					notice(fmt.Sprintf("An investigation of %s is already running (%s); following it", repoArg, safeText(runningID)))
+					return watchRepoUntilDone(client, repoArg, runningID, model)
 				}
 				if flagJSON && !wait {
 					return output.JSON(result)
@@ -148,18 +168,21 @@ Examples:
 				if !flagJSON {
 					output.Successf("Investigation started for %s", output.Bold(repoArg))
 				}
-				// --json --wait prints progress JSON, not this reply: the notes
-				// go to stderr so stdout stays one JSON document.
+				// --json --wait prints progress as JSON Lines, not this reply:
+				// the notes go to stderr so stdout holds only the stream.
 				printNotes("", startNotes(result))
 
-				// If --wait, watch the progress
 				if wait {
+					// Follow the run this start created, by its id.
+					runID := startedRunID(result)
+					if runID == "" {
+						return fmt.Errorf("the API started %s but returned no workflow id, so --wait cannot follow it (see: reposwarm wf list)", repoArg)
+					}
 					if !flagJSON {
 						output.F.Info("Watching progress...")
 						output.F.Println()
 					}
-					// Call the existing showRepoProgress function with wait=true
-					return showRepoProgress(repoArg, true)
+					return watchRepoUntilDone(client, repoArg, runID, model)
 				}
 				return nil
 			}
@@ -241,6 +264,8 @@ Examples:
 				// Start individual investigations for each enabled repo
 				started := 0
 				skipped := 0
+				startFailed := 0             // with --wait, starts that cannot be followed
+				var followed []followedRun   // runs --wait follows, by id
 				warnings := map[string][]string{} // repo -> what the API said beyond "started"
 				for _, repoName := range enabledRepos {
 					// Skip if recently investigated (unless --force)
@@ -261,10 +286,24 @@ Examples:
 					}
 					var result any
 					if err := client.Post(ctx(), "/investigate/single", req, &result); err != nil {
+						if runningID, running := alreadyRunning(err); running && runningID != "" && wait {
+							notice(fmt.Sprintf("%s is already running (%s); following it", repoName, safeText(runningID)))
+							followed = append(followed, followedRun{repoName, runningID})
+							continue
+						}
+						startFailed++
 						if !flagJSON {
 							output.F.Warning(fmt.Sprintf("Failed to start %s: %v", repoName, err))
+						} else if wait {
+							_ = output.JSONLine(map[string]any{"event": "start_failed", "repo": repoName, "error": err.Error()})
 						}
 						continue
+					}
+					if runID := startedRunID(result); runID != "" {
+						followed = append(followed, followedRun{repoName, runID})
+					} else if wait {
+						startFailed++
+						notice(fmt.Sprintf("%s: the API returned no workflow id, so --wait cannot follow it", repoName))
 					}
 					started++
 					if !flagJSON {
@@ -291,7 +330,7 @@ Examples:
 					}
 					return output.JSON(out)
 				}
-				if started == 0 && skipped == 0 {
+				if started == 0 && skipped == 0 && len(followed) == 0 {
 					return fmt.Errorf("failed to start any investigations")
 				}
 				if !flagJSON {
@@ -303,46 +342,13 @@ Examples:
 					}
 				}
 
-				// If --wait, poll until all workflows complete
+				// If --wait, follow each run by its id until all have ended
 				if wait {
 					if !flagJSON {
 						output.F.Info("Watching progress...")
 						output.F.Println()
 					}
-
-					// Poll every 10 seconds
-					for {
-						// Get current workflow statuses
-						var result api.WorkflowsResponse
-						if err := client.Get(ctx(), "/workflows?pageSize=100", &result); err != nil {
-							return err
-						}
-
-						// Count running workflows
-						runningCount := 0
-						for _, w := range result.Executions {
-							if w.Type == "InvestigateSingleRepoWorkflow" && w.Status == "Running" {
-								runningCount++
-							}
-						}
-
-						// Show overview progress
-						if err := showOverviewProgress(); err != nil {
-							return err
-						}
-
-						// Exit when no more running workflows
-						if runningCount == 0 {
-							if !flagJSON {
-								output.F.Println()
-								output.Successf("All investigations complete!")
-							}
-							break
-						}
-
-						// Wait before next poll
-						time.Sleep(10 * time.Second)
-					}
+					return followRuns(client, followed, startFailed)
 				}
 				return nil
 			}
@@ -358,6 +364,6 @@ Examples:
 	cmd.Flags().BoolVar(&force, "force", false, "Skip pre-flight checks and re-investigate recently completed repos")
 	cmd.Flags().BoolVar(&replace, "replace", false, "Terminate existing workflow for this repo before starting")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Run pre-flight only, don't create workflow")
-	cmd.Flags().BoolVar(&wait, "wait", false, "Wait and watch progress until investigation completes")
+	cmd.Flags().BoolVar(&wait, "wait", false, "Follow the started run until it ends; exit 0 only if it completed (with --json: JSON Lines)")
 	return cmd
 }

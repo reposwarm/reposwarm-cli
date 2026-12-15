@@ -536,6 +536,15 @@ reposwarm url all
 
 Every command supports `--json` for structured output and `--for-agent` for plain text:
 
+`--json` prints one JSON document. The one stream is `investigate --json --wait`
+(single repo or `--all`): it prints [JSON Lines](https://jsonlines.org/), one
+compact object per line, with an `event` field (`step_complete`, `workflow_done`,
+`workflow_lost`; with `--all` also `start_failed` and a last `all_done`).
+Warnings go to stderr. `--wait` follows the run by the workflow id the start
+returned (or, on a 409, the running one the API names) and exits 0 only when
+that run completed: non-zero when it failed, was terminated or canceled, timed
+out, or could not be read for about a minute.
+
 ```bash
 # Check system health programmatically
 reposwarm doctor --json | jq '.checks[] | select(.status=="fail")'
@@ -551,6 +560,10 @@ reposwarm preflight my-app --json | jq '.ready'
 
 # Investigate with no prompts
 reposwarm investigate my-app --force --json
+
+# Start and follow that run to its end: JSON Lines, one object per line
+# (step_complete ..., then workflow_done). Exit 0 only if the run completed.
+reposwarm investigate my-app --force --json --wait | jq -c 'select(.event=="workflow_done")'
 
 # Worker status for monitoring
 reposwarm workers list --json | jq '.workers[] | {name, status, envStatus}'
@@ -621,7 +634,7 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 
 | Command | Description |
 |---------|-------------|
-| `reposwarm investigate <repo>` | Start investigation (pre-flight auto-runs) |
+| `reposwarm investigate <repo>` | Start investigation (pre-flight auto-runs); `--wait` follows that run by its id, exit 0 only if it completed |
 | | `--force` skip pre-flight, `--replace` terminate existing, `--dry-run` |
 | `reposwarm investigate --all` | All enabled repos (`--parallel`) |
 | `reposwarm wf list` | List recent workflows (`--limit`) |

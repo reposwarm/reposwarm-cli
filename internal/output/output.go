@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/fatih/color"
 )
@@ -26,6 +28,28 @@ func JSON(data any) error {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	return enc.Encode(data)
+}
+
+// JSONLine prints data as one compact JSON object on its own line (JSON
+// Lines), for streams such as --json --wait.
+func JSONLine(data any) error {
+	return json.NewEncoder(os.Stdout).Encode(data)
+}
+
+// escSeq matches ESC-led terminal sequences: CSI (ESC [ ... final), OSC
+// (ESC ] ... BEL or ESC \\), and two-byte escapes.
+var escSeq = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[ -~]?`)
+
+// SafeText drops terminal control codes (ESC sequences, C0 incl. \r, DEL,
+// C1) from text that came from the API before it reaches a terminal.
+func SafeText(s string) string {
+	s = escSeq.ReplaceAllString(s, "")
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // Table prints a simple table with headers and rows.
