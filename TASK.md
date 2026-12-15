@@ -171,7 +171,7 @@ go test ./... -count=1
 ```
 
 ## Constraints
-- Go 1.24
+- Go 1.27 (see `go.mod`)
 - No new external Go dependencies (use stdlib only)
 - Must work on linux/arm64 and linux/amd64
 - All output through the existing formatter system

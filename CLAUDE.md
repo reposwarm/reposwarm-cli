@@ -11,7 +11,7 @@ docs/              — Agent-friendly markdown docs
 ```
 
 ## Go Conventions
-- **Go 1.24+** — use latest stdlib features
+- **Go 1.27+** — use latest stdlib features (the version lives in `go.mod`; CI and release read it from there)
 - **Standard library first** — prefer net/http over third-party HTTP clients
 - **Error wrapping** — use `fmt.Errorf("context: %w", err)` for all errors
 - **No panic** — return errors, never panic in library code
