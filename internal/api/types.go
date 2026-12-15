@@ -65,7 +65,7 @@ type WorkflowHistory struct {
 type InvestigateRequest struct {
 	RepoName  string `json:"repo_name"`
 	Model     string `json:"model,omitempty"` // empty: the worker uses its own model
-	ChunkSize int    `json:"chunk_size"`
+	ChunkSize int    `json:"chunk_size,omitempty"` // the API ignores it on single runs
 	Force     bool   `json:"force,omitempty"`
 }
 

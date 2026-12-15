@@ -48,9 +48,8 @@ Examples:
 
 			cfg, _ := config.Load()
 			model = runModel(cfg, model)
-			if chunkSize == 0 {
-				chunkSize = cfg.ChunkSize
-			}
+			// chunkSize is sent only when --chunk-size is given: the API
+			// ignores it on single-repo runs and names it in "ignored".
 
 			if len(args) > 0 {
 				repoArg := args[0]
@@ -149,6 +148,7 @@ Examples:
 				if !flagJSON {
 					output.Successf("Investigation started for %s", output.Bold(repoArg))
 				}
+				printNotes("", startNotes(result))
 
 				// If --wait, watch the progress
 				if wait {
@@ -239,6 +239,7 @@ Examples:
 				// Start individual investigations for each enabled repo
 				started := 0
 				skipped := 0
+				warnings := map[string][]string{} // repo -> what the API said beyond "started"
 				for _, repoName := range enabledRepos {
 					// Skip if recently investigated (unless --force)
 					if timeAgo, wasRecent := recentlyInvestigated[repoName]; wasRecent {
@@ -267,15 +268,24 @@ Examples:
 					if !flagJSON {
 						output.Successf("Investigation started for %s", output.Bold(repoName))
 					}
+					notes := startNotes(result)
+					printNotes(repoName+": ", notes)
+					if len(notes) > 0 {
+						warnings[repoName] = notes
+					}
 				}
 
 				if flagJSON && !wait {
-					return output.JSON(map[string]any{
+					out := map[string]any{
 						"started": started,
 						"skipped": skipped,
 						"total":   len(enabledRepos),
 						"repos":   enabledRepos,
-					})
+					}
+					if len(warnings) > 0 {
+						out["warnings"] = warnings
+					}
+					return output.JSON(out)
 				}
 				if started == 0 && skipped == 0 {
 					return fmt.Errorf("failed to start any investigations")
@@ -339,7 +349,7 @@ Examples:
 
 	cmd.Flags().BoolVar(&all, "all", false, "Investigate all enabled repos")
 	cmd.Flags().StringVar(&model, "model", "", "Model ID (default from config)")
-	cmd.Flags().IntVar(&chunkSize, "chunk-size", 0, "Files per chunk (default from config)")
+	cmd.Flags().IntVar(&chunkSize, "chunk-size", 0, "Files per chunk (sent only when set; the API ignores it on single-repo runs)")
 	cmd.Flags().IntVar(&parallel, "parallel", 3, "Parallel limit (daily only)")
 	cmd.Flags().BoolVar(&force, "force", false, "Skip pre-flight checks and re-investigate recently completed repos")
 	cmd.Flags().BoolVar(&replace, "replace", false, "Terminate existing workflow for this repo before starting")

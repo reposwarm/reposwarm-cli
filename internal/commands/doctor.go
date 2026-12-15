@@ -556,7 +556,7 @@ func checkNetwork() []checkResult {
 		results = append(results, c)
 	} else {
 		resp.Body.Close()
-		c := checkResult{"GitHub API", "ok", fmt.Sprintf("HTTP %d", resp.StatusCode)}
+		c := githubAPICheck(resp.StatusCode)
 		printCheck(c)
 		results = append(results, c)
 	}
@@ -695,18 +695,16 @@ func checkWorkerEnv() []checkResult {
 			}
 		}
 	} else {
-		var envResp struct {
-			Entries []struct {
-				Key string `json:"key"`
-				Set bool   `json:"set"`
-			} `json:"entries"`
-		}
-		if err := client.Get(ctx(), "/workers/worker-1/env", &envResp); err != nil {
+		view := loadWorkerView(client, gatherWorkerInfo(client))
+		if !view.EnvRead {
 			return results
 		}
-		for _, entry := range envResp.Entries {
-			envSet[entry.Key] = entry.Set
+		if view.Remote {
+			c := checkResult{"Worker env", "warn", remoteNotChecked}
+			printCheck(c)
+			return append(results, c)
 		}
+		envSet = view.Set
 	}
 
 	required := map[string]string{}
@@ -953,6 +951,13 @@ func checkProviderCredentials(priorChecks []checkResult) []checkResult {
 				currentEnv[k] = v
 			}
 		}
+	} else if loadWorkerView(client, gatherWorkerInfo(client)).Remote {
+		// The API cannot read a remote worker's settings: a local-provider
+		// check here would only report this machine's defaults.
+		c := checkResult{"Provider credentials", "warn", remoteNotChecked}
+		printCheck(c)
+		results = append(results, c)
+		return append(results, remoteInferenceCheck(client))
 	} else {
 		// Source installs: fetch from API
 		if err := client.Get(ctx(), "/workers/worker-1/env?reveal=true", &envResp); err == nil {
@@ -1141,4 +1146,40 @@ func containsCheckForKey(checks []checkResult, key string) bool {
 		}
 	}
 	return false
+}
+
+// githubAPICheck passes only a 2xx/3xx answer: a 403 or 429 means rate
+// limited or blocked, so calls from this machine will fail.
+func githubAPICheck(code int) checkResult {
+	if code < 400 {
+		return checkResult{"GitHub API", "ok", fmt.Sprintf("HTTP %d", code)}
+	}
+	msg := fmt.Sprintf("HTTP %d", code)
+	if code == 403 || code == 429 {
+		msg += " (rate limited or blocked)"
+	}
+	return checkResult{"GitHub API", "warn", msg}
+}
+
+// remoteInferenceCheck runs the API's inference check for a remote worker.
+// That check runs inside the API with the API's own settings, not the
+// worker's, so a failure is a warning, not proof the worker cannot run.
+func remoteInferenceCheck(client *api.Client) checkResult {
+	var r struct {
+		Success   bool   `json:"success"`
+		LatencyMs int    `json:"latencyMs"`
+		Error     string `json:"error"`
+	}
+	var c checkResult
+	switch err := client.Post(ctx(), "/workers/worker-1/inference-check", nil, &r); {
+	case err != nil:
+		c = checkResult{"Inference check", "warn", "endpoint not available"}
+	case r.Success:
+		c = checkResult{"Inference check", "ok", fmt.Sprintf("API's own check working (%dms)", r.LatencyMs)}
+	default:
+		c = checkResult{"Inference check", "warn", fmt.Sprintf(
+			"API's own check failed (%s); it uses the API's settings, not the remote worker's", r.Error)}
+	}
+	printCheck(c)
+	return c
 }

@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/reposwarm/reposwarm-cli/internal/api"
 	"github.com/reposwarm/reposwarm-cli/internal/bootstrap"
 	"github.com/reposwarm/reposwarm-cli/internal/config"
 	"github.com/reposwarm/reposwarm-cli/internal/output"
@@ -130,9 +132,40 @@ func runPreflightChecks(repo, model string) []preflightCheck {
 	isDocker := cfgErr == nil && (cfg.IsDockerInstall() || bootstrap.IsDockerInstall(cfg.EffectiveInstallDir()))
 
 	workers := gatherWorkerInfo(client)
-	healthy := 0
-	total := len(workers)
+	var view workerView
+	if !isDocker {
+		view = loadWorkerView(client, workers)
+	}
+	if view.Remote {
+		checks = append(checks, remoteWorkerCheck(health))
+		checks = append(checks, preflightCheck{"Worker env", "warn", remoteNotChecked})
+	} else {
+		checks = append(checks, localWorkerCheck(cfg, isDocker, workers, health.Temporal.TaskQueue))
+		checks = append(checks, workerEnvCheck(cfg, cfgErr, isDocker, view))
+	}
 
+	// 5. Repo access (if specified)
+	if repo != "" {
+		repoCheck := checkRepoAccess(repo)
+		checks = append(checks, repoCheck)
+	}
+
+	// 6. Arch-hub target — verify repo exists and git token can push to it
+	checks = append(checks, checkArchHub(cfg, cfgErr, isDocker, view)...)
+
+	// 7. Model the run will send: model (--model or the saved choice), else
+	// none, and the worker uses its own.
+	if model == "" {
+		model = config.WorkerOwnModel
+	}
+	checks = append(checks, preflightCheck{"Model", "ok", model})
+
+	return checks
+}
+
+// localWorkerCheck judges a worker the API (or Docker) can see directly.
+func localWorkerCheck(cfg *config.Config, isDocker bool, workers []api.WorkerInfo, queue string) preflightCheck {
+	healthy := 0
 	if isDocker {
 		// Overlay real Docker container status
 		dockerServices, _ := bootstrap.DockerComposeServices(cfg.EffectiveInstallDir())
@@ -154,137 +187,69 @@ func runPreflightChecks(repo, model string) []preflightCheck {
 	}
 
 	if healthy > 0 {
-		checks = append(checks, preflightCheck{
-			"Workers",
-			"ok",
-			fmt.Sprintf("%d healthy on %s", healthy, health.Temporal.TaskQueue),
-		})
-	} else if total > 0 {
-		var reasons []string
-		for _, w := range workers {
-			if w.Status != "healthy" {
-				reasons = append(reasons, fmt.Sprintf("%s: %s", w.Name, w.Status))
-			}
-		}
-		checks = append(checks, preflightCheck{
-			"Workers",
-			"fail",
-			fmt.Sprintf("0 of %d healthy on %s\n       %s", total, health.Temporal.TaskQueue, strings.Join(reasons, "\n       ")),
-		})
-	} else {
-		checks = append(checks, preflightCheck{"Workers", "fail", "no workers detected"})
+		return preflightCheck{"Workers", "ok", fmt.Sprintf("%d healthy on %s", healthy, queue)}
 	}
+	if len(workers) == 0 {
+		return preflightCheck{"Workers", "fail", "no workers detected"}
+	}
+	var reasons []string
+	for _, w := range workers {
+		if w.Status != "healthy" {
+			reason := fmt.Sprintf("%s: %s", w.Name, w.Status)
+			if len(w.EnvErrors) > 0 {
+				reason += fmt.Sprintf(" (missing: %s)", strings.Join(w.EnvErrors, ", "))
+			}
+			reasons = append(reasons, reason)
+		}
+	}
+	return preflightCheck{"Workers", "fail", fmt.Sprintf("0 of %d healthy on %s\n       %s",
+		len(workers), queue, strings.Join(reasons, "\n       "))}
+}
 
-	// 4. Worker env — for Docker, read from worker.env + container
+// workerEnvCheck checks that the worker has every required setting. Docker
+// installs read the local worker.env and container; others ask the API which
+// keys are set (names only).
+func workerEnvCheck(cfg *config.Config, cfgErr error, isDocker bool, view workerView) preflightCheck {
+	envSet := view.Set
 	if isDocker {
-		envSet := make(map[string]bool)
+		envSet = make(map[string]bool)
 		workerEnv, _ := bootstrap.ReadWorkerEnvFile(cfg.EffectiveInstallDir())
 		containerEnv, _ := bootstrap.DockerServiceEnv(cfg.EffectiveInstallDir(), "worker")
-		for k, v := range workerEnv {
-			if v != "" {
-				envSet[k] = true
-			}
-		}
-		for k, v := range containerEnv {
-			if v != "" {
-				envSet[k] = true
-			}
-		}
-
-		required := map[string]bool{}
-		if cfgErr == nil {
-			for _, req := range config.RequiredEnvVarsWithGit(&cfg.ProviderConfig, cfg.GitProvider) {
-				if req.Required {
-					required[req.Key] = true
+		for _, m := range []map[string]string{workerEnv, containerEnv} {
+			for k, v := range m {
+				if v != "" {
+					envSet[k] = true
 				}
 			}
 		}
-		if len(required) == 0 {
-			required["ANTHROPIC_MODEL"] = true
-		}
-
-		var missingEnv []string
-		for req := range required {
-			if !envSet[req] {
-				missingEnv = append(missingEnv, req)
-			}
-		}
-		if len(missingEnv) > 0 {
-			checks = append(checks, preflightCheck{
-				"Worker env",
-				"fail",
-				fmt.Sprintf("missing: %s", strings.Join(missingEnv, ", ")),
-			})
-		} else {
-			checks = append(checks, preflightCheck{"Worker env", "ok", "all required vars set"})
-		}
-	} else {
-	var envResp struct {
-		Entries []struct {
-			Key string `json:"key"`
-			Set bool   `json:"set"`
-		} `json:"entries"`
-	}
-	if err := client.Get(ctx(), "/workers/worker-1/env", &envResp); err == nil {
-		// Build required env vars from config
-		required := map[string]bool{}
-		if cfgErr == nil {
-			for _, req := range config.RequiredEnvVarsWithGit(&cfg.ProviderConfig, cfg.GitProvider) {
-				if req.Required {
-					required[req.Key] = true
-				}
-			}
-		}
-		if len(required) == 0 {
-			// Fallback: at minimum check for a model var
-			required["ANTHROPIC_MODEL"] = true
-		}
-
-		entryMap := map[string]bool{}
-		for _, e := range envResp.Entries {
-			if e.Set {
-				entryMap[e.Key] = true
-			}
-		}
-
-		// Also check vars that might not be in API response
-		var missingEnv []string
-		for req := range required {
-			if !entryMap[req] {
-				missingEnv = append(missingEnv, req)
-			}
-		}
-		if len(missingEnv) > 0 {
-			checks = append(checks, preflightCheck{
-				"Worker env",
-				"fail",
-				fmt.Sprintf("missing: %s", strings.Join(missingEnv, ", ")),
-			})
-		} else {
-			checks = append(checks, preflightCheck{"Worker env", "ok", "all required vars set"})
-		}
-	} else {
-		checks = append(checks, preflightCheck{"Worker env", "warn", "could not check (API endpoint unavailable)"})
-	}
-	} // end non-Docker env check
-
-	// 5. Repo access (if specified)
-	if repo != "" {
-		repoCheck := checkRepoAccess(repo)
-		checks = append(checks, repoCheck)
+	} else if !view.EnvRead {
+		return preflightCheck{"Worker env", "warn", "could not check (API endpoint unavailable)"}
 	}
 
-	// 6. Arch-hub target — verify repo exists and git token can push to it
-	checks = append(checks, checkArchHub(cfg, cfgErr, isDocker)...)
-
-	// 7. Model the run will send: model (--model or the saved choice), else
-	// none, and the worker uses its own.
-	if model == "" {
-		model = config.WorkerOwnModel
+	required := map[string]bool{}
+	if cfgErr == nil {
+		for _, req := range config.RequiredEnvVarsWithGit(&cfg.ProviderConfig, cfg.GitProvider) {
+			if req.Required {
+				required[req.Key] = true
+			}
+		}
 	}
-	checks = append(checks, preflightCheck{"Model", "ok", model})
+	if len(required) == 0 {
+		// Fallback: at minimum check for a model var
+		required["ANTHROPIC_MODEL"] = true
+	}
 
-	return checks
+	var missing []string
+	for req := range required {
+		if !envSet[req] {
+			missing = append(missing, req)
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		return preflightCheck{"Worker env", "fail", fmt.Sprintf("missing: %s", strings.Join(missing, ", "))}
+	}
+	return preflightCheck{"Worker env", "ok", "all required vars set"}
 }
 
 func checkRepoAccess(repo string) preflightCheck {
@@ -336,12 +301,16 @@ func checkRepoAccess(repo string) preflightCheck {
 	return preflightCheck{"Repository", "warn", fmt.Sprintf("could not verify access to '%s'", repo)}
 }
 
-func checkArchHub(cfg *config.Config, cfgErr error, isDocker bool) []preflightCheck {
+func checkArchHub(cfg *config.Config, cfgErr error, isDocker bool, view workerView) []preflightCheck {
 	var checks []preflightCheck
 
-	// Gather worker env to find arch-hub config
+	if !isDocker {
+		return []preflightCheck{archHubFromAPI(view)}
+	}
+
+	// Docker installs: read the local worker env (values stay on this host)
 	env := map[string]string{}
-	if cfgErr == nil && isDocker {
+	if cfgErr == nil {
 		workerEnv, _ := bootstrap.ReadWorkerEnvFile(cfg.EffectiveInstallDir())
 		for k, v := range workerEnv {
 			env[k] = v
@@ -349,24 +318,6 @@ func checkArchHub(cfg *config.Config, cfgErr error, isDocker bool) []preflightCh
 		containerEnv, _ := bootstrap.DockerServiceEnv(cfg.EffectiveInstallDir(), "worker")
 		for k, v := range containerEnv {
 			env[k] = v
-		}
-	} else if cfgErr == nil {
-		client, err := getClient()
-		if err == nil {
-			var envResp struct {
-				Entries []struct {
-					Key   string `json:"key"`
-					Value string `json:"value"`
-					Set   bool   `json:"set"`
-				} `json:"entries"`
-			}
-			if err := client.Get(ctx(), "/workers/worker-1/env?reveal=true", &envResp); err == nil {
-				for _, e := range envResp.Entries {
-					if e.Set {
-						env[e.Key] = e.Value
-					}
-				}
-			}
 		}
 	}
 
@@ -489,4 +440,23 @@ func checkArchHub(cfg *config.Config, cfgErr error, isDocker bool) []preflightCh
 		fmt.Sprintf("'%s' exists (push access not verified — no GITHUB_TOKEN)", ownerRepo),
 	})
 	return checks
+}
+
+// archHubFromAPI checks the arch-hub settings the API reports as set. It
+// sees key names only, so it cannot test the hub repo itself.
+func archHubFromAPI(view workerView) preflightCheck {
+	switch {
+	case view.Remote:
+		return preflightCheck{"Arch-hub", "warn", remoteNotChecked}
+	case !view.EnvRead:
+		return preflightCheck{"Arch-hub", "warn", "could not check (API endpoint unavailable)"}
+	case view.Set["ARCH_HUB_LOCAL_PATH"]:
+		return preflightCheck{"Arch-hub", "ok", "ARCH_HUB_LOCAL_PATH set"}
+	case view.Set["ARCH_HUB_BASE_URL"]:
+		return preflightCheck{"Arch-hub", "ok", "ARCH_HUB_BASE_URL set (hub repo access not verified)"}
+	}
+	return preflightCheck{"Arch-hub", "fail",
+		"ARCH_HUB_BASE_URL not configured — investigation results won't be saved to git\n" +
+			"       Fix: reposwarm config worker-env set ARCH_HUB_BASE_URL https://github.com/YOUR-ORG\n" +
+			"       Or re-run setup: reposwarm new --local --arch-hub-url https://github.com/YOUR-ORG"}
 }
