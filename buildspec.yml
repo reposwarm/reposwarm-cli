@@ -7,8 +7,10 @@ env:
 phases:
   install:
     commands:
-      - echo "Installing Go 1.24..."
-      - curl -fsSL https://go.dev/dl/go1.24.4.linux-arm64.tar.gz -o /tmp/go.tar.gz
+      # Same Go as go.mod's toolchain line, so this cannot drift from the GitHub workflows.
+      - GO_TOOLCHAIN=$(awk '$1 == "toolchain" {print $2}' "$CODEBUILD_SRC_DIR/go.mod")
+      - echo "Installing ${GO_TOOLCHAIN}..."
+      - curl -fsSL "https://go.dev/dl/${GO_TOOLCHAIN}.linux-arm64.tar.gz" -o /tmp/go.tar.gz
       - rm -rf /usr/local/go && tar -C /usr/local -xzf /tmp/go.tar.gz
       - export PATH=/usr/local/go/bin:$PATH
       - go version
