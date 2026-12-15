@@ -4,6 +4,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -368,6 +369,20 @@ func Set(cfg *Config, key, value string) error {
 		return fmt.Errorf("unknown config key: %s (valid: %s)", key, strings.Join(ValidKeys(), ", "))
 	}
 	return nil
+}
+
+// RedactURL hides a password in a URL (http://user:pass@host becomes
+// http://user:xxxxx@host) so it is safe to print. Other URLs are returned as is.
+func RedactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		if strings.Contains(raw, "@") {
+			// shortcut: unparseable value with userinfo; hide it all rather than guess.
+			return "(url hidden: contains '@')"
+		}
+		return raw
+	}
+	return u.Redacted()
 }
 
 // MaskedToken returns a token with most characters replaced by *.

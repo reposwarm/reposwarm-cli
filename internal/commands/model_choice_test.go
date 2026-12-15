@@ -318,3 +318,87 @@ func TestConfigShowNamesWorkerModel(t *testing.T) {
 		t.Errorf("config show on a fresh install:\n%s", out)
 	}
 }
+
+const urlPassword = "SECRETURLPW777"
+
+func TestProviderSetupNeverPrintsURLPassword(t *testing.T) {
+	t.Cleanup(func() { flagAPIUrl = "" }) // --api-url sets a package flag
+	rs := newRecordingServer(t, 500, nil)
+	_ = rs
+	cfg := loadTestConfig(t)
+	apiURL := strings.Replace(cfg.APIUrl, "http://", "http://u:"+urlPassword+"@", 1)
+	var err error
+	var out string
+	stderr := captureStderr(t, func() {
+		out, err = runCmd(t, "config", "provider", "setup", "--non-interactive", "--provider", "litellm",
+			"--proxy-url", "http://user:"+urlPassword+"@127.0.0.1:4000", "--api-url", apiURL)
+	})
+	if err == nil {
+		t.Fatal("failed sync returned no error")
+	}
+	for name, text := range map[string]string{"stdout": out, "stderr": stderr, "error": err.Error()} {
+		if strings.Contains(text, urlPassword) {
+			t.Errorf("%s prints the URL password: %s", name, text)
+		}
+	}
+	if !strings.Contains(err.Error(), "--proxy-url http://user:xxxxx@127.0.0.1:4000") || !strings.Contains(err.Error(), "--api-url http://u:xxxxx@") {
+		t.Errorf("retry hint lost the redacted URLs: %v", err)
+	}
+	if !strings.Contains(out, "http://user:xxxxx@127.0.0.1:4000") {
+		t.Errorf("Proxy URL summary line missing or not redacted:\n%s", out)
+	}
+}
+
+func TestScreensNeverPrintURLPassword(t *testing.T) {
+	newRecordingServer(t, 200, nil)
+	cfg := loadTestConfig(t)
+	writeTestConfig(t, map[string]any{
+		"apiUrl":         strings.Replace(cfg.APIUrl, "http://", "http://u:"+urlPassword+"@", 1),
+		"apiToken":       "test-token",
+		"providerConfig": map[string]any{"provider": "litellm", "proxyUrl": "http://user:" + urlPassword + "@127.0.0.1:4000"},
+	})
+	for _, args := range [][]string{
+		{"config", "show"}, {"config", "show", "--json"},
+		{"config", "provider", "show"}, {"config", "provider", "show", "--json"},
+		{"url", "api"}, {"url", "api", "--json"}, {"url", "all"}, {"url", "all", "--json"},
+		{"status"}, {"status", "--json"},
+	} {
+		out, _ := runCmd(t, args...)
+		if strings.Contains(out, urlPassword) {
+			t.Errorf("%v prints the URL password:\n%s", args, out)
+		}
+	}
+	for _, c := range checkConfig() {
+		if strings.Contains(c.Message, urlPassword) {
+			t.Errorf("doctor %s prints the URL password: %s", c.Name, c.Message)
+		}
+	}
+}
+
+func TestConfigModelShowNamesWorkerModel(t *testing.T) {
+	newRecordingServer(t, 200, map[string]any{"defaultModel": "us.anthropic.claude-sonnet-4-20250514-v1:0"})
+	out, err := runCmd(t, "config", "model", "show")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, config.WorkerOwnModel) || strings.Contains(out, "claude-sonnet-4-20250514") {
+		t.Errorf("config model show:\n%s", out)
+	}
+}
+
+// No API token: setup prints the worker env to set by hand. The proxy URL in
+// it must not carry the password.
+func TestProviderSetupManualEnvHidesURLPassword(t *testing.T) {
+	t.Cleanup(func() { flagAPIUrl = "" }) // --api-url sets a package flag
+	t.Setenv("HOME", t.TempDir())
+	config.ResetProvidersCache()
+	t.Cleanup(config.ResetProvidersCache)
+	out, err := runCmd(t, "config", "provider", "setup", "--non-interactive", "--provider", "litellm",
+		"--proxy-url", "http://user:"+urlPassword+"@127.0.0.1:4000", "--api-url", "http://127.0.0.1:9/v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "ANTHROPIC_BASE_URL=http://user:xxxxx@127.0.0.1:4000") || strings.Contains(out, urlPassword) {
+		t.Errorf("manual env list:\n%s", out)
+	}
+}

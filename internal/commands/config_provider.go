@@ -436,7 +436,7 @@ Examples:
 					"provider":       provider,
 					"model":          resolved,
 					"region":         region,
-					"proxyUrl":       proxyURL,
+					"proxyUrl":       config.RedactURL(proxyURL),
 					"pinned":         pin,
 					"workerVars":     workerVars,
 					"inferenceCheck": inferenceOK,
@@ -450,7 +450,7 @@ Examples:
 				output.F.KeyValue("Region", region)
 			}
 			if proxyURL != "" {
-				output.F.KeyValue("Proxy URL", proxyURL)
+				output.F.KeyValue("Proxy URL", config.RedactURL(proxyURL))
 			}
 			if pin {
 				output.F.KeyValue("Pinned", "yes")
@@ -469,6 +469,9 @@ Examples:
 				output.F.Warning("Could not sync to worker API — set env vars manually")
 				fmt.Println()
 				for k, v := range workerVars {
+					if k == "ANTHROPIC_BASE_URL" {
+						v = config.RedactURL(v) // the proxy URL may hold a password
+					}
 					fmt.Printf("  %s=%s\n", k, v)
 				}
 			}
@@ -515,6 +518,11 @@ func setupRetryCommand(cmd *cobra.Command) string {
 			continue
 		case secret[name]:
 			v = "<" + name + ">"
+		case name == "api-url" || name == "proxy-url":
+			v = config.RedactURL(v) // a password in the URL is a secret too
+			if strings.ContainsAny(v, " \t'\"$`\\|&;<>()*?") {
+				v = "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
+			}
 		case v == "" || strings.ContainsAny(v, " \t'\"$`\\|&;<>()*?"):
 			v = "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
 		}
@@ -788,7 +796,7 @@ func newProviderShowCmd() *cobra.Command {
 					"provider":    string(provider),
 					"model":       model,
 					"awsRegion":   pc.AWSRegion,
-					"proxyUrl":    pc.ProxyURL,
+					"proxyUrl":    config.RedactURL(pc.ProxyURL),
 					"smallModel":  pc.SmallModel,
 					"modelPins":   pc.ModelPins,
 				}
@@ -830,7 +838,7 @@ func newProviderShowCmd() *cobra.Command {
 					F.KeyValue("AWS Profile", orDefault(pc.AWSProfile, "(not set)"))
 				}
 			case config.ProviderLiteLLM:
-				F.KeyValue("Proxy URL", orDefault(pc.ProxyURL, "(not set)"))
+				F.KeyValue("Proxy URL", orDefault(config.RedactURL(pc.ProxyURL), "(not set)"))
 				if pc.ProxyKey != "" {
 					F.KeyValue("Proxy Key", config.MaskedToken(pc.ProxyKey))
 				}

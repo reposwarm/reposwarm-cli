@@ -45,7 +45,7 @@ func newStatusCmd() *cobra.Command {
 					"temporal":  health.Temporal.Connected,
 					"dynamodb":  health.DynamoDB.Connected,
 					"worker":    health.Worker.Connected,
-					"apiUrl":    cfg.APIUrl,
+					"apiUrl":    config.RedactURL(cfg.APIUrl),
 				}
 				if cfg.IsDockerInstall() {
 					result["uiUrl"] = fmt.Sprintf("http://localhost:%s", cfg.EffectiveUIPort())
@@ -56,7 +56,7 @@ func newStatusCmd() *cobra.Command {
 
 			F := output.F
 			F.Section("RepoSwarm Status")
-			F.KeyValue("API URL", cfg.APIUrl)
+			F.KeyValue("API URL", config.RedactURL(cfg.APIUrl))
 			F.KeyValue("Status", health.Status)
 			F.KeyValue("Version", health.Version)
 			F.KeyValue("Latency", fmt.Sprintf("%dms", latency.Milliseconds()))

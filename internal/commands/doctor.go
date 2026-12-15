@@ -405,7 +405,7 @@ func checkConfig() []checkResult {
 		printCheck(c)
 		results = append(results, c)
 	} else {
-		c := checkResult{"API URL", "ok", cfg.APIUrl}
+		c := checkResult{"API URL", "ok", config.RedactURL(cfg.APIUrl)}
 		printCheck(c)
 		results = append(results, c)
 	}
@@ -1037,7 +1037,7 @@ func checkProviderCredentials(priorChecks []checkResult) []checkResult {
 
 	case config.ProviderLiteLLM:
 		if proxyURL, ok := currentEnv["ANTHROPIC_BASE_URL"]; ok && proxyURL != "" {
-			c := checkResult{"LiteLLM proxy URL", "ok", proxyURL}
+			c := checkResult{"LiteLLM proxy URL", "ok", config.RedactURL(proxyURL)}
 			printCheck(c)
 			results = append(results, c)
 		} else {

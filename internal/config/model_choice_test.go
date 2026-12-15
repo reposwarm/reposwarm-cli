@@ -162,3 +162,19 @@ func TestNormalizeModelInputRefusesUpperCaseARN(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactURL(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{"http://u:SECRETURLPW777@127.0.0.1:4000", "http://u:xxxxx@127.0.0.1:4000"},
+		{"https://user:p%40ss@proxy.example.com/v1", "https://user:xxxxx@proxy.example.com/v1"},
+		{"http://localhost:3000/v1", "http://localhost:3000/v1"},
+		{"http://user@host:4000", "http://user@host:4000"},
+		{"", ""},
+		{"http://u:SECRET@[bad", "(url hidden: contains '@')"},
+	}
+	for _, tt := range tests {
+		if got := RedactURL(tt.in); got != tt.want {
+			t.Errorf("RedactURL(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}

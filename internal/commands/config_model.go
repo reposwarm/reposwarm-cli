@@ -113,7 +113,7 @@ func newModelShowCmd() *cobra.Command {
 			}
 
 			provider := cfg.EffectiveProvider()
-			cliModel := cfg.EffectiveModel()
+			cliModel := cfg.ModelLabel() // "worker's own model" when none is sent
 
 			// Get server model
 			var serverModel string
@@ -174,12 +174,13 @@ func newModelShowCmd() *cobra.Command {
 				F.KeyValue("Worker Model", output.Dim("(unavailable)"))
 			}
 
-			// Drift detection
-			if serverModel != "" && serverModel != cliModel {
+			// Drift detection (only when the CLI sends a model)
+			chosen := cfg.ChosenModel() != ""
+			if chosen && serverModel != "" && serverModel != cliModel {
 				F.Println()
 				F.Warning(fmt.Sprintf("⚠ CLI (%s) ≠ Server (%s)", cliModel, serverModel))
 			}
-			if workerModel != "" && workerModel != cliModel {
+			if chosen && workerModel != "" && workerModel != cliModel {
 				F.Println()
 				F.Warning(fmt.Sprintf("⚠ CLI (%s) ≠ Worker (%s)", cliModel, workerModel))
 				F.Info(fmt.Sprintf("Sync: reposwarm config model set %s --sync", reverseResolve(cliModel, provider)))
