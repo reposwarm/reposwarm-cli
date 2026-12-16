@@ -1,0 +1,132 @@
+name: reposwarm
+
+services:
+  postgres:
+    container_name: reposwarm-postgres
+    image: postgres:16-alpine
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: temporal
+      POSTGRES_PASSWORD: temporal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U temporal"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - temporal-data:/var/lib/postgresql/data
+
+  temporal:
+    container_name: reposwarm-temporal
+    image: temporalio/auto-setup:latest
+    ports:
+      - "7233:7233"
+    environment:
+      - DB=postgres12
+      - DB_PORT=5432
+      - POSTGRES_USER=temporal
+      - POSTGRES_PWD=temporal
+      - POSTGRES_SEEDS=postgres
+      - DYNAMIC_CONFIG_FILE_PATH=config/dynamicconfig/docker.yaml
+      - SKIP_DEFAULT_NAMESPACE_CREATION=false
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  temporal-ui:
+    container_name: reposwarm-temporal-ui
+    image: temporalio/ui:latest
+    ports:
+      - "8233:8080"
+    environment:
+      - TEMPORAL_ADDRESS=temporal:7233
+    depends_on:
+      - temporal
+
+  dynamodb-local:
+    container_name: reposwarm-dynamodb
+    image: amazon/dynamodb-local:latest
+    ports:
+      - "8000:8000"
+    command: ["-jar", "DynamoDBLocal.jar", "-sharedDb"]
+    volumes:
+      - dynamodb-data:/home/dynamodblocal/data
+
+  api:
+    container_name: reposwarm-api
+    image: ghcr.io/reposwarm/api:latest
+    ports:
+      - "${API_PORT:-3000}:3000"
+    env_file:
+      - path: ./worker.env
+        required: false
+    environment:
+      - PORT=3000
+      - API_BEARER_TOKEN=${API_BEARER_TOKEN}
+      - TEMPORAL_SERVER_URL=temporal:7233
+      - TEMPORAL_HTTP_URL=http://temporal-ui:8080
+      - TEMPORAL_NAMESPACE=default
+      - AWS_REGION=${AWS_REGION:-us-east-1}
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-fakeAccessKey}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-fakeSecretKey}
+      - DYNAMODB_ENDPOINT=http://dynamodb-local:8000
+      - DYNAMODB_TABLE=${DYNAMODB_TABLE:-reposwarm-cache}
+      - REPOSWARM_INSTALL_DIR=/data
+    volumes:
+      - config-data:/data
+    depends_on:
+      temporal:
+        condition: service_started
+      temporal-ui:
+        condition: service_started
+      dynamodb-local:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3000/v1/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    image: ghcr.io/reposwarm/worker:latest
+    restart: on-failure
+    network_mode: host
+    env_file:
+      - path: ./worker.env
+        required: false
+    environment:
+      - TEMPORAL_SERVER_URL=localhost:7233
+      - TEMPORAL_NAMESPACE=default
+      - TEMPORAL_TASK_QUEUE=investigate-task-queue
+      - AWS_REGION=${AWS_REGION:-us-east-1}
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-fakeAccessKey}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-fakeSecretKey}
+      - DYNAMODB_ENDPOINT=http://localhost:8000
+      - DYNAMODB_TABLE=${DYNAMODB_TABLE:-reposwarm-cache}
+      - LOCAL_TESTING=true
+    volumes:
+      - config-data:/data
+
+  ui:
+    container_name: reposwarm-ui
+    image: ghcr.io/reposwarm/ui:latest
+    ports:
+      - "${UI_PORT:-3001}:3000"
+    environment:
+      - TEMPORAL_SERVER_URL=http://temporal-ui:8080
+      - AWS_REGION=${AWS_REGION:-us-east-1}
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-fakeAccessKey}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-fakeSecretKey}
+      - DYNAMODB_ENDPOINT=http://dynamodb-local:8000
+      - DYNAMODB_CACHE_TABLE=${DYNAMODB_TABLE:-reposwarm-cache}
+      - API_BEARER_TOKEN=${API_BEARER_TOKEN}
+      - REPOSWARM_API_URL=http://api:3000
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  temporal-data:
+  dynamodb-data:
+  config-data:

@@ -67,6 +67,13 @@ type Config struct {
 	TemporalUIPort string `json:"temporalUiPort,omitempty"`
 	APIPort        string `json:"apiPort,omitempty"`
 	UIPort         string `json:"uiPort,omitempty"`
+	// BindAddress is the host IP the local stack publishes the API and web
+	// page on (default 127.0.0.1). Postgres, Temporal, Temporal UI and
+	// DynamoDB Local always stay on 127.0.0.1.
+	BindAddress    string `json:"bindAddress,omitempty"`
+	// MountAWSDir "off" never mounts ~/.aws into the local worker; "" or
+	// "auto" mounts it read-only when the worker's identity needs it.
+	MountAWSDir    string `json:"mountAwsDir,omitempty"`
 	InstallDir     string `json:"installDir,omitempty"`
 }
 
@@ -199,7 +206,7 @@ func ValidKeys() []string {
 	return []string{
 		"apiUrl", "apiToken", "region", "defaultModel", "chunkSize", "outputFormat",
 		"installType", "workerRepoUrl", "apiRepoUrl", "uiRepoUrl", "hubUrl", "archHubUrl", "askboxUrl", "dynamodbTable",
-		"temporalPort", "temporalUiPort", "apiPort", "uiPort", "installDir",
+		"temporalPort", "temporalUiPort", "apiPort", "uiPort", "bindAddress", "mountAwsDir", "installDir",
 		"provider", "awsRegion", "proxyUrl", "proxyKey", "smallModel",
 	}
 }
@@ -333,6 +340,18 @@ func Set(cfg *Config, key, value string) error {
 		cfg.APIPort = value
 	case "uiPort":
 		cfg.UIPort = value
+	case "bindAddress":
+		addr, err := NormalizeBindAddress(value)
+		if err != nil {
+			return err
+		}
+		cfg.BindAddress = addr
+	case "mountAwsDir":
+		v, err := NormalizeMountAWSDir(value)
+		if err != nil {
+			return err
+		}
+		cfg.MountAWSDir = v
 	case "installDir":
 		cfg.InstallDir = value
 	case "installType":

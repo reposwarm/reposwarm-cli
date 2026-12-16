@@ -237,6 +237,11 @@ func LocalRestart(installDir string, service string, cfg *Config) error {
 		// Docker install: use docker compose up -d --force-recreate
 		// (not "restart" — restart doesn't re-read env_file changes)
 		composeDir := filepath.Join(installDir, ComposeSubDir)
+		release, err := beforeComposeUp(composeDir)
+		if err != nil {
+			return err
+		}
+		defer release()
 		cmd := exec.Command("docker", "compose", "up", "-d", "--force-recreate", service)
 		cmd.Dir = composeDir
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -258,6 +263,11 @@ func localStartTemporal(installDir string, cfg *Config) error {
 		return fmt.Errorf("docker-compose.yml not found at %s", composePath)
 	}
 
+	release, err := beforeComposeUp(temporalDir)
+	if err != nil {
+		return err
+	}
+	defer release()
 	killProcessOnPort(cfg.TemporalPort)
 
 	cmd := exec.Command("docker", "compose", "up", "-d")
@@ -294,8 +304,8 @@ func localStartAPI(installDir string, cfg *Config) error {
 		fmt.Sprintf("DYNAMODB_TABLE=%s", orDefaultStr(cfg.DynamoDBTable, "reposwarm-cache")),
 		"DYNAMODB_ENDPOINT=http://localhost:8000",
 		fmt.Sprintf("API_BEARER_TOKEN=%s", token),
-		"AWS_ACCESS_KEY_ID=local",
-		"AWS_SECRET_ACCESS_KEY=local",
+		// No AWS key here: the API gives its DynamoDB Local client its own
+		// dummy, and real credentials come from the user's environment.
 	)
 	if err := startCmd.Start(); err != nil {
 		logFile.Close()

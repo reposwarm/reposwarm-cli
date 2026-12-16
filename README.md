@@ -378,6 +378,23 @@ When RepoSwarm runs on a remote server (EC2, VPS), access the web UI through an 
 reposwarm tunnel                       # Shows copy-paste SSH tunnel command
 ```
 
+The local stack listens on `127.0.0.1` only, so the tunnel is the way in from another machine. You can publish the API and web page on every interface instead, with no tunnel. **Anyone who can reach the host can then use the web page, and through it control the whole stack, with no login**: the web page passes the API token on for every caller. Do this only behind a firewall you trust.
+
+```bash
+reposwarm config set bindAddress 0.0.0.0
+reposwarm upgrade all                  # updates docker-compose.yml (with a backup) and recreates the containers
+```
+
+AWS credentials for the worker come from `worker.env` (`reposwarm config provider setup`), from `~/.aws`, or from an instance role. The API container reads `worker.env` only, so it works with a key pair there but not with `AWS_PROFILE` alone (it has no `~/.aws`).
+
+`~/.aws` is mounted read-only into the worker only when its identity needs it: `worker.env` names `AWS_PROFILE`, or names neither a key pair nor a Bedrock API key while `~/.aws` has a credential source (a key, `credential_process`, SSO, a role or a web identity token; a `config` with only a region is not one). **The worker can then read every profile and cached SSO token in `~/.aws`**, and it runs an AI agent over repository content. To never mount it: `reposwarm config set mountAwsDir off` and `reposwarm upgrade all`. Any value other than `auto` or `off` (in any case) stops setup and upgrade with an error, so a typo never mounts it. On Linux the worker runs as uid 1000; files owned by another user with mode 0600 cannot be read.
+
+No made-up AWS key is written to any file. At each start the worker asks its own AWS SDK (boto3) whether any credentials resolve. Only when none do and no AWS key is set does it set a plainly named dummy key (`DUMMYFORDYNAMODBLOCALONLY`), so it can still write to DynamoDB Local. With Bedrock selected it sets the dummy only for a Bedrock API key (`AWS_BEARER_TOKEN_BEDROCK`): Bedrock calls then use the API key and the dummy is used for DynamoDB Local only. The check runs only at start: if credentials appear later (for example after `aws sso login`), restart the worker with `reposwarm restart worker`.
+
+`reposwarm upgrade` updates a `docker-compose.yml` from an older release in place and backs up each file it changes first (`*.bak.<time>`). If it cannot secure the file (an unusual layout, a port it cannot bind, a worker with its own `command:`, `entrypoint:` or `<<` merge key, `extends:`, `include:`, a second YAML document, another compose file next to it such as `compose.yaml` or `docker-compose.override.yml`, `COMPOSE_FILE` set, a port or `network_mode` whose variables would move it to another address, a symbolic link, or a read-only file), it changes nothing, stops with a non-zero exit and says why. It prints `updated` only when the file changed, and a second run changes nothing.
+
+**DynamoDB Local's tables (your local results) move onto its volume.** Older compose files ran DynamoDB Local with `-sharedDb` only, so its tables lived inside the container (`/home/dynamodblocal/shared-local-instance.db`) and the `dynamodb-data` volume stayed empty; recreating the container dropped them. New and upgraded files add `-dbPath /home/dynamodblocal/data` (the volume) and `user: root`, because the volume's mount point is owned by root and the image's own user cannot write there. DynamoDB Local then runs as root inside its own container, which has only that volume and a port on 127.0.0.1. On upgrade from an old file, before anything is changed, `reposwarm upgrade` stops the old container, copies its database out to `temporal/.dynamodb-carry-<random>/` (kept as a backup), copies it into the volume with a one-off helper container from the same image, checks the copy (sha256) and only then writes the new file and recreates DynamoDB Local on the volume. A database already in the volume is never overwritten. If the old container is missing, its database was not closed cleanly, or the copy cannot be checked, it stops, changes nothing, starts the old container again if it was running and says so. To go on anyway and lose the old tables: `reposwarm upgrade all --discard-local-db`. A second upgrade does nothing. If an upgrade was cut off after writing the file but before recreating DynamoDB Local, the next `upgrade`, `restart` or `start temporal` sees the old container and carries its tables first (or refuses if the volume already holds different data). After a good carry only the newest `temporal/.dynamodb-carry-*` copy is kept; delete it once DynamoDB Local works. Two upgrades of one install cannot run at once, and `reposwarm restart` / `start` do not run during one: they stop at once with a non-zero exit (lock `temporal/.upgrade.lock`). After an interrupted upgrade, run `reposwarm upgrade all` first; do not `docker compose start` or `docker compose up -d` the old stack by hand, or rows written in between can be lost.
+
 ### 🗑️ Uninstall
 
 ```bash
@@ -768,6 +785,8 @@ Set via `reposwarm config set <key> <value>`:
 | `temporalUiPort` | `8233` | Temporal UI port |
 | `apiPort` | `3000` | API server port |
 | `uiPort` | `3001` | Web UI port |
+| `bindAddress` | `127.0.0.1` | Host address the local stack publishes the API and web page on. Only `127.0.0.1`, `::1` or `0.0.0.0` are accepted. With `0.0.0.0` anyone on the network controls the stack through the web page with no login. Postgres, Temporal, Temporal UI and DynamoDB Local always stay on `127.0.0.1`. Apply to an existing install with `reposwarm upgrade all` |
+| `mountAwsDir` | `auto` | `auto` mounts `~/.aws` read-only into the local worker when its identity needs it (it can then read every profile there); `off` never mounts it |
 | `hubUrl` | — | Project hub URL |
 
 | `provider` | LLM provider (`anthropic`, `bedrock`, `litellm`) |

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/reposwarm/reposwarm-cli/internal/bootstrap"
 	"github.com/reposwarm/reposwarm-cli/internal/config"
 	"github.com/reposwarm/reposwarm-cli/internal/output"
 	"github.com/spf13/cobra"
@@ -74,7 +75,7 @@ Examples:
 					output.F.Warning(fmt.Sprintf("CLI upgrade failed: %v", err))
 				}
 				if err := upgradeDockerServices(force); err != nil {
-					output.F.Warning(fmt.Sprintf("Service upgrade failed: %v", err))
+					return fmt.Errorf("service upgrade failed: %w", err)
 				}
 				return nil
 			default:
@@ -85,6 +86,7 @@ Examples:
 	}
 
 	cmd.Flags().BoolVar(&force, "force", false, "Force pull even if up to date")
+	cmd.Flags().BoolVar(&discardLocalDB, "discard-local-db", false, "Go on even if DynamoDB Local's tables (local results) cannot be carried over to its volume; they are then lost")
 	return cmd
 }
 
@@ -193,8 +195,18 @@ func upgradeDockerServices(force bool) error {
 		return fmt.Errorf("cannot find docker-compose.yml — was this installed with 'reposwarm new --local'?")
 	}
 
+	release, err := lockUpgrade(composeDir)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	if !flagJSON {
 		output.F.Section("Upgrading Docker Services")
+	}
+
+	if err := secureCompose(cfg, composeDir); err != nil {
+		return err
 	}
 
 	// Pull all images
@@ -236,6 +248,102 @@ func upgradeDockerServices(force bool) error {
 	return nil
 }
 
+// secureCompose fixes a docker-compose.yml written by an older release (ports
+// on all interfaces, fake AWS keys) before containers are recreated. A file
+// it cannot secure is left unchanged and the upgrade stops.
+func secureCompose(cfg *config.Config, composeDir string) error {
+	var carryUndo func()
+	watch = nil
+	rep, err := bootstrap.SecureExistingComposeWith(filepath.Dir(composeDir), cfg.BindAddress, cfg.MountAWSDir, func() (func(), error) {
+		u, err := carryDynamoDBData(composeDir, discardLocalDB, false)
+		carryUndo = u
+		return u, err
+	})
+	if err != nil {
+		return fmt.Errorf("updating docker-compose.yml: %w", err)
+	}
+	if rep.Carried && !discardLocalDB {
+		// The old container is stopped and the file now names the volume.
+		// Recreate DynamoDB Local now, whatever is upgraded next, so the old
+		// container never runs again and writes tables the volume lacks.
+		// If something started it since the carry, put everything back.
+		if err := watch.check(); err != nil {
+			restoreWritten(rep)
+			if carryUndo != nil {
+				carryUndo()
+			}
+			return fmt.Errorf("%s. Nothing was changed: docker-compose.yml and the other files were put back and the carry-over was undone. Run the upgrade again when nothing else starts it", err)
+		}
+		if err := recreateDynamoDB(composeDir); err != nil {
+			return err
+		}
+	} else if !rep.DynamoDBMove {
+		// The file was already secured, maybe by a run cut off before its
+		// recreate: check the container that exists, not only the file.
+		if err := ensureDynamoDBOnVolume(composeDir); err != nil {
+			return fmt.Errorf("checking DynamoDB Local: %w", err)
+		}
+	}
+	if flagJSON {
+		// stdout carries the JSON result; everything a person must see goes
+		// to stderr so it is never dropped.
+		for _, w := range rep.Warnings {
+			fmt.Fprintln(os.Stderr, "warning: "+w)
+		}
+		for _, n := range rep.Notes {
+			fmt.Fprintln(os.Stderr, "note: "+n)
+		}
+		if rep.Changed {
+			fmt.Fprintln(os.Stderr, "docker-compose.yml updated")
+		}
+		for _, b := range rep.Backups {
+			fmt.Fprintln(os.Stderr, "backup: "+b)
+		}
+		if rep.AWSMounted {
+			fmt.Fprintln(os.Stderr, "warning: "+bootstrap.AWSMountNotice)
+		}
+		return nil
+	}
+	for _, w := range rep.Warnings {
+		output.F.Warning(w)
+	}
+	for _, n := range rep.Notes {
+		output.Infof("%s", n)
+	}
+	if rep.Changed {
+		others := "other services on 127.0.0.1"
+		if len(rep.Warnings) > 0 {
+			others += " except those listed above"
+		}
+		output.Infof("docker-compose.yml updated: API and web page on %s, %s, fake AWS keys removed. 'reposwarm upgrade all' recreates every container with it.", cfg.EffectiveBindAddress(), others)
+	}
+	for _, b := range rep.Backups {
+		output.Infof("Backup: %s", b)
+	}
+	if rep.AWSMounted {
+		output.F.Warning(bootstrap.AWSMountNotice)
+	}
+	return nil
+}
+
+// restoreWritten puts back each file secureCompose wrote: from its backup,
+// or removed when it is new.
+func restoreWritten(rep *bootstrap.SecureReport) {
+	for _, p := range rep.Written {
+		restored := false
+		for _, b := range rep.Backups {
+			if strings.HasPrefix(b, p+".bak.") {
+				if data, err := os.ReadFile(b); err == nil {
+					restored = os.WriteFile(p, data, 0o600) == nil
+				}
+			}
+		}
+		if !restored {
+			_ = os.Remove(p)
+		}
+	}
+}
+
 // pullAndRestart pulls latest image for a specific service and recreates it.
 func pullAndRestart(cfg *config.Config, svc string, force bool) error {
 	composeDir := getComposeDir(cfg)
@@ -243,9 +351,19 @@ func pullAndRestart(cfg *config.Config, svc string, force bool) error {
 		return fmt.Errorf("cannot find docker-compose.yml — was this installed with 'reposwarm new --local'?")
 	}
 
+	release, err := lockUpgrade(composeDir)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	if !flagJSON {
 		output.F.Section(fmt.Sprintf("Upgrading %s", strings.ToUpper(svc)))
 		output.Infof("Pulling latest image for %s...", svc)
+	}
+
+	if err := secureCompose(cfg, composeDir); err != nil {
+		return err
 	}
 
 	// Pull the specific service image

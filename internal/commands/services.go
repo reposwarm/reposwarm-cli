@@ -277,13 +277,29 @@ Examples:
 				}
 			}
 
-			// Local fallback
+			// Local fallback. A service that did not restart (a refusal such
+			// as the DynamoDB Local check) is shown, kept in the JSON, and
+			// makes the command fail.
+			var results []map[string]any
+			var failed []string
 			for _, svc := range services {
 				if err := restartLocalWithWait(svc, wait, timeout); err != nil {
+					failed = append(failed, svc)
+					results = append(results, map[string]any{"service": svc, "status": "error", "error": err.Error(), "mode": "local"})
 					if !flagJSON {
 						output.F.Printf("  %s %s: %v\n", output.Red("✗"), svc, err)
 					}
+				} else {
+					results = append(results, map[string]any{"service": svc, "status": "restarted", "mode": "local"})
 				}
+			}
+			if flagJSON {
+				if err := output.JSON(results); err != nil {
+					return err
+				}
+			}
+			if len(failed) > 0 {
+				return fmt.Errorf("not restarted: %s", strings.Join(failed, ", "))
 			}
 			return nil
 		},
@@ -468,6 +484,9 @@ func startLocal(svc string, wait bool) error {
 	}
 
 	if err := bootstrap.LocalStart(installDir, svc, bsCfg); err != nil {
+		if flagJSON {
+			_ = output.JSON(map[string]any{"service": svc, "status": "error", "error": err.Error(), "mode": "local"})
+		}
 		return err
 	}
 
@@ -578,6 +597,8 @@ func toBsConfig(cfg *config.Config) *bootstrap.Config {
 	bsCfg := &bootstrap.Config{
 		APIPort:        cfg.EffectiveAPIPort(),
 		UIPort:         cfg.EffectiveUIPort(),
+		BindAddress:    cfg.BindAddress,
+		MountAWSDir:    cfg.MountAWSDir,
 		TemporalPort:   cfg.EffectiveTemporalPort(),
 		TemporalUIPort: cfg.EffectiveTemporalUIPort(),
 		DynamoDBTable:  cfg.EffectiveDynamoDBTable(),
