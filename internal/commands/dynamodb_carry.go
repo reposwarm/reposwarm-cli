@@ -97,7 +97,7 @@ func carryDynamoDBData(composeDir string, discard, secured bool) (undo func(), e
 	}
 	out, errOut, err := dockerRun(composeDir, "compose", "ps", "-a", "-q", "dynamodb-local")
 	if err != nil {
-		return nil, lost("docker could not list the DynamoDB Local container (" + firstLine(errOut) + ")")
+		return nil, lost("docker could not list the DynamoDB Local container" + inParens(firstLine(errOut)))
 	}
 	ids := strings.Fields(string(out))
 	switch {
@@ -118,7 +118,7 @@ func carryDynamoDBData(composeDir string, discard, secured bool) (undo func(), e
 	out, errOut, err = dockerRun(composeDir, "inspect", "-f", inspectFormat, id)
 	parts := strings.SplitN(strings.TrimSpace(string(out)), "|", 5)
 	if err != nil || len(parts) != 5 || parts[0] == "" {
-		return nil, lost("its container could not be inspected (" + firstLine(errOut) + ")")
+		return nil, lost("its container could not be inspected" + inParens(firstLine(errOut)))
 	}
 	image, running, workDir := parts[0], parts[1] == "running", parts[2]
 	if strings.Contains(parts[4], `"-dbPath"`) {
@@ -150,7 +150,7 @@ func carryDynamoDBData(composeDir string, discard, secured bool) (undo func(), e
 		return nil, lost("its container runs in " + workDir + ", not " + path.Dir(bootstrap.DynamoDBOldDBPath) + ", so it is not clear where its tables are")
 	}
 	if _, errOut, err := dockerRun(composeDir, "stop", id); err != nil {
-		return nil, lost("its container could not be stopped (" + firstLine(errOut) + ")")
+		return nil, lost("its container could not be stopped" + inParens(firstLine(errOut)))
 	}
 	// Put the old container back as it was: start it only if it was running.
 	restart := func() {
@@ -184,7 +184,7 @@ func carryDynamoDBData(composeDir string, discard, secured bool) (undo func(), e
 			return restart, nil
 		}
 		restart()
-		return nil, lost("they could not be copied out of the container (" + firstLine(errOut) + ")")
+		return nil, lost("they could not be copied out of the container" + inParens(firstLine(errOut)))
 	}
 	if err := checkSQLite(src); err != nil {
 		restart()
@@ -247,6 +247,14 @@ func checkSQLite(path string) error {
 		return errors.New("no SQLite header")
 	}
 	return nil
+}
+
+// inParens is " (s)", or "" when s is empty.
+func inParens(s string) string {
+	if s == "" {
+		return ""
+	}
+	return " (" + s + ")"
 }
 
 func firstLine(b []byte) string {

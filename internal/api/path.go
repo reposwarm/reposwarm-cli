@@ -1,9 +1,14 @@
 package api
 
 import (
+	"errors"
 	"net/url"
 	"strings"
 )
+
+// ErrRefused wraps a request the client refused before sending it (an empty
+// name in the path). Retrying cannot help, so poll loops stop on it.
+var ErrRefused = errors.New("refused")
 
 // PathSegment returns name escaped as exactly one URL path segment, for a
 // repo name, section name or workflow id put into an API path. '/', '%', '?',

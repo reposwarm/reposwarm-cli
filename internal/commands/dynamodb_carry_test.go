@@ -1271,3 +1271,12 @@ func TestCarryDynamoDB_UnsecuredFileStoppedDbPathContainer(t *testing.T) {
 	}
 	checkCalls(t, f.calls, "compose ps -a -q dynamodb-local", "inspect -f")
 }
+
+func TestInParens(t *testing.T) {
+	if got := "could not be inspected" + inParens(firstLine(nil)); got != "could not be inspected" {
+		t.Errorf("%q", got)
+	}
+	if got := inParens(firstLine([]byte("boom\nmore"))); got != " (boom)" {
+		t.Errorf("%q", got)
+	}
+}

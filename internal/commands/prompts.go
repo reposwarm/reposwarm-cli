@@ -51,7 +51,7 @@ func newPromptsListCmd() *cobra.Command {
 
 			path := "/prompts"
 			if promptType != "" {
-				path = "/prompts/types/" + promptType
+				path = "/prompts/types/" + api.PathSegment(promptType)
 			}
 
 			var prompts []api.Prompt
@@ -179,7 +179,7 @@ func newPromptsShowCmd() *cobra.Command {
 			}
 
 			var prompt api.Prompt
-			if err := client.Get(ctx(), "/prompts/"+args[0], &prompt); err != nil {
+			if err := client.Get(ctx(), "/prompts/"+api.PathSegment(args[0]), &prompt); err != nil {
 				return err
 			}
 
@@ -294,7 +294,7 @@ func newPromptsUpdateCmd() *cobra.Command {
 			}
 
 			var result any
-			if err := client.Patch(ctx(), "/prompts/"+args[0], body, &result); err != nil {
+			if err := client.Patch(ctx(), "/prompts/"+api.PathSegment(args[0]), body, &result); err != nil {
 				return err
 			}
 			if flagJSON {
@@ -332,7 +332,7 @@ func newPromptsDeleteCmd() *cobra.Command {
 				return err
 			}
 			var result any
-			if err := client.Delete(ctx(), "/prompts/"+args[0], &result); err != nil {
+			if err := client.Delete(ctx(), "/prompts/"+api.PathSegment(args[0]), &result); err != nil {
 				return err
 			}
 			if flagJSON {
@@ -357,7 +357,7 @@ func newPromptsToggleCmd() *cobra.Command {
 				return err
 			}
 			var result api.Prompt
-			if err := client.Patch(ctx(), "/prompts/"+args[0]+"/toggle", nil, &result); err != nil {
+			if err := client.Patch(ctx(), "/prompts/"+api.PathSegment(args[0])+"/toggle", nil, &result); err != nil {
 				return err
 			}
 			if flagJSON {
@@ -389,7 +389,7 @@ func newPromptsOrderCmd() *cobra.Command {
 			}
 			body := map[string]int{"order": order}
 			var result any
-			if err := client.Patch(ctx(), "/prompts/"+args[0]+"/order", body, &result); err != nil {
+			if err := client.Patch(ctx(), "/prompts/"+api.PathSegment(args[0])+"/order", body, &result); err != nil {
 				return err
 			}
 			if flagJSON {
@@ -413,7 +413,7 @@ func newPromptsContextCmd() *cobra.Command {
 			}
 			body := map[string]string{"context": args[1]}
 			var result any
-			if err := client.Patch(ctx(), "/prompts/"+args[0]+"/context", body, &result); err != nil {
+			if err := client.Patch(ctx(), "/prompts/"+api.PathSegment(args[0])+"/context", body, &result); err != nil {
 				return err
 			}
 			if flagJSON {
@@ -436,7 +436,7 @@ func newPromptsVersionsCmd() *cobra.Command {
 				return err
 			}
 			var versions []api.PromptVersion
-			if err := client.Get(ctx(), "/prompts/"+args[0]+"/versions", &versions); err != nil {
+			if err := client.Get(ctx(), "/prompts/"+api.PathSegment(args[0])+"/versions", &versions); err != nil {
 				return err
 			}
 			if flagJSON {
@@ -472,7 +472,7 @@ func newPromptsRollbackCmd() *cobra.Command {
 			}
 			body := map[string]int{"version": ver}
 			var result any
-			if err := client.Post(ctx(), "/prompts/"+args[0]+"/rollback", body, &result); err != nil {
+			if err := client.Post(ctx(), "/prompts/"+api.PathSegment(args[0])+"/rollback", body, &result); err != nil {
 				return err
 			}
 			if flagJSON {

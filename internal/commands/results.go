@@ -375,7 +375,8 @@ func exportRepo(client *api.Client, repo string) (string, int, error) {
 
 // exportFileName is <repo>.arch.md with path separators as "~", so a name
 // such as "owner/repo" or "../x" stays one file inside the export dir.
-// shortcut: "a/b" and "a~b" get the same file; upgrade if both ever exist.
+// "a/b", "a\\b" and "a~b" get the same file; export --all skips the later
+// ones and exits non-zero.
 func exportFileName(repo string) string {
 	return strings.NewReplacer("/", "~", `\`, "~").Replace(repo) + ".arch.md"
 }
@@ -389,23 +390,33 @@ func exportAllRepos(client *api.Client, dir string) error {
 	os.MkdirAll(dir, 0755)
 
 	exported := 0
+	written := map[string]string{} // file name -> repo written to it in this run
 	for _, r := range repoList.Repos {
+		name := exportFileName(r.Name)
+		if prev, ok := written[name]; ok {
+			output.F.Error(fmt.Sprintf("Skipped %s: its file %s was already written for %s in this run (names differ only in / \\ ~); export it alone with -o", r.Name, name, prev))
+			continue
+		}
 		md, sections, err := exportRepo(client, r.Name)
 		if err != nil {
 			output.F.Error(fmt.Sprintf("Failed to export %s: %s", r.Name, err))
 			continue
 		}
-		dest := filepath.Join(dir, exportFileName(r.Name))
+		dest := filepath.Join(dir, name)
 		if err := os.WriteFile(dest, []byte(md), 0644); err != nil {
 			output.F.Error(fmt.Sprintf("Failed to write %s: %s", dest, err))
 			continue
 		}
+		written[name] = r.Name
 		output.F.Success(fmt.Sprintf("%s (%d sections, %d bytes)", r.Name, sections, len(md)))
 		exported++
 	}
 
 	output.F.Println()
 	output.F.Success(fmt.Sprintf("Exported %d/%d repos to %s", exported, len(repoList.Repos), dir))
+	if exported < len(repoList.Repos) {
+		return fmt.Errorf("%d of %d repos were not exported (see above)", len(repoList.Repos)-exported, len(repoList.Repos))
+	}
 	return nil
 }
 

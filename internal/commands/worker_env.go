@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/reposwarm/reposwarm-cli/internal/api"
 	"github.com/reposwarm/reposwarm-cli/internal/bootstrap"
 	"github.com/reposwarm/reposwarm-cli/internal/config"
 	"github.com/reposwarm/reposwarm-cli/internal/output"
@@ -223,7 +224,7 @@ func newWorkerEnvSetCmd() *cobra.Command {
 				if client, clientErr := getClient(); clientErr == nil {
 					body := map[string]string{"value": value}
 					var resp any
-					_ = client.Put(ctx(), "/workers/worker-1/env/"+key, body, &resp)
+					_ = client.Put(ctx(), "/workers/worker-1/env/"+api.PathSegment(key), body, &resp)
 				}
 
 				if flagJSON {
@@ -269,7 +270,7 @@ func newWorkerEnvSetCmd() *cobra.Command {
 					Value   string `json:"value"`
 					EnvFile string `json:"envFile"`
 				}
-				if err := client.Put(ctx(), "/workers/worker-1/env/"+key, body, &resp); err == nil {
+				if err := client.Put(ctx(), "/workers/worker-1/env/"+api.PathSegment(key), body, &resp); err == nil {
 					if flagJSON {
 						return output.JSON(map[string]any{
 							"key": resp.Key, "value": resp.Value,
@@ -314,7 +315,7 @@ func newWorkerEnvUnsetCmd() *cobra.Command {
 			client, clientErr := getClient()
 			if clientErr == nil {
 				var resp any
-				if err := client.Delete(ctx(), "/workers/worker-1/env/"+key, &resp); err == nil {
+				if err := client.Delete(ctx(), "/workers/worker-1/env/"+api.PathSegment(key), &resp); err == nil {
 					// Also remove from host worker.env
 					if ep := workerEnvFilePath(); ep != "" {
 						cfg, _ := config.Load()

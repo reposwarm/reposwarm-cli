@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -64,5 +65,12 @@ func TestClientSendsSegmentAndRefusesEmpty(t *testing.T) {
 		if emptySegment(p) {
 			t.Errorf("%s refused", p)
 		}
+	}
+}
+
+func TestRefusalIsErrRefused(t *testing.T) {
+	err := New("http://127.0.0.1:1", "t").Get(context.Background(), "/wiki/", nil)
+	if !errors.Is(err, ErrRefused) || err.Error() != "refused: empty name in API path /wiki/" {
+		t.Errorf("%v", err)
 	}
 }

@@ -88,7 +88,7 @@ func (p *runPoller) poll() (string, string, error) {
 		return status, start, nil
 	}
 	p.misses++
-	if p.misses >= waitMaxMisses {
+	if p.misses >= waitMaxMisses || errors.Is(err, api.ErrRefused) {
 		return "", "", fmt.Errorf("lost track of investigation %s after %d failed reads: %w (it may still be running; check: reposwarm wf status %s)",
 			p.id, p.misses, err, p.id)
 	}
