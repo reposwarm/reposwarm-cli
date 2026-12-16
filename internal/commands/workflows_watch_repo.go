@@ -287,13 +287,24 @@ func watchRepoJSON(client *api.Client, repoName, workflowID, model string) error
 		}
 
 		if runFinished(status) {
+			// completed counts the sections kept from an earlier run only when
+			// this run completed (it then stands behind them); for a run that
+			// failed or was stopped it is what this run wrote. written and
+			// kept are always given.
+			kept := keptSections(client, repoName, seen)
+			completedSteps := len(seen)
+			if runResult(workflowID, status) == nil {
+				completedSteps += kept
+			}
 			_ = output.JSONLine(map[string]any{
 				"event":      "workflow_done",
 				"model":      model,
 				"repo":       repoName,
 				"workflowId": workflowID,
 				"status":     status,
-				"completed":  len(seen),
+				"completed":  completedSteps,
+				"written":    len(seen),
+				"kept":       kept,
 				"total":      len(investigationSteps),
 			})
 			return runResult(workflowID, status)
@@ -375,6 +386,9 @@ func watchRepoHuman(client *api.Client, repoName, workflowID, model string) erro
 			fmt.Println()
 			if runResult(workflowID, status) == nil {
 				fmt.Printf("  🎉 %s\n\n", output.Green("Investigation complete!"))
+				if kept := keptSections(client, repoName, completed); kept > 0 {
+					fmt.Printf("  %d of %d sections were kept from an earlier run (same commit and prompts); this run wrote %d\n\n", kept, total, done)
+				}
 				fmt.Printf("  View results: %s\n", output.Cyan(fmt.Sprintf("reposwarm results read %s", repoName)))
 				fmt.Printf("  Full report:  %s\n\n", output.Cyan(fmt.Sprintf("reposwarm results read %s --all", repoName)))
 			} else {
@@ -385,6 +399,20 @@ func watchRepoHuman(client *api.Client, repoName, workflowID, model string) erro
 
 		time.Sleep(waitPoll)
 	}
+}
+
+// keptSections counts the steps that have a section from an earlier run
+// but none from this one (written): a run reuses sections when the commit
+// and prompts are unchanged. They are completed, but not written.
+func keptSections(client *api.Client, repoName string, written map[string]bool) int {
+	all, _ := getCompletedSteps(client, repoName)
+	kept := 0
+	for _, step := range investigationSteps {
+		if all[step.ID] && !written[step.ID] {
+			kept++
+		}
+	}
+	return kept
 }
 
 func renderProgressDisplay(repoName, workflowID, status, startTime string, completed map[string]bool, done, total int, currentStep, model string) {
@@ -722,10 +750,6 @@ func showOverviewProgress() error {
 		for _, w := range failed {
 			output.F.Printf("  %-35s %s\n", repoName(w.WorkflowID), duration(w))
 		}
-		// Add hint about pruning if there are old failed workflows
-		output.F.Println()
-		output.F.Printf("%s %d failed from earlier runs — dismiss with: %s\n",
-			output.Dim("\u2192"), len(failed), output.Cyan("reposwarm wf prune --status failed"))
 	}
 
 	if pending > 0 {

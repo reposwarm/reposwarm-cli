@@ -267,7 +267,7 @@ func secureCompose(cfg *config.Config, composeDir string) error {
 		// Recreate DynamoDB Local now, whatever is upgraded next, so the old
 		// container never runs again and writes tables the volume lacks.
 		// If something started it since the carry, put everything back.
-		if err := watch.check(); err != nil {
+		if err := watch.removeOld(); err != nil {
 			restoreWritten(rep)
 			if carryUndo != nil {
 				carryUndo()

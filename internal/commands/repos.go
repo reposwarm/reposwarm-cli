@@ -2,6 +2,8 @@ package commands
 
 import (
 	"fmt"
+	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/reposwarm/reposwarm-cli/internal/api"
@@ -106,14 +108,49 @@ func parseRepoURL(url string) string {
 	return strings.TrimSuffix(name, ".git")
 }
 
-// detectSourceFromURL auto-detects the source type from a repository URL.
-// Returns "GitHub" for github.com URLs, otherwise returns "CodeCommit" as default.
-func detectSourceFromURL(url string) string {
-	if strings.Contains(url, "github.com") {
+// detectSourceFromURL names the host of a repository URL: GitHub, GitLab,
+// Bitbucket, AzureDevOps or CodeCommit for their hosts, and "Git" for any
+// other server (a plain git server is not CodeCommit).
+func detectSourceFromURL(rawURL string) string {
+	host := urlHost(rawURL)
+	is := func(domain string) bool { return host == domain || strings.HasSuffix(host, "."+domain) }
+	switch {
+	case strings.HasPrefix(strings.ToLower(rawURL), "codecommit:"):
+		return "CodeCommit"
+	case is("github.com"):
 		return "GitHub"
+	case is("gitlab.com"):
+		return "GitLab"
+	case is("bitbucket.org"):
+		return "Bitbucket"
+	case is("dev.azure.com"), is("visualstudio.com"):
+		return "AzureDevOps"
+	case (strings.HasPrefix(host, "git-codecommit.") || strings.HasPrefix(host, "git-codecommit-fips.")) &&
+		(strings.HasSuffix(host, ".amazonaws.com") || strings.HasSuffix(host, ".amazonaws.com.cn")):
+		return "CodeCommit"
 	}
-	return "CodeCommit"
+	return "Git"
 }
+
+// urlHost returns the lower-case host of a repository URL. Besides
+// scheme://host/path it reads the scp form git uses, [user@]host:path
+// (git@github.com:org/repo.git), which url.Parse cannot.
+func urlHost(rawURL string) string {
+	if !strings.Contains(rawURL, "://") {
+		if m := scpURL.FindStringSubmatch(rawURL); m != nil {
+			return strings.ToLower(m[1])
+		}
+		return ""
+	}
+	if u, err := url.Parse(rawURL); err == nil {
+		return strings.ToLower(u.Hostname())
+	}
+	return ""
+}
+
+// scpURL is git's scp-like syntax: an optional user, a host with no slash,
+// then a colon and the path.
+var scpURL = regexp.MustCompile(`^(?:[^@/:]+@)?([^@/:\[\]]+):.`)
 
 // isRepoURL checks if a string is a repository URL (starts with http:// or https://).
 func isRepoURL(s string) bool {
@@ -186,7 +223,7 @@ func newReposAddCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&urlFlag, "url", "", "Repository URL (optional if URL provided as argument)")
-	cmd.Flags().StringVar(&source, "source", "CodeCommit", "Source (CodeCommit, GitHub) - auto-detected for GitHub URLs")
+	cmd.Flags().StringVar(&source, "source", "", "Source (GitHub, GitLab, Bitbucket, AzureDevOps, CodeCommit, Git); default: from the URL's host")
 	return cmd
 }
 

@@ -2,6 +2,8 @@ package commands
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -82,26 +84,36 @@ func TestDetectSourceFromURL(t *testing.T) {
 			url:      "http://github.com/user/repo",
 			expected: "GitHub",
 		},
-		{
-			name:     "gitlab",
-			url:      "https://gitlab.com/user/project",
-			expected: "CodeCommit",
-		},
-		{
-			name:     "codecommit",
-			url:      "https://git-codecommit.us-east-1.amazonaws.com/v1/repos/my-repo",
-			expected: "CodeCommit",
-		},
-		{
-			name:     "bitbucket",
-			url:      "https://bitbucket.org/user/repo",
-			expected: "CodeCommit",
-		},
-		{
-			name:     "self-hosted",
-			url:      "https://git.example.com/user/repo",
-			expected: "CodeCommit",
-		},
+		{name: "gitlab", url: "https://gitlab.com/user/project", expected: "GitLab"},
+		{name: "codecommit", url: "https://git-codecommit.us-east-1.amazonaws.com/v1/repos/my-repo", expected: "CodeCommit"},
+		{name: "codecommit grc", url: "codecommit::us-east-1://my-repo", expected: "CodeCommit"},
+		{name: "bitbucket", url: "https://bitbucket.org/user/repo", expected: "Bitbucket"},
+		{name: "azure", url: "https://dev.azure.com/org/proj/_git/repo", expected: "AzureDevOps"},
+		{name: "azure old host", url: "https://org.visualstudio.com/proj/_git/repo", expected: "AzureDevOps"},
+		{name: "self-hosted", url: "https://git.example.com/user/repo", expected: "Git"},
+		// run 5 R5-8: a plain git server by IP was listed as CodeCommit.
+		{name: "plain git server by IP", url: "http://10.0.1.253:8000/c-late.git", expected: "Git"},
+		{name: "github.com only in the path", url: "https://git.example.com/github.com/repo", expected: "Git"},
+		{name: "github.com lookalike host", url: "https://github.com.example.net/user/repo", expected: "Git"},
+		{name: "github with port and case", url: "https://GitHub.com:443/user/repo", expected: "GitHub"},
+		// round 2: git's scp form [user@]host:path has no scheme, so url.Parse finds no host.
+		{name: "github scp", url: "git@github.com:o/r.git", expected: "GitHub"},
+		{name: "gitlab scp", url: "git@gitlab.com:group/sub/r.git", expected: "GitLab"},
+		{name: "bitbucket scp", url: "git@bitbucket.org:o/r.git", expected: "Bitbucket"},
+		{name: "scp without user", url: "github.com:o/r.git", expected: "GitHub"},
+		{name: "scp upper case", url: "GIT@GITHUB.COM:O/R.git", expected: "GitHub"},
+		{name: "scp absolute path", url: "git@git.example.com:/srv/r.git", expected: "Git"},
+		{name: "ssh scheme", url: "ssh://git@github.com/o/r.git", expected: "GitHub"},
+		{name: "codecommit fips", url: "https://git-codecommit-fips.us-east-1.amazonaws.com/v1/repos/r", expected: "CodeCommit"},
+		{name: "codecommit china", url: "https://git-codecommit.cn-north-1.amazonaws.com.cn/v1/repos/r", expected: "CodeCommit"},
+		{name: "codecommit ssh", url: "ssh://git-codecommit.us-east-1.amazonaws.com/v1/repos/r", expected: "CodeCommit"},
+		// must not match
+		{name: "evilgithub.com", url: "https://evilgithub.com/o/r", expected: "Git"},
+		{name: "evilgithub.com scp", url: "git@evilgithub.com:o/r.git", expected: "Git"},
+		{name: "github.com.evil.com", url: "https://github.com.evil.com/o/r", expected: "Git"},
+		{name: "s3.amazonaws.com", url: "https://s3.amazonaws.com/bucket/r.git", expected: "Git"},
+		{name: "codecommit lookalike", url: "https://git-codecommit.us-east-1.amazonaws.com.evil.com/r", expected: "Git"},
+		{name: "github in the scp path", url: "git@git.example.com:github.com/r.git", expected: "Git"},
 	}
 
 	for _, tt := range tests {
@@ -178,10 +190,10 @@ func TestReposAddURLDetection(t *testing.T) {
 			expectedSource: "GitHub",
 		},
 		{
-			name:           "gitlab url auto-detects name, source is default",
+			name:           "gitlab url auto-detects name and source",
 			args:           []string{"repos", "add", "https://gitlab.com/user/repo", "--json"},
 			expectedName:   "repo",
-			expectedSource: "CodeCommit",
+			expectedSource: "GitLab",
 		},
 		{
 			name:           "url with trailing slash",
@@ -333,5 +345,38 @@ func TestReposAddServerError(t *testing.T) {
 	_, err := runCmd(t, "repos", "add", "https://github.com/user/repo", "--json")
 	if err == nil {
 		t.Fatal("expected error when server returns 404")
+	}
+}
+
+// R5-8: the source repos add sends is the one named for the URL's host; an
+// explicit --source is sent as given.
+func TestReposAddSendsSource(t *testing.T) {
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"repos", "add", "c-late", "--url", "http://10.0.1.253:8000/c-late.git"}, "Git"},
+		{[]string{"repos", "add", "https://github.com/user/repo"}, "GitHub"},
+		{[]string{"repos", "add", "r", "--url", "https://git-codecommit.us-east-1.amazonaws.com/v1/repos/r"}, "CodeCommit"},
+		{[]string{"repos", "add", "r", "--url", "http://10.0.1.253:8000/r.git", "--source", "CodeCommit"}, "CodeCommit"},
+	}
+	for _, c := range cases {
+		t.Run(strings.Join(c.args, " "), func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			var got map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				json.NewDecoder(r.Body).Decode(&got)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(201)
+				json.NewEncoder(w).Encode(map[string]any{"data": got})
+			}))
+			defer srv.Close()
+			if _, err := runCmd(t, append(c.args, "--api-url", srv.URL, "--api-token", "t", "--json")...); err != nil {
+				t.Fatal(err)
+			}
+			if got["source"] != c.want {
+				t.Errorf("source sent %v, want %s", got["source"], c.want)
+			}
+		})
 	}
 }
