@@ -25,8 +25,12 @@ type SecureReport struct {
 	Written    []string // every file written
 	Backups    []string // backup copies made before the first change
 	AWSMounted bool     // the result mounts ~/.aws into the worker
-	Warnings   []string
-	Notes      []string
+	// DynamoDBMove: the old file kept DynamoDB Local's tables in the
+	// container layer; they must be carried onto the volume before the
+	// container is recreated.
+	DynamoDBMove bool
+	Warnings     []string
+	Notes        []string
 }
 
 // MountAWSDirOff is the mountAwsDir value that never mounts ~/.aws.
@@ -56,6 +60,14 @@ const MountAWSDirOff = "off"
 // are written by temp file and rename, and restored from the backups if a
 // later write fails. A second run changes nothing.
 func SecureExistingCompose(installDir, bindAddress, mountAWSDir string) (*SecureReport, error) {
+	return SecureExistingComposeWith(installDir, bindAddress, mountAWSDir, nil)
+}
+
+// SecureExistingComposeWith is SecureExistingCompose with carry, which runs
+// when the old file kept DynamoDB Local's tables in the container layer:
+// after every check and before any file is backed up or written. If carry
+// fails, nothing is written. A nil carry skips it (tests, no containers).
+func SecureExistingComposeWith(installDir, bindAddress, mountAWSDir string, carry func() error) (*SecureReport, error) {
 	bind, err := config.NormalizeBindAddress(bindAddress)
 	if err != nil {
 		return nil, err
@@ -167,6 +179,11 @@ func SecureExistingCompose(installDir, bindAddress, mountAWSDir string) (*Secure
 		}
 		if fi.Mode().Perm()&0o200 == 0 {
 			return nil, fmt.Errorf("%s is read-only; not changing anything. Make it writable (chmod u+w %s) and run again", filepath.Base(w.path), w.path)
+		}
+	}
+	if rep.DynamoDBMove && carry != nil {
+		if err := carry(); err != nil {
+			return nil, err
 		}
 	}
 	stamp := time.Now().UTC().Format("20060102T150405Z")
@@ -374,6 +391,11 @@ func (d *composeDoc) plan(p *patcher, bind string, wantMount bool, awsDir string
 				return err
 			}
 			p.dropEmptyEnv(svc, env)
+		}
+	}
+	if ddb := d.service("dynamodb-local"); ddb != nil {
+		if err := p.planDynamoDB(ddb, rep); err != nil {
+			return err
 		}
 	}
 	worker := d.service("worker")
@@ -842,6 +864,9 @@ func checkSecuredCompose(orig, updated []byte, bind string, wantMount bool, rep 
 			problems = append(problems, name+": uses network_mode: host, so everything it listens on is open on all interfaces")
 		}
 	}
+	if ddb, ok := after.Services["dynamodb-local"]; ok {
+		problems = append(problems, checkDynamoDB(ddb)...)
+	}
 	if _, ok := after.Services["worker"]["entrypoint"]; ok {
 		problems = append(problems, "worker: has its own entrypoint:, so the start command would not run as written")
 	}
@@ -997,6 +1022,10 @@ func managedOut(name string, svc map[string]any) map[string]any {
 		c[k] = v
 	}
 	delete(c, "ports")
+	if name == "dynamodb-local" {
+		delete(c, "command")
+		delete(c, "user")
+	}
 	if name == "worker" {
 		delete(c, "command")
 		if vols, ok := c["volumes"].([]any); ok {
@@ -1150,4 +1179,90 @@ func portSyntaxProblem(raw string, vars func(string) (string, bool)) string {
 		return fmt.Sprintf("%s changes its host address once variables are filled in (%q)", raw, v)
 	}
 	return ""
+}
+
+// DynamoDBDataDir is where DynamoDB Local keeps its tables: the mounted
+// dynamodb-data volume, so they survive a container being recreated.
+const DynamoDBDataDir = "/home/dynamodblocal/data"
+
+// DynamoDBOldDBPath is where the old command form (-sharedDb, no -dbPath)
+// left the tables: the working directory, in the container's own layer.
+const DynamoDBOldDBPath = "/home/dynamodblocal/shared-local-instance.db"
+
+var (
+	dynamoDBOldCommand  = []string{"-jar", "DynamoDBLocal.jar", "-sharedDb"}
+	dynamoDBCommand     = []string{"-jar", "DynamoDBLocal.jar", "-sharedDb", "-dbPath", DynamoDBDataDir}
+	dynamoDBCommandFlow = `["-jar", "DynamoDBLocal.jar", "-sharedDb", "-dbPath", "` + DynamoDBDataDir + `"]`
+)
+
+// planDynamoDB moves DynamoDB Local's tables onto its volume: the old
+// command gets -dbPath, and the service runs as root so it can write to the
+// volume (Docker creates the mount point owned by root). A command or user
+// of the user's own is refused. rep.DynamoDBMove tells the caller that the
+// tables in the old container must be carried over before it is recreated.
+func (p *patcher) planDynamoDB(svc *yaml.Node, rep *SecureReport) error {
+	if svc.Kind != yaml.MappingNode || svc.Style&yaml.FlowStyle != 0 || len(svc.Content) == 0 || mapKey(svc, "<<") != nil {
+		return errors.New("the dynamodb-local service is not a plain block mapping, so its data path cannot be set; not changing the file")
+	}
+	hasMount := false
+	if vols := mapGet(svc, "volumes"); vols != nil && vols.Kind == yaml.SequenceNode {
+		for _, it := range vols.Content {
+			if t := mountTarget(it); t != "" && path.Clean(t) == DynamoDBDataDir {
+				hasMount = true
+			}
+		}
+	}
+	if !hasMount {
+		return errors.New("dynamodb-local mounts no volume at " + DynamoDBDataDir + ", so its tables cannot be kept on one; not changing the file")
+	}
+	first := svc.Content[0]
+	key := p.workerKeyLine(svc)
+	if key < 0 || !p.lineStartsWith(first) {
+		return errors.New("cannot find where to change the dynamodb-local service; not changing the file")
+	}
+	ind := strings.Repeat(" ", first.Column-1)
+	var got []string
+	cmd := mapGet(svc, "command")
+	if cmd == nil || cmd.Decode(&got) != nil {
+		return errors.New("dynamodb-local has no command list of the form this release writes; not changing the file")
+	}
+	switch {
+	case equalStrings(got, dynamoDBCommand):
+	case equalStrings(got, dynamoDBOldCommand):
+		k := mapKey(svc, "command")
+		if cmd.Style&yaml.FlowStyle == 0 || k.Line != cmd.Line || lastLine(cmd) != cmd.Line || !p.lineStartsWith(k) {
+			return errors.New("dynamodb-local's command is not on one line, so it cannot be updated safely; not changing the file")
+		}
+		p.deletes[k.Line-1] = true
+		p.inserts[key] = append(p.inserts[key], ind+"command: "+dynamoDBCommandFlow)
+		rep.DynamoDBMove = true
+	default:
+		return errors.New("dynamodb-local has its own command, so its data path cannot be set; not changing the file")
+	}
+	switch u := mapGet(svc, "user"); {
+	case u == nil:
+		p.inserts[key] = append(p.inserts[key], ind+"user: root")
+	case u.Kind == yaml.ScalarNode && (u.Value == "root" || u.Value == "0" || u.Value == "0:0"):
+	default:
+		return errors.New("dynamodb-local runs as a user of your own, which may not be able to write to its volume; not changing the file")
+	}
+	return nil
+}
+
+// checkDynamoDB: the tables are on the volume and the service can write it.
+func checkDynamoDB(svc map[string]any) []string {
+	var out []string
+	var cmd []string
+	if raw, ok := svc["command"].([]any); ok {
+		for _, c := range raw {
+			cmd = append(cmd, fmt.Sprint(c))
+		}
+	}
+	if !equalStrings(cmd, dynamoDBCommand) {
+		out = append(out, "dynamodb-local: its tables are not stored on its volume (-dbPath "+DynamoDBDataDir+")")
+	}
+	if u := fmt.Sprint(svc["user"]); u != "root" && u != "0" && u != "0:0" {
+		out = append(out, "dynamodb-local: does not run as root, so it may not be able to write to its volume")
+	}
+	return out
 }

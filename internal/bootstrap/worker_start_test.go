@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +45,7 @@ func runWorkerScript(t *testing.T, env map[string]string, chain string) (stdout,
 	return so.String(), se.String(), time.Since(start)
 }
 
-const dummyLine = "AWS_ACCESS_KEY_ID=DUMMY_FOR_DYNAMODB_LOCAL_ONLY"
+const dummyLine = "AWS_ACCESS_KEY_ID=DUMMYFORDYNAMODBLOCALONLY"
 
 func TestWorkerScript_DummyOnlyWhenTheChainResolvesNothing(t *testing.T) {
 	cases := []struct {
@@ -250,13 +251,13 @@ func TestWorkerScript_RealBoto3(t *testing.T) {
 		wantErr   string
 		forbidErr string
 	}{
-		{"Bedrock API key only", map[string]string{"CLAUDE_PROVIDER": "bedrock", "CLAUDE_CODE_USE_BEDROCK": "1", "AWS_BEARER_TOKEN_BEDROCK": "tok"}, "DUMMY_FOR_DYNAMODB_LOCAL_ONLY", "AWS_BEARER_TOKEN_BEDROCK=tok", "Bedrock uses the API key", "provider setup"},
-		{"nothing", nil, "DUMMY_FOR_DYNAMODB_LOCAL_ONLY", "", "no usable AWS credentials", "within 8 s"},
+		{"Bedrock API key only", map[string]string{"CLAUDE_PROVIDER": "bedrock", "CLAUDE_CODE_USE_BEDROCK": "1", "AWS_BEARER_TOKEN_BEDROCK": "tok"}, "DUMMYFORDYNAMODBLOCALONLY", "AWS_BEARER_TOKEN_BEDROCK=tok", "Bedrock uses the API key", "provider setup"},
+		{"nothing", nil, "DUMMYFORDYNAMODBLOCALONLY", "", "no usable AWS credentials", "within 8 s"},
 		{"key pair + missing profile", map[string]string{"AWS_ACCESS_KEY_ID": "AKIAUSER", "AWS_SECRET_ACCESS_KEY": "s", "AWS_PROFILE": "nope"}, "AKIAUSER", "AWS_ACCESS_KEY_ID=AKIAUSER", "profile nope does not resolve", "DUMMY"},
 		{"key pair + empty profile", map[string]string{"AWS_ACCESS_KEY_ID": "AKIAUSER", "AWS_SECRET_ACCESS_KEY": "s", "AWS_PROFILE": ""}, "AKIAUSER", "AWS_ACCESS_KEY_ID=AKIAUSER", "", "DUMMY"},
 		{"valid profile", map[string]string{"AWS_PROFILE": "good"}, "AKIAGOOD", "AWS_PROFILE=good", "", "reposwarm:"},
-		{"good AWS_PROFILE, missing AWS_DEFAULT_PROFILE", map[string]string{"AWS_PROFILE": "good", "AWS_DEFAULT_PROFILE": "nope"}, "DUMMY_FOR_DYNAMODB_LOCAL_ONLY", "", "AWS profile nope did not resolve", "profile good"},
-		{"missing profile, Bedrock off", map[string]string{"AWS_PROFILE": "nope"}, "DUMMY_FOR_DYNAMODB_LOCAL_ONLY", "", "AWS profile nope did not resolve", "within 8 s"},
+		{"good AWS_PROFILE, missing AWS_DEFAULT_PROFILE", map[string]string{"AWS_PROFILE": "good", "AWS_DEFAULT_PROFILE": "nope"}, "DUMMYFORDYNAMODBLOCALONLY", "", "AWS profile nope did not resolve", "profile good"},
+		{"missing profile, Bedrock off", map[string]string{"AWS_PROFILE": "nope"}, "DUMMYFORDYNAMODBLOCALONLY", "", "AWS profile nope did not resolve", "within 8 s"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -287,5 +288,31 @@ func TestWorkerScript_RealBoto3(t *testing.T) {
 				t.Errorf("stderr %q has %q", stderr.String(), c.forbidErr)
 			}
 		})
+	}
+}
+
+// DynamoDB Local (3.3.2) refuses an access key with anything but letters and
+// digits, so the dummy must be letters and digits only, and so must every
+// key the generated stack hands to DynamoDB Local.
+func TestDummyKeyIsOneDynamoDBLocalAccepts(t *testing.T) {
+	ok := regexp.MustCompile(`^[A-Za-z0-9]+$`)
+	if !ok.MatchString(workerDummyKey) {
+		t.Fatalf("dummy key %q has a character DynamoDB Local refuses", workerDummyKey)
+	}
+	m := regexp.MustCompile(`AWS_(?:ACCESS_KEY_ID|SECRET_ACCESS_KEY)=([^ \n]+)`).FindAllStringSubmatch(workerDummyAWSScript, -1)
+	if len(m) != 2 {
+		t.Fatalf("script sets %d keys, want 2", len(m))
+	}
+	for _, x := range m {
+		if !ok.MatchString(x[1]) {
+			t.Errorf("script sets %q", x[0])
+		}
+	}
+	for _, c := range []string{TemporalComposeLocalWith(ComposeOptions{}), TemporalComposeLocalWith(ComposeOptions{BindAddress: "0.0.0.0", AWSDir: "/home/u/.aws"})} {
+		for _, x := range regexp.MustCompile(`AWS_(?:ACCESS_KEY_ID|SECRET_ACCESS_KEY)=([^ \n]+)`).FindAllStringSubmatch(c, -1) {
+			if !ok.MatchString(x[1]) {
+				t.Errorf("compose hands DynamoDB Local %q", x[0])
+			}
+		}
 	}
 }

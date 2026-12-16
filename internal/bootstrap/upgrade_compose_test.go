@@ -39,7 +39,7 @@ func install(t *testing.T, compose string, aws bool, files map[string]string) (i
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	if aws {
-		writeFile(t, filepath.Join(home, ".aws", "config"), "[profile dev]\nregion = us-east-1\n")
+		writeFile(t, filepath.Join(home, ".aws", "config"), "[profile dev]\nregion = us-east-1\nsso_session = dev\n")
 	}
 	installDir = t.TempDir()
 	writeFile(t, filepath.Join(installDir, ComposeSubDir, "docker-compose.yml"), compose)
@@ -437,7 +437,7 @@ func TestSecureExistingCompose_HomePathsAreSafe(t *testing.T) {
 	for _, home := range []string{"a:b", "x$HOME", "c #d", "sp ace", `q"uote`} {
 		t.Run(home, func(t *testing.T) {
 			h := filepath.Join(t.TempDir(), home)
-			writeFile(t, filepath.Join(h, ".aws", "config"), "[default]\n")
+			writeFile(t, filepath.Join(h, ".aws", "config"), "[default]\nsso_session = s\n")
 			t.Setenv("HOME", h)
 			dir := t.TempDir()
 			writeFile(t, composeFile(dir), mainCompose(t))
@@ -548,7 +548,7 @@ func TestWriteLocalStackFiles_FreshInstall(t *testing.T) {
 			awsDir := ""
 			if c.awsDir {
 				awsDir = filepath.Join(dir, "home", ".aws")
-				writeFile(t, filepath.Join(awsDir, "config"), "[default]\n")
+				writeFile(t, filepath.Join(awsDir, "config"), "[default]\nsso_session = s\n")
 			}
 			tdir := filepath.Join(dir, ComposeSubDir)
 			_ = os.MkdirAll(tdir, 0o755)

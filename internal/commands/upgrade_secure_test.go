@@ -56,12 +56,14 @@ func TestSecureCompose_JSONModeKeepsWarnings(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(os.Getenv("HOME"), ".aws"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".aws", "config"), []byte("[default]\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".aws", "config"), []byte("[default]\nsso_session = s\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	old := flagJSON
 	flagJSON = true
 	defer func() { flagJSON = old }()
+	discardLocalDB = true
+	defer func() { discardLocalDB = false }()
 	r, w, _ := os.Pipe()
 	oldErr := os.Stderr
 	os.Stderr = w
@@ -89,6 +91,8 @@ func TestSecureCompose_SummaryNamesExceptions(t *testing.T) {
 	old := flagJSON
 	flagJSON = false
 	defer func() { flagJSON = old }()
+	discardLocalDB = true
+	defer func() { discardLocalDB = false }()
 	for _, c := range []struct {
 		compose string
 		want    bool

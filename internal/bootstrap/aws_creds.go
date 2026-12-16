@@ -24,14 +24,39 @@ func hostAWSDir() string {
 	return ""
 }
 
-// awsDirHasProfiles reports whether ~/.aws has a config or credentials file
-// (a profile or SSO setup the worker could use).
+// awsDirHasProfiles reports whether ~/.aws has a credential source the
+// worker could use (keys, SSO, a credential process, a role); a file that
+// only sets a region does not count. A file it cannot read counts.
 func awsDirHasProfiles(awsDir string) bool {
 	if awsDir == "" {
 		return false
 	}
 	for _, f := range []string{"credentials", "config"} {
-		if _, err := os.Stat(filepath.Join(awsDir, f)); err == nil {
+		b, err := os.ReadFile(filepath.Join(awsDir, f))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return true // cannot tell; the worker may read it, so mount
+		}
+		if hasCredentialSource(string(b)) {
+			return true
+		}
+	}
+	return false
+}
+
+// credentialSourceKeys are the ~/.aws settings that give boto3 credentials;
+// a file with none of them (only a region, say) gives the worker nothing.
+var credentialSourceKeys = map[string]bool{
+	"aws_access_key_id": true, "credential_process": true, "sso_session": true, "sso_start_url": true,
+	"role_arn": true, "web_identity_token_file": true, "credential_source": true, "login_session": true,
+}
+
+func hasCredentialSource(text string) bool {
+	for _, l := range strings.Split(text, "\n") {
+		t := strings.TrimSpace(l)
+		if i := strings.IndexByte(t, '='); i > 0 && credentialSourceKeys[strings.ToLower(strings.TrimSpace(t[:i]))] {
 			return true
 		}
 	}

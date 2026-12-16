@@ -112,7 +112,7 @@ func TestMountAWSDirValues(t *testing.T) {
 		t.Run("setup "+c.mode, func(t *testing.T) {
 			dir := t.TempDir()
 			awsDir := filepath.Join(dir, "home", ".aws")
-			writeFile(t, filepath.Join(awsDir, "config"), "[default]\n")
+			writeFile(t, filepath.Join(awsDir, "config"), "[default]\nsso_session = s\n")
 			tdir := filepath.Join(dir, ComposeSubDir)
 			_ = os.MkdirAll(tdir, 0o755)
 			log := NewInstallLog(dir)
@@ -243,6 +243,107 @@ func TestWriteLocalStackFiles_OpenBindWarns(t *testing.T) {
 		}
 		if got := strings.Contains(strings.Join(p.warnings, "\n"), "with no login"); got != want {
 			t.Errorf("%s: warned = %v, want %v (%v)", bind, got, want, p.warnings)
+		}
+	}
+}
+
+// A symlinked .env or worker.env that the upgrade would write is refused,
+// with nothing written and the link left in place.
+func TestSecureExistingCompose_SymlinkedEnvFiles(t *testing.T) {
+	env := "AWS_ACCESS_KEY_ID=AKIAOLD\nAWS_SECRET_ACCESS_KEY=old\n"
+	for _, name := range []string{".env", "worker.env"} {
+		t.Run(name, func(t *testing.T) {
+			files := map[string]string{".env": env}
+			dir := install(t, mainCompose(t), false, files)
+			cdir := filepath.Join(dir, ComposeSubDir)
+			target := filepath.Join(t.TempDir(), "dotfiles-"+name)
+			body := env
+			if name == "worker.env" {
+				body = "# mine\n"
+			}
+			writeFile(t, target, body)
+			os.Remove(filepath.Join(cdir, name))
+			if err := os.Symlink(target, filepath.Join(cdir, name)); err != nil {
+				t.Fatal(err)
+			}
+			before := listDir(t, dir)
+			_, err := SecureExistingCompose(dir, "", "")
+			if err == nil || !strings.Contains(err.Error(), "symbolic link") {
+				t.Fatalf("err = %v", err)
+			}
+			if fi, _ := os.Lstat(filepath.Join(cdir, name)); fi.Mode()&os.ModeSymlink == 0 {
+				t.Error("link replaced")
+			}
+			if readFile(t, target) != body || readFile(t, composeFile(dir)) != mainCompose(t) {
+				t.Error("a file changed")
+			}
+			if strings.Join(listDir(t, dir), ",") != strings.Join(before, ",") {
+				t.Error("files added")
+			}
+		})
+	}
+}
+
+// DynamoDB Local keeps its tables on its volume: fresh files and upgraded
+// ones; a command or user of the user's own is refused, not patched.
+func TestDynamoDBOnVolume(t *testing.T) {
+	fresh := TemporalComposeLocalWith(ComposeOptions{})
+	svcs := checkDecoded(t, fresh, "127.0.0.1")
+	if p := checkDynamoDB(svcs["dynamodb-local"]); len(p) != 0 {
+		t.Errorf("fresh compose: %v", p)
+	}
+	dir := install(t, mainCompose(t), false, nil)
+	rep, err := SecureExistingCompose(dir, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.DynamoDBMove {
+		t.Error("old command not reported for carry-over")
+	}
+	got := readFile(t, composeFile(dir))
+	if p := checkDynamoDB(checkDecoded(t, got, "127.0.0.1")["dynamodb-local"]); len(p) != 0 {
+		t.Errorf("upgraded: %v\n%s", p, got)
+	}
+	rep2, err := SecureExistingCompose(dir, "", "")
+	if err != nil || rep2.Changed || rep2.DynamoDBMove {
+		t.Errorf("second run: %+v %v", rep2, err)
+	}
+	old := `    command: ["-jar", "DynamoDBLocal.jar", "-sharedDb"]`
+	for name, repl := range map[string]string{
+		"own command":        `    command: ["-jar", "DynamoDBLocal.jar", "-inMemory"]`,
+		"no command":         ``,
+		"multi-line command": "    command:\n      - -jar\n      - DynamoDBLocal.jar\n      - -sharedDb",
+		"own user":           old + "\n    user: dynamodblocal",
+		"no data volume":     old + "\n    tmpfs: /x",
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := strings.Replace(mainCompose(t), old, repl, 1)
+			if name == "no data volume" {
+				c = strings.Replace(c, "      - dynamodb-data:/home/dynamodblocal/data\n", "      - dynamodb-data:/elsewhere\n", 1)
+			}
+			if c == mainCompose(t) {
+				t.Fatal("fixture did not apply")
+			}
+			dir := install(t, c, false, nil)
+			if _, err := SecureExistingCompose(dir, "", ""); err == nil || !strings.Contains(err.Error(), "dynamodb-local") {
+				t.Fatalf("err = %v", err)
+			}
+			if readFile(t, composeFile(dir)) != c {
+				t.Error("file changed")
+			}
+		})
+	}
+	// The final check refuses a result without -dbPath or root.
+	orig, good := securedMain(t, false)
+	for _, bad := range []string{
+		strings.Replace(good, `"-sharedDb", "-dbPath", "/home/dynamodblocal/data"]`, `"-sharedDb"]`, 1),
+		strings.Replace(good, "    user: root\n", "", 1),
+	} {
+		if bad == good {
+			t.Fatal("fixture did not apply")
+		}
+		if err := checkSecuredCompose([]byte(orig), []byte(bad), "127.0.0.1", false, &SecureReport{}, nil); err == nil || !strings.Contains(err.Error(), "dynamodb-local") {
+			t.Errorf("err = %v", err)
 		}
 	}
 }

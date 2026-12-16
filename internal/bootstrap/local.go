@@ -438,6 +438,11 @@ func composeHost(addr string) string {
 	return addr
 }
 
+// workerDummyKey is the worker's DynamoDB Local key id and secret when no
+// real credentials resolve. Letters and digits only: DynamoDB Local refuses
+// an access key with any other character (UnrecognizedClientException).
+const workerDummyKey = "DUMMYFORDYNAMODBLOCALONLY"
+
 // workerCredCheck (run with python -I, so no module in the working
 // directory can stand in for boto3) asks the worker image's own boto3 whether the default AWS
 // credential chain resolves (env, profile, SSO, credential_process, web
@@ -499,7 +504,7 @@ fi
 if [ "$dummy" = 1 ]; then
   [ -n "$p" ] && printf 'reposwarm: AWS profile %s did not resolve; it is not used for this run (restart the worker once it works)\n' "$p" >&2
   unset AWS_SESSION_TOKEN AWS_PROFILE AWS_DEFAULT_PROFILE
-  export AWS_ACCESS_KEY_ID=DUMMY_FOR_DYNAMODB_LOCAL_ONLY AWS_SECRET_ACCESS_KEY=DUMMY_FOR_DYNAMODB_LOCAL_ONLY
+  export AWS_ACCESS_KEY_ID=` + workerDummyKey + ` AWS_SECRET_ACCESS_KEY=` + workerDummyKey + `
 fi
 exec python -m investigate_worker
 `
@@ -577,9 +582,10 @@ services:
     image: amazon/dynamodb-local:latest
     ports:
       - "` + internalBind + `:8000:8000"
-    command: ["-jar", "DynamoDBLocal.jar", "-sharedDb"]
+    user: root
+    command: ` + dynamoDBCommandFlow + `
     volumes:
-      - dynamodb-data:/home/dynamodblocal/data
+      - dynamodb-data:` + DynamoDBDataDir + `
 
   api:
     container_name: reposwarm-api

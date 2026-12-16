@@ -86,6 +86,7 @@ Examples:
 	}
 
 	cmd.Flags().BoolVar(&force, "force", false, "Force pull even if up to date")
+	cmd.Flags().BoolVar(&discardLocalDB, "discard-local-db", false, "Go on even if DynamoDB Local's tables (local results) cannot be carried over to its volume; they are then lost")
 	return cmd
 }
 
@@ -245,7 +246,9 @@ func upgradeDockerServices(force bool) error {
 // on all interfaces, fake AWS keys) before containers are recreated. A file
 // it cannot secure is left unchanged and the upgrade stops.
 func secureCompose(cfg *config.Config, composeDir string) error {
-	rep, err := bootstrap.SecureExistingCompose(filepath.Dir(composeDir), cfg.BindAddress, cfg.MountAWSDir)
+	rep, err := bootstrap.SecureExistingComposeWith(filepath.Dir(composeDir), cfg.BindAddress, cfg.MountAWSDir, func() error {
+		return carryDynamoDBData(composeDir, discardLocalDB)
+	})
 	if err != nil {
 		return fmt.Errorf("updating docker-compose.yml: %w", err)
 	}

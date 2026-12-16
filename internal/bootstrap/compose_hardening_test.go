@@ -194,10 +194,13 @@ func TestSecureExistingCompose_SecuredFileLeavesDotEnvAlone(t *testing.T) {
 
 func TestWorkerNeedsAWSDir(t *testing.T) {
 	withCfg := t.TempDir()
-	writeFile(t, filepath.Join(withCfg, "config"), "[default]\n")
+	writeFile(t, filepath.Join(withCfg, "config"), "[default]\ncredential_process = /bin/true\n")
 	withCreds := t.TempDir()
-	writeFile(t, filepath.Join(withCreds, "credentials"), "[default]\n")
+	writeFile(t, filepath.Join(withCreds, "credentials"), "[default]\naws_access_key_id = AKIA1\naws_secret_access_key = s\n")
 	empty := t.TempDir()
+	regionOnly := t.TempDir()
+	writeFile(t, filepath.Join(regionOnly, "config"), "[default]\nregion = us-east-1\n[profile x]\noutput = json\n")
+	writeFile(t, filepath.Join(regionOnly, "credentials"), "")
 	cases := []struct {
 		name, env, dir string
 		want           bool
@@ -207,6 +210,8 @@ func TestWorkerNeedsAWSDir(t *testing.T) {
 		{"nothing, config file", "", withCfg, true},
 		{"nothing, credentials file", "", withCreds, true},
 		{"nothing, empty ~/.aws", "", empty, false},
+		{"nothing, config with only a region", "", regionOnly, false},
+		{"profile, config with only a region (AWS_PROFILE still mounts)", "AWS_PROFILE=x\n", regionOnly, true},
 		{"key pair", "AWS_ACCESS_KEY_ID=A\nAWS_SECRET_ACCESS_KEY=s\n", withCfg, false},
 		{"half a key pair", "AWS_ACCESS_KEY_ID=A\n", withCfg, true},
 		{"bedrock key", "AWS_BEARER_TOKEN_BEDROCK=b\n", withCfg, false},
@@ -410,5 +415,24 @@ func TestSecureExistingCompose_FailedBackupLeavesNothing(t *testing.T) {
 	}
 	if readFile(t, composeFile(dir)) != mainCompose(t) || readFile(t, filepath.Join(cdir, ".env")) != env {
 		t.Error("a file changed")
+	}
+}
+
+func TestHasCredentialSource(t *testing.T) {
+	for text, want := range map[string]bool{
+		"[default]\nregion = us-east-1\n":                   false,
+		"[default]\n# aws_access_key_id = AKIA\n":           false,
+		"[profile a]\nsso_session = s\n":                    true,
+		"[sso-session s]\nsso_start_url = https://x\n":      true,
+		"[default]\ncredential_process = x\n":               true,
+		"[profile r]\nrole_arn = arn\nsource_profile = a\n": true,
+		"[default]\nAWS_ACCESS_KEY_ID=AKIA\n":               true,
+		"[p]\nweb_identity_token_file = /t\n":               true,
+		"[p]\ncredential_source = Ec2InstanceMetadata\n":    true,
+		"[p]\nlogin_session = x\n":                          true,
+	} {
+		if got := hasCredentialSource(text); got != want {
+			t.Errorf("%q: %v, want %v", text, got, want)
+		}
 	}
 }

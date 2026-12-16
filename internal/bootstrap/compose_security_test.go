@@ -116,7 +116,7 @@ func TestCompose_NoFakeAWSKeysOutsideWorkerScript(t *testing.T) {
 	// The only key in the file is the worker's plainly named dummy.
 	keyRe := regexp.MustCompile(`AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY)=(\S+)`)
 	for _, m := range keyRe.FindAllStringSubmatch(compose, -1) {
-		if m[2] != "DUMMY_FOR_DYNAMODB_LOCAL_ONLY" {
+		if m[2] != "DUMMYFORDYNAMODBLOCALONLY" {
 			t.Errorf("unexpected key value %q", m[0])
 		}
 	}
