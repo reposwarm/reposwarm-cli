@@ -252,8 +252,12 @@ func upgradeDockerServices(force bool) error {
 // on all interfaces, fake AWS keys) before containers are recreated. A file
 // it cannot secure is left unchanged and the upgrade stops.
 func secureCompose(cfg *config.Config, composeDir string) error {
+	var carryUndo func()
+	watch = nil
 	rep, err := bootstrap.SecureExistingComposeWith(filepath.Dir(composeDir), cfg.BindAddress, cfg.MountAWSDir, func() (func(), error) {
-		return carryDynamoDBData(composeDir, discardLocalDB, false)
+		u, err := carryDynamoDBData(composeDir, discardLocalDB, false)
+		carryUndo = u
+		return u, err
 	})
 	if err != nil {
 		return fmt.Errorf("updating docker-compose.yml: %w", err)
@@ -262,6 +266,14 @@ func secureCompose(cfg *config.Config, composeDir string) error {
 		// The old container is stopped and the file now names the volume.
 		// Recreate DynamoDB Local now, whatever is upgraded next, so the old
 		// container never runs again and writes tables the volume lacks.
+		// If something started it since the carry, put everything back.
+		if err := watch.check(); err != nil {
+			restoreWritten(rep)
+			if carryUndo != nil {
+				carryUndo()
+			}
+			return fmt.Errorf("%s. Nothing was changed: docker-compose.yml and the other files were put back and the carry-over was undone. Run the upgrade again when nothing else starts it", err)
+		}
 		if err := recreateDynamoDB(composeDir); err != nil {
 			return err
 		}
@@ -312,6 +324,24 @@ func secureCompose(cfg *config.Config, composeDir string) error {
 		output.F.Warning(bootstrap.AWSMountNotice)
 	}
 	return nil
+}
+
+// restoreWritten puts back each file secureCompose wrote: from its backup,
+// or removed when it is new.
+func restoreWritten(rep *bootstrap.SecureReport) {
+	for _, p := range rep.Written {
+		restored := false
+		for _, b := range rep.Backups {
+			if strings.HasPrefix(b, p+".bak.") {
+				if data, err := os.ReadFile(b); err == nil {
+					restored = os.WriteFile(p, data, 0o600) == nil
+				}
+			}
+		}
+		if !restored {
+			_ = os.Remove(p)
+		}
+	}
 }
 
 // pullAndRestart pulls latest image for a specific service and recreates it.

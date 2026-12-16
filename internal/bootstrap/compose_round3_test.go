@@ -407,7 +407,7 @@ func TestComposeUpPathsAskFirst(t *testing.T) {
 	orig := BeforeComposeUp
 	defer func() { BeforeComposeUp = orig }()
 	asked := 0
-	BeforeComposeUp = func(string) error { asked++; return errors.New("refused here") }
+	BeforeComposeUp = func(string) (func(), error) { asked++; return nil, errors.New("refused here") }
 	if err := LocalRestart(dir, "api", &Config{}); err == nil || err.Error() != "refused here" {
 		t.Errorf("restart: %v", err)
 	}

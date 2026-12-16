@@ -237,9 +237,11 @@ func LocalRestart(installDir string, service string, cfg *Config) error {
 		// Docker install: use docker compose up -d --force-recreate
 		// (not "restart" — restart doesn't re-read env_file changes)
 		composeDir := filepath.Join(installDir, ComposeSubDir)
-		if err := beforeComposeUp(composeDir); err != nil {
+		release, err := beforeComposeUp(composeDir)
+		if err != nil {
 			return err
 		}
+		defer release()
 		cmd := exec.Command("docker", "compose", "up", "-d", "--force-recreate", service)
 		cmd.Dir = composeDir
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -261,9 +263,11 @@ func localStartTemporal(installDir string, cfg *Config) error {
 		return fmt.Errorf("docker-compose.yml not found at %s", composePath)
 	}
 
-	if err := beforeComposeUp(temporalDir); err != nil {
+	release, err := beforeComposeUp(temporalDir)
+	if err != nil {
 		return err
 	}
+	defer release()
 	killProcessOnPort(cfg.TemporalPort)
 
 	cmd := exec.Command("docker", "compose", "up", "-d")

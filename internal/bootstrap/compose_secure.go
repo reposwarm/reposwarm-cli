@@ -1310,15 +1310,17 @@ func ComposeKeepsDynamoDBOnVolume(composeDir string) bool {
 	return ok && len(checkDynamoDB(svc)) == 0
 }
 
-// BeforeComposeUp runs before a docker compose up that may recreate
-// DynamoDB Local (set by the commands package; nil in tests). It carries
-// tables from an old container that still keeps them in its layer onto the
-// volume and recreates it, or refuses; the up must not run on an error.
-var BeforeComposeUp func(composeDir string) error
+// BeforeComposeUp runs before a docker compose up that may recreate or
+// start DynamoDB Local (set by the commands package; nil in tests). It
+// takes the install's upgrade lock, so no up runs while an upgrade is in
+// the middle of its carry, then carries tables from an old container that
+// still keeps them in its layer and recreates it, or refuses. The up must
+// not run on an error; release drops the lock after the up.
+var BeforeComposeUp func(composeDir string) (release func(), err error)
 
-func beforeComposeUp(composeDir string) error {
+func beforeComposeUp(composeDir string) (release func(), err error) {
 	if BeforeComposeUp == nil {
-		return nil
+		return func() {}, nil
 	}
 	return BeforeComposeUp(composeDir)
 }

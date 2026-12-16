@@ -31,11 +31,21 @@ type fakeDocker struct {
 	stopped  bool   // the old container was not running
 	workDir  string // "" means the image's /home/dynamodblocal
 	cmd      string // "" means main's -sharedDb command (no -dbPath)
+	started  int    // how often the container was started (StartedAt)
+	// before runs just before the first call with that prefix (once):
+	// another command acting while the upgrade is paused there.
+	before map[string]func(*fakeDocker)
 }
 
 func (f *fakeDocker) run(dir string, args ...string) ([]byte, []byte, error) {
 	call := strings.Join(args, " ")
 	f.calls = append(f.calls, call)
+	for p, fn := range f.before {
+		if strings.HasPrefix(call, p) {
+			delete(f.before, p)
+			fn(f)
+		}
+	}
 	if f.failOn != "" && strings.HasPrefix(call, f.failOn) {
 		return nil, []byte("Error response from daemon: boom"), errors.New("exit 1")
 	}
@@ -52,6 +62,9 @@ func (f *fakeDocker) run(dir string, args ...string) ([]byte, []byte, error) {
 		}
 		return nil, nil, nil
 	case "inspect":
+		if args[2] == stateFormat {
+			return []byte(fmt.Sprintf("%v|t%d\n", !f.stopped, f.started)), nil, nil
+		}
 		m := f.mounts
 		if m == nil {
 			m = []string{"/x", bootstrap.DynamoDBDataDir}
@@ -65,7 +78,13 @@ func (f *fakeDocker) run(dir string, args ...string) ([]byte, []byte, error) {
 			cmd = `["-jar","DynamoDBLocal.jar","-sharedDb"]`
 		}
 		return []byte(fmt.Sprintf("sha256:img|%v|%s|%s |%s\n", !f.stopped, wd, strings.Join(m, " "), cmd)), nil, nil
-	case "stop", "start":
+	case "stop":
+		f.stopped = true
+		return []byte(args[1]), nil, nil
+	case "start":
+		if f.stopped {
+			f.stopped, f.started = false, f.started+1
+		}
 		return []byte(args[1]), nil, nil
 	case "cp":
 		p, _ := strings.CutPrefix(args[1], ddbID+":")
@@ -178,14 +197,17 @@ func TestCarryDynamoDB_CopiesVerifiesThenWrites(t *testing.T) {
 		"compose ps -a -q dynamodb-local",
 		"inspect -f",
 		"stop "+ddbID,
+		"inspect -f "+stateFormat,
 		"cp "+ddbID+":"+layerPath+"-journal",
 		"cp "+ddbID+":"+layerPath+"-wal",
 		"cp "+ddbID+":"+layerPath+" ",
+		"inspect -f "+stateFormat,
 		"run --rm --volumes-from "+ddbID+" -v ",
+		"inspect -f "+stateFormat,
 		recreate,
 	)
-	if !strings.Contains(f.calls[6], " --user root --entrypoint /bin/sh sha256:img -c ") {
-		t.Errorf("helper = %q", f.calls[6])
+	if !strings.Contains(f.calls[8], " --user root --entrypoint /bin/sh sha256:img -c ") {
+		t.Errorf("helper = %q", f.calls[8])
 	}
 	if string(f.volume[volumePath]) != string(sqliteDB) {
 		t.Error("volume does not hold the tables")
@@ -248,9 +270,15 @@ func TestCarryDynamoDB_RefusesAndChangesNothing(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), c.wantErr) {
 				t.Fatalf("err = %v, want %q", err, c.wantErr)
 			}
-			discardAdvice := strings.Contains(err.Error(), "--discard-local-db")
-			if differ := c.wantErr == "already holds a different database"; discardAdvice == differ {
-				t.Errorf("--discard-local-db advice = %v: %v", discardAdvice, err)
+			if c.wantErr == "already holds a different database" {
+				// Both ways out, as commands.
+				for _, w := range []string{"docker run --rm --volumes-from " + ddbID + " -u root --entrypoint rm sha256:img -f " + volumePath + " && reposwarm upgrade all", "docker compose rm -sf dynamodb-local && reposwarm upgrade all --discard-local-db"} {
+					if !strings.Contains(err.Error(), w) {
+						t.Errorf("no %q in: %v", w, err)
+					}
+				}
+			} else if !strings.Contains(err.Error(), "--discard-local-db") {
+				t.Errorf("no way on named: %v", err)
 			}
 			if !strings.Contains(err.Error(), "Nothing was changed") {
 				t.Errorf("err does not say nothing changed: %v", err)
@@ -489,9 +517,9 @@ func cutOff(t *testing.T) (*fakeDocker, string) {
 }
 
 var carrySteps = []string{
-	"compose ps -a -q dynamodb-local", "inspect -f", "stop " + ddbID,
+	"compose ps -a -q dynamodb-local", "inspect -f", "stop " + ddbID, "inspect -f " + stateFormat,
 	"cp " + ddbID + ":" + layerPath + "-journal", "cp " + ddbID + ":" + layerPath + "-wal",
-	"cp " + ddbID + ":" + layerPath + " ", "run --rm --volumes-from " + ddbID,
+	"cp " + ddbID + ":" + layerPath + " ", "inspect -f " + stateFormat, "run --rm --volumes-from " + ddbID,
 }
 
 // K4: a rerun looks at the container, not only the file: it carries
@@ -501,7 +529,7 @@ func TestCarryDynamoDB_CutOffThenRerun(t *testing.T) {
 	if err := secureCompose(&config.Config{MountAWSDir: "off"}, filepath.Join(dir, config.ComposeSubDir)); err != nil {
 		t.Fatal(err)
 	}
-	checkCalls(t, f.calls, append(carrySteps, recreate)...)
+	checkCalls(t, f.calls, append(carrySteps, "inspect -f "+stateFormat, recreate)...)
 	if !strings.Contains(f.cmd, "-dbPath") || string(f.volume[volumePath]) != string(sqliteDB) {
 		t.Errorf("not recreated on the volume: %s", f.cmd)
 	}
@@ -539,7 +567,7 @@ func TestUpgradeWorker_AfterCutOff(t *testing.T) {
 	t.Run("same data: recreated", func(t *testing.T) {
 		f, _ := cutOff(t)
 		err := upgradeDockerService("worker", false)
-		checkCalls(t, f.calls, append(carrySteps, recreate)...)
+		checkCalls(t, f.calls, append(carrySteps, "inspect -f "+stateFormat, recreate)...)
 		// The pull then fails: there is no docker in the test PATH.
 		if err == nil || !strings.Contains(err.Error(), "pull worker failed") {
 			t.Errorf("err = %v", err)
@@ -633,5 +661,118 @@ func TestCarryDynamoDB_PrunesOldStages(t *testing.T) {
 	left, _ := filepath.Glob(filepath.Join(cd, ".dynamodb-carry-*"))
 	if len(left) != 1 || strings.HasSuffix(left[0], "-1") || strings.HasSuffix(left[0], "-2") {
 		t.Errorf("stages left: %v", left)
+	}
+}
+
+// Round 5 follow-up: restart and start never run while an upgrade holds
+// the lock (paused in its carry); they fail, with the reason in --json too.
+func TestRestartDuringPausedUpgrade(t *testing.T) {
+	for _, args := range [][]string{{"restart", "api"}, {"restart", "api", "--json"}, {"restart", "worker"}, {"start", "temporal", "--local", "--json"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			f, dir := cutOff(t)
+			release, err := lockUpgrade(filepath.Join(dir, config.ComposeSubDir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			out, _, err := runCmdStderr(t, args...)
+			if err == nil {
+				t.Fatalf("exit 0 while an upgrade runs: out %q", out)
+			}
+			isJSON := args[len(args)-1] == "--json"
+			if isJSON && (!strings.Contains(out, `"status": "error"`) || !strings.Contains(out, "another reposwarm upgrade is running")) {
+				t.Errorf("json: %q", out)
+			}
+			if len(f.calls) != 0 {
+				t.Errorf("docker called: %q", f.calls)
+			}
+		})
+	}
+}
+
+// run-4d X4/X5: after a cut, the old container was started and written to;
+// `restart` refuses (DIFFERENT) and now exits non-zero, also with --json.
+func TestRestartRefusalExitsNonZero(t *testing.T) {
+	for _, json := range []bool{false, true} {
+		t.Run(fmt.Sprintf("json=%v", json), func(t *testing.T) {
+			f, _ := cutOff(t)
+			f.layer[layerPath], f.stopped = []byte("SQLite format 3\x00 newer"), false
+			args := []string{"restart", "worker"}
+			if json {
+				args = append(args, "--json")
+			}
+			out, _, err := runCmdStderr(t, args...)
+			if err == nil {
+				t.Fatal("exit 0 on a refusal")
+			}
+			if json && (!strings.Contains(out, `"status": "error"`) || !strings.Contains(out, "different database")) {
+				t.Errorf("json: %q", out)
+			}
+			for _, c := range f.calls {
+				if strings.HasPrefix(c, "compose up") {
+					t.Errorf("recreated: %q", c)
+				}
+			}
+		})
+	}
+}
+
+// run-4d L2: the old container is started again (a restart of another
+// service, a hand-run docker start) while the upgrade is paused in its
+// carry. Before the helper: refuse, nothing changed. After the helper and
+// before the recreate: put the files back, undo the copy, refuse.
+func TestCarryDynamoDB_StartedDuringCarry(t *testing.T) {
+	newer := []byte("SQLite format 3\x00 L2-during-pause")
+	startIt := func(f *fakeDocker) { f.stopped, f.started, f.layer[layerPath] = false, f.started+1, newer }
+	for _, at := range []string{"cp " + ddbID + ":" + layerPath + " ", "run --rm"} {
+		t.Run(at, func(t *testing.T) {
+			f := newFake(map[string][]byte{layerPath: sqliteDB})
+			f.before = map[string]func(*fakeDocker){at: startIt}
+			dir, compose, err := carryRun(t, f, false)
+			if err == nil || !strings.Contains(err.Error(), "started again during the upgrade") || !strings.Contains(err.Error(), "Nothing was changed") {
+				t.Fatalf("err = %v", err)
+			}
+			if composeNow(t, dir) != compose {
+				t.Error("compose not put back")
+			}
+			if _, ok := f.volume[volumePath]; ok {
+				t.Error("copy left in the volume")
+			}
+			for _, c := range f.calls {
+				if strings.HasPrefix(c, "compose up") || (at != "run --rm" && strings.HasPrefix(c, "run --rm")) {
+					t.Errorf("went on: %q", c)
+				}
+			}
+			if string(f.layer[layerPath]) != string(newer) || f.stopped {
+				t.Error("the old container's new rows or state were touched")
+			}
+		})
+	}
+	t.Run("after a cut, in the check before a recreate", func(t *testing.T) {
+		f, dir := cutOff(t)
+		f.before = map[string]func(*fakeDocker){"run --rm": startIt}
+		err := secureCompose(&config.Config{MountAWSDir: "off"}, filepath.Join(dir, config.ComposeSubDir))
+		if err == nil || !strings.Contains(err.Error(), "started again during the upgrade") {
+			t.Fatalf("err = %v", err)
+		}
+		for _, c := range f.calls {
+			if strings.HasPrefix(c, "compose up") {
+				t.Errorf("recreated: %q", c)
+			}
+		}
+	})
+}
+
+// The SAME path prunes older staged copies too.
+func TestCarryDynamoDB_SamePrunes(t *testing.T) {
+	f, dir := cutOff(t)
+	cd := filepath.Join(dir, config.ComposeSubDir)
+	_ = os.MkdirAll(filepath.Join(cd, ".dynamodb-carry-old"), 0o700)
+	if err := secureCompose(&config.Config{MountAWSDir: "off"}, cd); err != nil {
+		t.Fatal(err)
+	}
+	left, _ := filepath.Glob(filepath.Join(cd, ".dynamodb-carry-*"))
+	if len(left) != 1 || strings.HasSuffix(left[0], "-old") {
+		t.Errorf("stages left: %v (calls %q)", left, f.calls)
 	}
 }

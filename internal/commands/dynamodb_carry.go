@@ -146,6 +146,12 @@ func carryDynamoDBData(composeDir string, discard, secured bool) (undo func(), e
 			_, _, _ = dockerRun(composeDir, "start", id)
 		}
 	}
+	w := &carryWatch{dir: composeDir, id: id}
+	if w.startedAt, err = w.state(); err != nil {
+		restart()
+		return nil, lost("its container could not be inspected after it was stopped (" + err.Error() + ")")
+	}
+	watch = w
 	stage, err := os.MkdirTemp(composeDir, ".dynamodb-carry-")
 	if err != nil {
 		restart()
@@ -183,6 +189,9 @@ func carryDynamoDBData(composeDir string, discard, secured bool) (undo func(), e
 		}
 		return last, err
 	}
+	if err := watch.check(); err != nil {
+		return nil, lost(err.Error())
+	}
 	switch res, _ := helper(carryScript); res {
 	case "CARRIED":
 		pruneStages(composeDir, stage)
@@ -192,11 +201,15 @@ func carryDynamoDBData(composeDir string, discard, secured bool) (undo func(), e
 			restart()
 		}, nil
 	case "SAME":
-		say("note", "DynamoDB Local's tables are already on its volume; a copy stays in "+src)
+		pruneStages(composeDir, stage)
+		say("note", "DynamoDB Local's tables are already on its volume; a copy stays in "+src+" (it can be deleted once DynamoDB Local works)")
 		return restart, nil
 	case "DIFFERENT":
 		restart()
-		return nil, fmt.Errorf("the DynamoDB Local volume already holds a different database (%s), and the old container has its own (copied to %s); not overwriting either. Nothing was changed. Decide which to keep by hand", bootstrap.DynamoDBDataDir+"/"+dynamoDBFile, src)
+		return nil, fmt.Errorf("the DynamoDB Local volume already holds a different database (%s), and the old container has its own (copied to %s); not overwriting either. Nothing was changed. Choose one, in %s:\n"+
+			"  keep the old container's tables: docker run --rm --volumes-from %s -u root --entrypoint rm %s -f %s && reposwarm upgrade all\n"+
+			"  keep the volume's tables:        docker compose rm -sf dynamodb-local && reposwarm upgrade all --discard-local-db",
+			bootstrap.DynamoDBDataDir+"/"+dynamoDBFile, src, composeDir, id, image, bootstrap.DynamoDBDataDir+"/"+dynamoDBFile)
 	default:
 		restart()
 		return nil, lost("they could not be copied into the volume and checked (" + res + "); a good copy is in " + src)
@@ -264,11 +277,64 @@ func ensureDynamoDBOnVolume(composeDir string) error {
 	if !bootstrap.ComposeKeepsDynamoDBOnVolume(composeDir) {
 		return nil
 	}
+	watch = nil
 	undo, err := carryDynamoDBData(composeDir, discardLocalDB, true)
 	if err != nil || undo == nil {
 		return err
 	}
+	if err := watch.check(); err != nil {
+		undo()
+		return fmt.Errorf("%s; DynamoDB Local was not recreated and its carry-over was undone. Run the upgrade again when nothing else starts it", err)
+	}
 	return recreateDynamoDB(composeDir)
+}
+
+// carryWatch remembers the old container the carry stopped, so the upgrade
+// can tell, before the helper and before the recreate, that nothing (a
+// restart of another service, a hand-run docker start) started it again
+// and wrote rows the copy lacks.
+type carryWatch struct{ dir, id, startedAt string }
+
+// watch is the container the last carry stopped (nil: none).
+var watch *carryWatch
+
+const stateFormat = `{{.State.Running}}|{{.State.StartedAt}}`
+
+func (w *carryWatch) state() (string, error) {
+	out, errOut, err := dockerRun(w.dir, "inspect", "-f", stateFormat, w.id)
+	if err != nil {
+		return "", errors.New(firstLine(errOut))
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func (w *carryWatch) check() error {
+	if w == nil {
+		return nil
+	}
+	now, err := w.state()
+	if err != nil {
+		return fmt.Errorf("the old DynamoDB Local container could not be checked (%s)", err)
+	}
+	if now != w.startedAt || strings.HasPrefix(now, "true|") {
+		return errors.New("the old DynamoDB Local container was started again during the upgrade (by another command?), so it may hold rows the copy lacks")
+	}
+	return nil
+}
+
+// lockAndEnsure is bootstrap.BeforeComposeUp for restart and start: it
+// takes the upgrade lock for the whole up, so it never starts the old
+// DynamoDB Local container in the middle of an upgrade's carry.
+func lockAndEnsure(composeDir string) (func(), error) {
+	release, err := lockUpgrade(composeDir)
+	if err != nil {
+		return nil, err
+	}
+	if err := ensureDynamoDBOnVolume(composeDir); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
 }
 
 // recreateDynamoDB recreates DynamoDB Local from the file, on its volume.
@@ -279,7 +345,7 @@ func recreateDynamoDB(composeDir string) error {
 	return nil
 }
 
-func init() { bootstrap.BeforeComposeUp = ensureDynamoDBOnVolume }
+func init() { bootstrap.BeforeComposeUp = lockAndEnsure }
 
 // lockUpgrade takes temporal/.upgrade.lock so two upgrades of one install
 // cannot run at once. It is an flock: the kernel drops it when the process
@@ -292,7 +358,7 @@ func lockUpgrade(composeDir string) (release func(), err error) {
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
-		return nil, fmt.Errorf("another reposwarm upgrade is running for this install (lock %s); nothing was changed. Wait for it to finish, then run this again", p)
+		return nil, fmt.Errorf("another reposwarm upgrade is running for this install (or a restart or start of it; lock %s); nothing was changed. Wait for it to finish, then run this again", p)
 	}
 	return func() { f.Close() }, nil
 }
