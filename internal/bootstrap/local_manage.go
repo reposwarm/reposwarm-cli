@@ -294,8 +294,8 @@ func localStartAPI(installDir string, cfg *Config) error {
 		fmt.Sprintf("DYNAMODB_TABLE=%s", orDefaultStr(cfg.DynamoDBTable, "reposwarm-cache")),
 		"DYNAMODB_ENDPOINT=http://localhost:8000",
 		fmt.Sprintf("API_BEARER_TOKEN=%s", token),
-		"AWS_ACCESS_KEY_ID=local",
-		"AWS_SECRET_ACCESS_KEY=local",
+		// No AWS key here: the API gives its DynamoDB Local client its own
+		// dummy, and real credentials come from the user's environment.
 	)
 	if err := startCmd.Start(); err != nil {
 		logFile.Close()

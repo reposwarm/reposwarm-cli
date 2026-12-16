@@ -245,6 +245,12 @@ func newConfigSetCmd() *cobra.Command {
 				shown = config.RedactURL(shown) // the URL may hold a password
 			}
 			output.F.Success(fmt.Sprintf("Set %s = %s", args[0], shown))
+			if args[0] == "bindAddress" {
+				if !config.BindAddressIsLocalOnly(cfg.EffectiveBindAddress()) {
+					output.F.Warning(fmt.Sprintf("The API and web page will be reachable from other machines on %s. Keep a firewall in front of them.", cfg.EffectiveBindAddress()))
+				}
+				output.F.Info("Apply it to a local install: reposwarm upgrade all")
+			}
 			return nil
 		},
 	}

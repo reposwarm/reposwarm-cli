@@ -66,12 +66,19 @@ older_than() {
 }
 
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+PART=""
+trap 'rm -rf "$TMP"; [ -z "$PART" ] || rm -f "$PART"' EXIT
+# Run the EXIT trap on Ctrl-C and kill too, so no partial file is left.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 # Resolve the tag first, so the binary and SHA256SUMS come from the same release.
+FROM_LATEST=0
 if [ -n "${REPOSWARM_VERSION:-}" ]; then
   VERSION="${REPOSWARM_VERSION#v}"
 else
+  FROM_LATEST=1
   LATEST=$(curl -fsSL -o /dev/null -w '%{url_effective}' "${RELEASES_URL}/latest" 2>/dev/null) ||
     { echo "❌ Could not find the latest release. Check ${RELEASES_URL}" >&2; exit 1; }
   VERSION="${LATEST##*/}"
@@ -85,7 +92,13 @@ BASE="${RELEASES_URL}/download/v${VERSION}"
 
 printf "Installing reposwarm v%s (%s/%s)... " "$VERSION" "$OS" "$ARCH"
 
-curl -fsSL "${BASE}/${BINARY}" -o "$TMP/reposwarm" 2>/dev/null ||
+# Download into the install directory itself, so the final mv is a rename on
+# the same file system: an interrupted install never leaves a half-written
+# reposwarm, and the old binary stays until the new one is checked.
+mkdir -p "$INSTALL_DIR" || fail "Could not create ${INSTALL_DIR}"
+PART=$(mktemp "$INSTALL_DIR/.reposwarm.download.XXXXXX") ||
+  fail "Could not write to ${INSTALL_DIR}"
+curl -fsSL "${BASE}/${BINARY}" -o "$PART" 2>/dev/null ||
   fail "Could not download ${BINARY} for v${VERSION}. Check ${RELEASES_URL}"
 
 if curl -fsSL "${BASE}/SHA256SUMS" -o "$TMP/SHA256SUMS" 2>/dev/null; then
@@ -99,7 +112,7 @@ if curl -fsSL "${BASE}/SHA256SUMS" -o "$TMP/SHA256SUMS" 2>/dev/null; then
   esac
   [ "${#WANT}" -eq 64 ] ||
     fail "SHA256SUMS for v${VERSION} has a bad hash for ${BINARY}. Not installing."
-  GOT=$(hash_file "$TMP/reposwarm")
+  GOT=$(hash_file "$PART")
   [ "$GOT" = "$WANT" ] ||
     fail "Checksum mismatch for ${BINARY} v${VERSION}: expected ${WANT}, got ${GOT}. Not installing."
   CHECKED="sha256 checked"
@@ -107,6 +120,11 @@ elif [ "$(older_than "$VERSION" "$FIRST_SUMS_VERSION")" = 1 ] && [ "${REPOSWARM_
   echo ""
   echo "⚠️  v${VERSION} predates SHA256SUMS; installing it UNCHECKED (REPOSWARM_ALLOW_UNVERIFIED=1)." >&2
   CHECKED="NOT checked"
+elif [ "$FROM_LATEST" = 1 ]; then
+  # The latest release is published in steps (binaries, then SHA256SUMS), and
+  # main can be ahead of the newest release that has SHA256SUMS.
+  fail "Could not download SHA256SUMS for v${VERSION}, the latest release, so it cannot be checked. Not installing.
+   A new release may still be publishing: retry in a few minutes."
 elif [ "$(older_than "$VERSION" "$FIRST_SUMS_VERSION")" = 1 ]; then
   fail "v${VERSION} is older than v${FIRST_SUMS_VERSION} and has no SHA256SUMS, so it cannot be checked.
    Install a newer release, or set REPOSWARM_ALLOW_UNVERIFIED=1 to install it unchecked."
@@ -114,10 +132,9 @@ else
   fail "Could not download SHA256SUMS for v${VERSION}, so the binary cannot be checked. Not installing."
 fi
 
-chmod +x "$TMP/reposwarm"
-
-mkdir -p "$INSTALL_DIR"
-mv "$TMP/reposwarm" "$INSTALL_DIR/reposwarm"
+chmod +x "$PART"
+mv -f "$PART" "$INSTALL_DIR/reposwarm" || fail "Could not install to ${INSTALL_DIR}/reposwarm"
+PART=""
 
 echo "done"
 echo ""

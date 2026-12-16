@@ -67,6 +67,10 @@ type Config struct {
 	TemporalUIPort string `json:"temporalUiPort,omitempty"`
 	APIPort        string `json:"apiPort,omitempty"`
 	UIPort         string `json:"uiPort,omitempty"`
+	// BindAddress is the host IP the local stack publishes the API and web
+	// page on (default 127.0.0.1). Postgres, Temporal, Temporal UI and
+	// DynamoDB Local always stay on 127.0.0.1.
+	BindAddress    string `json:"bindAddress,omitempty"`
 	InstallDir     string `json:"installDir,omitempty"`
 }
 
@@ -199,7 +203,7 @@ func ValidKeys() []string {
 	return []string{
 		"apiUrl", "apiToken", "region", "defaultModel", "chunkSize", "outputFormat",
 		"installType", "workerRepoUrl", "apiRepoUrl", "uiRepoUrl", "hubUrl", "archHubUrl", "askboxUrl", "dynamodbTable",
-		"temporalPort", "temporalUiPort", "apiPort", "uiPort", "installDir",
+		"temporalPort", "temporalUiPort", "apiPort", "uiPort", "bindAddress", "installDir",
 		"provider", "awsRegion", "proxyUrl", "proxyKey", "smallModel",
 	}
 }
@@ -333,6 +337,12 @@ func Set(cfg *Config, key, value string) error {
 		cfg.APIPort = value
 	case "uiPort":
 		cfg.UIPort = value
+	case "bindAddress":
+		addr, err := NormalizeBindAddress(value)
+		if err != nil {
+			return err
+		}
+		cfg.BindAddress = addr
 	case "installDir":
 		cfg.InstallDir = value
 	case "installType":

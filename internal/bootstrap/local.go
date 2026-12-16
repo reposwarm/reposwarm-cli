@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/reposwarm/reposwarm-cli/internal/config"
 )
 
 // Config is a subset of the full CLI config used by SetupLocal.
@@ -26,6 +28,7 @@ type Config struct {
 	APIPort         string
 	UIPort          string
 	Region          string
+	BindAddress     string            // host IP for the API and web page ports ("" = 127.0.0.1)
 	ProviderEnvVars map[string]string // Provider-specific env vars (CLAUDE_CODE_USE_BEDROCK, CLAUDE_PROVIDER, etc.)
 }
 
@@ -183,6 +186,11 @@ func killProcessOnPort(port string) {
 }
 func setupDocker(installDir string, cfg *Config, token string, printer Printer, log *InstallLog) error {
 	temporalDir := filepath.Join(installDir, ComposeSubDir)
+	// Check the settings before anything is stopped or written.
+	bind, err := checkStackSettings(cfg)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(temporalDir, 0755); err != nil {
 		return err
 	}
@@ -198,37 +206,9 @@ func setupDocker(installDir string, cfg *Config, token string, printer Printer, 
 		log.RunCmd(temporalDir, "docker", "compose", "down")
 	}
 
-	composePath := filepath.Join(temporalDir, "docker-compose.yml")
-	if err := os.WriteFile(composePath, []byte(TemporalComposeLocal()), 0644); err != nil {
-		return fmt.Errorf("writing docker-compose.yml: %w", err)
+	if err := writeLocalStackFiles(temporalDir, bind, cfg, token, os.Getenv, hostAWSDir(), printer, log); err != nil {
+		return err
 	}
-	printer.Info("Wrote docker-compose.yml")
-	log.Info("Wrote docker-compose.yml to " + composePath)
-
-	// Write .env file with token, ports, and passthrough env vars
-	envVars := []string{
-		fmt.Sprintf("API_BEARER_TOKEN=%s", token),
-		fmt.Sprintf("API_PORT=%s", cfg.APIPort),
-		fmt.Sprintf("UI_PORT=%s", cfg.UIPort),
-	}
-	// Pass through LLM and git provider env vars from host
-	for _, key := range []string{
-		"ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "AWS_REGION",
-		"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
-		"AWS_BEARER_TOKEN_BEDROCK", "AWS_PROFILE",
-		"ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL",
-		"GITHUB_TOKEN", "GITLAB_TOKEN",
-	} {
-		if v := os.Getenv(key); v != "" {
-			envVars = append(envVars, fmt.Sprintf("%s=%s", key, v))
-		}
-	}
-	envPath := filepath.Join(temporalDir, ".env")
-	if err := os.WriteFile(envPath, []byte(strings.Join(envVars, "\n")+"\n"), 0600); err != nil {
-		return fmt.Errorf("writing .env: %w", err)
-	}
-	printer.Info("Wrote .env")
-	log.Info("Wrote .env to " + envPath)
 
 	// docker compose up -d
 	out, err := log.RunCmd(temporalDir, "docker", "compose", "up", "-d")
@@ -273,274 +253,62 @@ func setupDocker(installDir string, cfg *Config, token string, printer Printer, 
 	return nil
 }
 
-func setupAPI(installDir string, cfg *Config, token string, printer Printer, log *InstallLog) error {
-	apiDir := filepath.Join(installDir, "api")
-
-	// Clone
-	if _, err := os.Stat(apiDir); os.IsNotExist(err) {
-		printer.Info("Cloning API server...")
-		log.Info("Cloning " + cfg.APIRepoURL)
-		out, err := log.RunCmd(installDir, "git", "clone", cfg.APIRepoURL, "api")
-		if err != nil {
-			return fmt.Errorf("git clone failed: %w\n%s", err, string(out))
+// checkStackSettings validates bindAddress and the API / web page ports and
+// returns the normalized bind address.
+func checkStackSettings(cfg *Config) (string, error) {
+	bind, err := config.NormalizeBindAddress(cfg.BindAddress)
+	if err != nil {
+		return "", err
+	}
+	for _, p := range []struct{ name, port string }{{"apiPort", cfg.APIPort}, {"uiPort", cfg.UIPort}} {
+		if err := checkPort(p.port); err != nil {
+			return "", fmt.Errorf("%s: %w", p.name, err)
 		}
-	} else {
-		printer.Info("API directory exists, skipping clone")
-		log.Info("API directory exists, skipping clone")
+	}
+	return bind, nil
+}
+
+// writeLocalStackFiles writes docker-compose.yml, .env (compose interpolation
+// only: token, ports, region; never a credential) and, when the shell has
+// real AWS credentials, worker.env.
+func writeLocalStackFiles(temporalDir, bind string, cfg *Config, token string, getenv func(string) string, awsDir string, printer Printer, log *InstallLog) error {
+	if !config.BindAddressIsLocalOnly(bind) {
+		printer.Warning(fmt.Sprintf("bindAddress is %s: the API and web page are reachable from other machines", bind))
+		log.Warning("bindAddress " + bind + " publishes the API and web page beyond this machine")
 	}
 
-	// npm install
-	printer.Info("Installing dependencies...")
-	out, err := log.RunCmd(apiDir, "npm", "install")
-	if err != nil {
-		return fmt.Errorf("npm install failed: %w\n%s", err, string(out))
+	composePath := filepath.Join(temporalDir, "docker-compose.yml")
+	opts := ComposeOptions{BindAddress: bind, AWSDir: awsDir}
+	if err := os.WriteFile(composePath, []byte(TemporalComposeLocalWith(opts)), 0644); err != nil {
+		return fmt.Errorf("writing docker-compose.yml: %w", err)
 	}
+	printer.Info("Wrote docker-compose.yml")
+	log.Info("Wrote docker-compose.yml to " + composePath)
 
-	// npm run build
-	printer.Info("Building...")
-	out, err = log.RunCmd(apiDir, "npm", "run", "build")
-	if err != nil {
-		return fmt.Errorf("npm build failed: %w\n%s", err, string(out))
-	}
-
-	// Write .env
-	envContent := fmt.Sprintf(`PORT=%s
-TEMPORAL_SERVER_URL=localhost:%s
-TEMPORAL_NAMESPACE=default
-TEMPORAL_TASK_QUEUE=investigate-task-queue
-AWS_REGION=%s
-DYNAMODB_TABLE=%s
-API_BEARER_TOKEN=%s
-DYNAMODB_ENDPOINT=http://localhost:8000
-AWS_ACCESS_KEY_ID=local
-AWS_SECRET_ACCESS_KEY=local
-`, cfg.APIPort, cfg.TemporalPort, cfg.Region, cfg.DynamoDBTable, token)
-
-	if err := os.WriteFile(filepath.Join(apiDir, ".env"), []byte(envContent), 0600); err != nil {
-		return fmt.Errorf("writing .env: %w", err)
-	}
-	log.Info("Wrote .env file")
-
-	// Kill any existing process on the API port
-	killProcessOnPort(cfg.APIPort)
-
-	// Start API in background
-	printer.Info("Starting API server...")
-	log.Info("Starting API on port " + cfg.APIPort)
-	logFile, err := os.Create(filepath.Join(apiDir, "api.log"))
-	if err != nil {
-		return fmt.Errorf("creating log file: %w", err)
-	}
-
-	startCmd := exec.Command("npm", "start")
-	startCmd.Dir = apiDir
-	startCmd.Stdout = logFile
-	startCmd.Stderr = logFile
-	apiEnv := []string{
-		fmt.Sprintf("PORT=%s", cfg.APIPort),
-		fmt.Sprintf("TEMPORAL_SERVER_URL=localhost:%s", cfg.TemporalPort),
-		"TEMPORAL_NAMESPACE=default",
-		"TEMPORAL_TASK_QUEUE=investigate-task-queue",
-		fmt.Sprintf("AWS_REGION=%s", cfg.Region),
-		fmt.Sprintf("DYNAMODB_TABLE=%s", cfg.DynamoDBTable),
-		"DYNAMODB_ENDPOINT=http://localhost:8000",
+	envVars := []string{
 		fmt.Sprintf("API_BEARER_TOKEN=%s", token),
-		"AWS_ACCESS_KEY_ID=local",
-		"AWS_SECRET_ACCESS_KEY=local",
+		fmt.Sprintf("API_PORT=%s", cfg.APIPort),
+		fmt.Sprintf("UI_PORT=%s", cfg.UIPort),
 	}
-	startCmd.Env = append(os.Environ(), apiEnv...)
-	log.Env(apiEnv)
-	if err := startCmd.Start(); err != nil {
-		logFile.Close()
-		return fmt.Errorf("starting API: %w", err)
+	if v := getenv("AWS_REGION"); v != "" && !strings.ContainsAny(v, "\r\n") {
+		envVars = append(envVars, "AWS_REGION="+v)
 	}
-	logFile.Close()
-
-	// Write PID file for later management
-	pidFile := filepath.Join(apiDir, "api.pid")
-	os.WriteFile(pidFile, []byte(fmt.Sprintf("%d", startCmd.Process.Pid)), 0644)
-
-	// Wait for API
-	printer.Info("Waiting for API to be ready...")
-	if err := waitForHTTP(fmt.Sprintf("http://localhost:%s/v1/health", cfg.APIPort), 30*time.Second); err != nil {
-		return fmt.Errorf("API not ready after 30s: %w", err)
-	}
-	printer.Success("API server is ready")
-	log.Success("API server is ready (PID " + fmt.Sprintf("%d", startCmd.Process.Pid) + ")")
-	return nil
-}
-
-func setupWorker(installDir string, cfg *Config, printer Printer, log *InstallLog) error {
-	workerDir := filepath.Join(installDir, "worker")
-
-	// Clone
-	if _, err := os.Stat(workerDir); os.IsNotExist(err) {
-		printer.Info("Cloning worker...")
-		log.Info("Cloning " + cfg.WorkerRepoURL)
-		out, err := log.RunCmd(installDir, "git", "clone", cfg.WorkerRepoURL, "worker")
-		if err != nil {
-			return fmt.Errorf("git clone failed: %w\n%s", err, string(out))
-		}
-	} else {
-		printer.Info("Worker directory exists, skipping clone")
-		log.Info("Worker directory exists, skipping clone")
-	}
-
-	// Create venv
-	printer.Info("Creating Python virtual environment...")
-	out, err := log.RunCmd(workerDir, "python3", "-m", "venv", ".venv")
-	if err != nil {
-		return fmt.Errorf("venv creation failed: %w\n%s", err, string(out))
-	}
-
-	// Install Python dependencies (supports both requirements.txt and pyproject.toml)
-	printer.Info("Installing Python dependencies...")
-	pipPath := filepath.Join(workerDir, ".venv", "bin", "pip")
-	reqFile := filepath.Join(workerDir, "requirements.txt")
-	if _, err := os.Stat(reqFile); err == nil {
-		out, err = log.RunCmd(workerDir, pipPath, "install", "-r", "requirements.txt")
-	} else {
-		out, err = log.RunCmd(workerDir, pipPath, "install", "-e", ".")
-	}
-	if err != nil {
-		return fmt.Errorf("pip install failed: %w\n%s", err, string(out))
-	}
-
-	// Write .env
-	envContent := fmt.Sprintf(`TEMPORAL_SERVER_URL=localhost:%s
-TEMPORAL_NAMESPACE=default
-TEMPORAL_TASK_QUEUE=investigate-task-queue
-AWS_REGION=%s
-DYNAMODB_TABLE=%s
-DYNAMODB_TABLE_NAME=%s
-DYNAMODB_ENDPOINT=http://localhost:8000
-DEFAULT_MODEL=%s
-`, cfg.TemporalPort, cfg.Region, cfg.DynamoDBTable, cfg.DynamoDBTable, cfg.DefaultModel)
-
-	// Append provider env vars (CLAUDE_CODE_USE_BEDROCK, CLAUDE_PROVIDER, AWS_BEARER_TOKEN_BEDROCK, etc.)
-	for k, v := range cfg.ProviderEnvVars {
-		envContent += fmt.Sprintf("%s=%s\n", k, v)
-	}
-
-	if err := os.WriteFile(filepath.Join(workerDir, ".env"), []byte(envContent), 0600); err != nil {
+	envPath := filepath.Join(temporalDir, ".env")
+	if err := os.WriteFile(envPath, []byte(strings.Join(envVars, "\n")+"\n"), 0600); err != nil {
 		return fmt.Errorf("writing .env: %w", err)
 	}
-	log.Info("Wrote worker .env file")
+	printer.Info("Wrote .env")
+	log.Info("Wrote .env to " + envPath)
 
-	// Kill any existing worker process
-	killProcessOnPort(cfg.TemporalPort) // workers connect to temporal, not a specific port
-
-	// Start worker in background
-	printer.Info("Starting worker...")
-	logFile, err := os.Create(filepath.Join(workerDir, "worker.log"))
-	if err != nil {
-		return fmt.Errorf("creating log file: %w", err)
+	// Real AWS credentials from the shell go to worker.env, which the API and
+	// worker read; nothing is written when there are none.
+	if err := mergeHostAWSIntoWorkerEnv(filepath.Join(temporalDir, "worker.env"), getenv); err != nil {
+		return fmt.Errorf("writing worker.env: %w", err)
 	}
-
-	pythonPath := filepath.Join(workerDir, ".venv", "bin", "python")
-	// Try src.worker first (pyproject.toml layout), fall back to worker.main
-	workerModule := "worker.main"
-	if _, err := os.Stat(filepath.Join(workerDir, "src")); err == nil {
-		workerModule = "src.worker"
+	if !hasAnyAWSCredentials(getenv, awsDir) {
+		printer.Warning("No AWS credentials found (AWS_ACCESS_KEY_ID, AWS_PROFILE or ~/.aws). Bedrock needs them: run 'reposwarm config provider setup'. An instance role is still used if present.")
+		log.Warning("no AWS credentials in the shell or ~/.aws")
 	}
-	log.Info("Worker module: " + workerModule)
-	startCmd := exec.Command(pythonPath, "-m", workerModule)
-	startCmd.Dir = workerDir
-	startCmd.Stdout = logFile
-	startCmd.Stderr = logFile
-	workerEnv := []string{
-		fmt.Sprintf("TEMPORAL_SERVER_URL=localhost:%s", cfg.TemporalPort),
-		"TEMPORAL_NAMESPACE=default",
-		"TEMPORAL_TASK_QUEUE=investigate-task-queue",
-		fmt.Sprintf("AWS_REGION=%s", cfg.Region),
-		fmt.Sprintf("DYNAMODB_TABLE=%s", cfg.DynamoDBTable),
-		fmt.Sprintf("DYNAMODB_TABLE_NAME=%s", cfg.DynamoDBTable),
-		"DYNAMODB_ENDPOINT=http://localhost:8000",
-		fmt.Sprintf("DEFAULT_MODEL=%s", cfg.DefaultModel),
-	}
-	// Add provider env vars (CLAUDE_CODE_USE_BEDROCK, CLAUDE_PROVIDER, AWS_BEARER_TOKEN_BEDROCK, etc.)
-	for k, v := range cfg.ProviderEnvVars {
-		workerEnv = append(workerEnv, fmt.Sprintf("%s=%s", k, v))
-	}
-	startCmd.Env = append(os.Environ(), workerEnv...)
-	log.Env(workerEnv)
-	if err := startCmd.Start(); err != nil {
-		logFile.Close()
-		return fmt.Errorf("starting worker: %w", err)
-	}
-	logFile.Close()
-
-	pidFile := filepath.Join(workerDir, "worker.pid")
-	os.WriteFile(pidFile, []byte(fmt.Sprintf("%d", startCmd.Process.Pid)), 0644)
-
-	printer.Success("Worker started")
-	log.Success("Worker started (PID " + fmt.Sprintf("%d", startCmd.Process.Pid) + ")")
-	return nil
-}
-
-func setupUI(installDir string, cfg *Config, printer Printer, log *InstallLog) error {
-	uiDir := filepath.Join(installDir, "ui")
-
-	// Clone
-	if _, err := os.Stat(uiDir); os.IsNotExist(err) {
-		printer.Info("Cloning UI...")
-		log.Info("Cloning " + cfg.UIRepoURL)
-		out, err := log.RunCmd(installDir, "git", "clone", cfg.UIRepoURL, "ui")
-		if err != nil {
-			return fmt.Errorf("git clone failed: %w\n%s", err, string(out))
-		}
-	} else {
-		printer.Info("UI directory exists, skipping clone")
-		log.Info("UI directory exists, skipping clone")
-	}
-
-	// npm install
-	printer.Info("Installing dependencies...")
-	out, err := log.RunCmd(uiDir, "npm", "install")
-	if err != nil {
-		return fmt.Errorf("npm install failed: %w\n%s", err, string(out))
-	}
-
-	// Write .env.local
-	envContent := fmt.Sprintf("NEXT_PUBLIC_API_URL=http://localhost:%s\n", cfg.APIPort)
-	if err := os.WriteFile(filepath.Join(uiDir, ".env.local"), []byte(envContent), 0644); err != nil {
-		return fmt.Errorf("writing .env.local: %w", err)
-	}
-	log.Info("Wrote UI .env.local")
-
-	// Kill any existing process on the UI port
-	killProcessOnPort(cfg.UIPort)
-
-	// Start UI in background
-	printer.Info("Starting UI dev server...")
-	log.Info("Starting UI on port " + cfg.UIPort)
-	logFile, err := os.Create(filepath.Join(uiDir, "ui.log"))
-	if err != nil {
-		return fmt.Errorf("creating log file: %w", err)
-	}
-
-	startCmd := exec.Command("npm", "run", "dev")
-	startCmd.Dir = uiDir
-	startCmd.Stdout = logFile
-	startCmd.Stderr = logFile
-	if err := startCmd.Start(); err != nil {
-		logFile.Close()
-		return fmt.Errorf("starting UI: %w", err)
-	}
-	logFile.Close()
-
-	pidFile := filepath.Join(uiDir, "ui.pid")
-	os.WriteFile(pidFile, []byte(fmt.Sprintf("%d", startCmd.Process.Pid)), 0644)
-
-	// Wait for UI
-	printer.Info("Waiting for UI to be ready...")
-	if err := waitForHTTP(fmt.Sprintf("http://localhost:%s", cfg.UIPort), 30*time.Second); err != nil {
-		printer.Warning("UI not responding yet — it may still be compiling (check ui/ui.log)")
-		log.Warning("UI not responding after 30s")
-		return nil // Non-fatal
-	}
-	printer.Success("UI is ready")
-	log.Success("UI is ready (PID " + fmt.Sprintf("%d", startCmd.Process.Pid) + ")")
 	return nil
 }
 
@@ -604,9 +372,86 @@ func verifyServices(cfg *Config, printer Printer) LocalStepResult {
 	return LocalStepResult{"verify", status, strings.Join(messages, "; ")}
 }
 
-// TemporalComposeLocal returns the docker-compose YAML for local development.
-// Uses postgres instead of the deprecated sqlite driver.
+// ComposeOptions are the install-specific parts of the generated compose file.
+type ComposeOptions struct {
+	// BindAddress is the host IP the API and web page are published on,
+	// already checked by config.NormalizeBindAddress. "" means 127.0.0.1.
+	BindAddress string
+	// AWSDir is the host's ~/.aws directory, mounted read-only into the
+	// worker so profile and SSO credentials work. "" means no mount.
+	AWSDir string
+}
+
+// internalBind is where Postgres, Temporal, Temporal UI and DynamoDB Local are
+// published. They have no authentication, so they never follow bindAddress.
+const internalBind = "127.0.0.1"
+
+// composeHost formats a bind address for a compose "host:port:port" entry.
+func composeHost(addr string) string {
+	if addr == "" {
+		addr = config.DefaultBindAddress
+	}
+	if strings.Contains(addr, ":") {
+		return "[" + addr + "]"
+	}
+	return addr
+}
+
+// workerDummyAWSScript starts the worker. It sets a dummy AWS key pair only
+// when the worker was given no real AWS credentials of any kind and Bedrock is
+// not selected, so the worker's DynamoDB client can sign requests to DynamoDB
+// Local (which checks no key). With real credentials, or with Bedrock, it sets
+// nothing, so a dummy can never hide or override a real setup.
+//
+// shortcut: this exists only because the worker image builds its DynamoDB
+// client on the default AWS chain; remove it once the worker scopes its own
+// dummy to that client when DYNAMODB_ENDPOINT is set (as reposwarm-api does).
+// It also hard-codes the image's CMD (python -m investigate_worker).
+const workerDummyAWSScript = `has_aws() {
+  [ -n "${AWS_ACCESS_KEY_ID:-}${AWS_SECRET_ACCESS_KEY:-}${AWS_SESSION_TOKEN:-}${AWS_PROFILE:-}${AWS_DEFAULT_PROFILE:-}" ] && return 0
+  [ -n "${AWS_BEARER_TOKEN_BEDROCK:-}${AWS_WEB_IDENTITY_TOKEN_FILE:-}${AWS_ROLE_ARN:-}" ] && return 0
+  [ -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}${AWS_CONTAINER_CREDENTIALS_RELATIVE_URI:-}" ] && return 0
+  [ -e "$HOME/.aws/credentials" ] || [ -e "$HOME/.aws/config" ] && return 0
+  t=$(curl -fsS -m 1 -X PUT -H "X-aws-ec2-metadata-token-ttl-seconds: 30" http://169.254.169.254/latest/api/token 2>/dev/null) || return 1
+  r=$(curl -fsS -m 1 -H "X-aws-ec2-metadata-token: $t" http://169.254.169.254/latest/meta-data/iam/security-credentials/ 2>/dev/null) || return 1
+  [ -n "$r" ]
+}
+bedrock=0
+case "${CLAUDE_CODE_USE_BEDROCK:-}" in ""|0|false|False|FALSE) ;; *) bedrock=1 ;; esac
+[ "${CLAUDE_PROVIDER:-}" = bedrock ] && bedrock=1
+if has_aws; then
+  :
+elif [ "$bedrock" = 1 ]; then
+  echo "reposwarm: Bedrock is selected but the worker has no AWS credentials (keys, AWS_PROFILE, ~/.aws or an instance role). Run: reposwarm config provider setup" >&2
+else
+  echo "reposwarm: no AWS credentials given to the worker; using a dummy key for DynamoDB Local only" >&2
+  export AWS_ACCESS_KEY_ID=DUMMY_FOR_DYNAMODB_LOCAL_ONLY AWS_SECRET_ACCESS_KEY=DUMMY_FOR_DYNAMODB_LOCAL_ONLY
+fi
+exec python -m investigate_worker
+`
+
+// TemporalComposeLocal returns the docker-compose YAML for local development
+// with the default options (everything on 127.0.0.1, no ~/.aws mount).
 func TemporalComposeLocal() string {
+	return TemporalComposeLocalWith(ComposeOptions{})
+}
+
+// TemporalComposeLocalWith returns the docker-compose YAML for local
+// development. Every published port is bound to a host IP: the API and web
+// page to opts.BindAddress, everything else to 127.0.0.1. No container gets a
+// made-up AWS key: real credentials reach the API and worker only through
+// worker.env (and ~/.aws for the worker); see workerDummyAWSScript for the
+// one worker-only exception.
+func TemporalComposeLocalWith(opts ComposeOptions) string {
+	pub := composeHost(opts.BindAddress)
+	awsMount := ""
+	if opts.AWSDir != "" {
+		awsMount = fmt.Sprintf("      - %s:/home/app/.aws:ro\n", opts.AWSDir)
+	}
+	script := "      - |\n"
+	for _, line := range strings.Split(strings.TrimRight(workerDummyAWSScript, "\n"), "\n") {
+		script += "        " + strings.ReplaceAll(line, "$", "$$") + "\n"
+	}
 	return `name: reposwarm
 
 services:
@@ -614,7 +459,7 @@ services:
     container_name: reposwarm-postgres
     image: postgres:16-alpine
     ports:
-      - "5432:5432"
+      - "` + internalBind + `:5432:5432"
     environment:
       POSTGRES_USER: temporal
       POSTGRES_PASSWORD: temporal
@@ -630,7 +475,7 @@ services:
     container_name: reposwarm-temporal
     image: temporalio/auto-setup:latest
     ports:
-      - "7233:7233"
+      - "` + internalBind + `:7233:7233"
     environment:
       - DB=postgres12
       - DB_PORT=5432
@@ -647,7 +492,7 @@ services:
     container_name: reposwarm-temporal-ui
     image: temporalio/ui:latest
     ports:
-      - "8233:8080"
+      - "` + internalBind + `:8233:8080"
     environment:
       - TEMPORAL_ADDRESS=temporal:7233
     depends_on:
@@ -657,7 +502,7 @@ services:
     container_name: reposwarm-dynamodb
     image: amazon/dynamodb-local:latest
     ports:
-      - "8000:8000"
+      - "` + internalBind + `:8000:8000"
     command: ["-jar", "DynamoDBLocal.jar", "-sharedDb"]
     volumes:
       - dynamodb-data:/home/dynamodblocal/data
@@ -666,7 +511,7 @@ services:
     container_name: reposwarm-api
     image: ghcr.io/reposwarm/api:latest
     ports:
-      - "${API_PORT:-3000}:3000"
+      - "` + pub + `:${API_PORT:-3000}:3000"
     env_file:
       - path: ./worker.env
         required: false
@@ -677,8 +522,6 @@ services:
       - TEMPORAL_HTTP_URL=http://temporal-ui:8080
       - TEMPORAL_NAMESPACE=default
       - AWS_REGION=${AWS_REGION:-us-east-1}
-      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-fakeAccessKey}
-      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-fakeSecretKey}
       - DYNAMODB_ENDPOINT=http://dynamodb-local:8000
       - DYNAMODB_TABLE=${DYNAMODB_TABLE:-reposwarm-cache}
       - REPOSWARM_INSTALL_DIR=/data
@@ -709,26 +552,23 @@ services:
       - TEMPORAL_NAMESPACE=default
       - TEMPORAL_TASK_QUEUE=investigate-task-queue
       - AWS_REGION=${AWS_REGION:-us-east-1}
-      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-fakeAccessKey}
-      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-fakeSecretKey}
       - DYNAMODB_ENDPOINT=http://localhost:8000
       - DYNAMODB_TABLE=${DYNAMODB_TABLE:-reposwarm-cache}
       - LOCAL_TESTING=true
-    volumes:
+    command:
+      - /bin/sh
+      - -c
+` + script + `    volumes:
       - config-data:/data
-
+` + awsMount + `
   ui:
     container_name: reposwarm-ui
     image: ghcr.io/reposwarm/ui:latest
     ports:
-      - "${UI_PORT:-3001}:3000"
+      - "` + pub + `:${UI_PORT:-3001}:3000"
     environment:
       - TEMPORAL_SERVER_URL=http://temporal-ui:8080
       - AWS_REGION=${AWS_REGION:-us-east-1}
-      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-fakeAccessKey}
-      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-fakeSecretKey}
-      - DYNAMODB_ENDPOINT=http://dynamodb-local:8000
-      - DYNAMODB_CACHE_TABLE=${DYNAMODB_TABLE:-reposwarm-cache}
       - API_BEARER_TOKEN=${API_BEARER_TOKEN}
       - REPOSWARM_API_URL=http://api:3000
     depends_on:

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/reposwarm/reposwarm-cli/internal/bootstrap"
 	"github.com/reposwarm/reposwarm-cli/internal/config"
 	"github.com/reposwarm/reposwarm-cli/internal/output"
 	"github.com/spf13/cobra"
@@ -197,6 +198,10 @@ func upgradeDockerServices(force bool) error {
 		output.F.Section("Upgrading Docker Services")
 	}
 
+	if err := secureCompose(cfg, composeDir); err != nil {
+		return err
+	}
+
 	// Pull all images
 	if !flagJSON {
 		output.Infof("Pulling latest images...")
@@ -236,6 +241,19 @@ func upgradeDockerServices(force bool) error {
 	return nil
 }
 
+// secureCompose fixes a docker-compose.yml written by an older release (ports
+// on all interfaces, fake AWS keys) before containers are recreated.
+func secureCompose(cfg *config.Config, composeDir string) error {
+	secured, err := bootstrap.SecureExistingCompose(filepath.Dir(composeDir), cfg.BindAddress)
+	if err != nil {
+		return fmt.Errorf("updating docker-compose.yml: %w", err)
+	}
+	if secured && !flagJSON {
+		output.Infof("docker-compose.yml updated: API and web page on %s, other services on 127.0.0.1, fake AWS keys removed. 'reposwarm upgrade all' recreates every container with it.", cfg.EffectiveBindAddress())
+	}
+	return nil
+}
+
 // pullAndRestart pulls latest image for a specific service and recreates it.
 func pullAndRestart(cfg *config.Config, svc string, force bool) error {
 	composeDir := getComposeDir(cfg)
@@ -246,6 +264,10 @@ func pullAndRestart(cfg *config.Config, svc string, force bool) error {
 	if !flagJSON {
 		output.F.Section(fmt.Sprintf("Upgrading %s", strings.ToUpper(svc)))
 		output.Infof("Pulling latest image for %s...", svc)
+	}
+
+	if err := secureCompose(cfg, composeDir); err != nil {
+		return err
 	}
 
 	// Pull the specific service image

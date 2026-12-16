@@ -139,7 +139,7 @@ func GenerateGuide(env *Environment, installDir string, cfg *Config) string {
 	sb.WriteString("- Table `" + cfg.DynamoDBTable + "` must exist (HASH: `repository_name` S, RANGE: `analysis_timestamp` N)\n\n")
 	sb.WriteString("**Option B: DynamoDB Local** (no AWS account needed)\n")
 	sb.WriteString("```bash\n")
-	sb.WriteString("docker run -d -p 8000:8000 amazon/dynamodb-local\n")
+	sb.WriteString("docker run -d -p 127.0.0.1:8000:8000 amazon/dynamodb-local\n")
 	sb.WriteString("# Add to each .env:\n")
 	sb.WriteString("# DYNAMODB_ENDPOINT=http://localhost:8000\n")
 	sb.WriteString("```\n\n")

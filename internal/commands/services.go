@@ -578,6 +578,7 @@ func toBsConfig(cfg *config.Config) *bootstrap.Config {
 	bsCfg := &bootstrap.Config{
 		APIPort:        cfg.EffectiveAPIPort(),
 		UIPort:         cfg.EffectiveUIPort(),
+		BindAddress:    cfg.BindAddress,
 		TemporalPort:   cfg.EffectiveTemporalPort(),
 		TemporalUIPort: cfg.EffectiveTemporalUIPort(),
 		DynamoDBTable:  cfg.EffectiveDynamoDBTable(),

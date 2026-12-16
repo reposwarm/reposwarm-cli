@@ -378,6 +378,15 @@ When RepoSwarm runs on a remote server (EC2, VPS), access the web UI through an 
 reposwarm tunnel                       # Shows copy-paste SSH tunnel command
 ```
 
+The local stack listens on `127.0.0.1` only, so the tunnel is the way in from another machine. To publish the API and web page on every interface instead (no tunnel, anyone who can reach the host can connect):
+
+```bash
+reposwarm config set bindAddress 0.0.0.0
+reposwarm upgrade all                  # rewrites docker-compose.yml and recreates the containers
+```
+
+AWS credentials for the worker come from `worker.env` (`reposwarm config provider setup`), from `~/.aws` (mounted read-only into the worker, for profiles and SSO), or from an instance role. No made-up AWS key is written to any file. Only when the worker has no AWS credentials of any kind (and Bedrock is not selected) does its start command set a plainly named dummy key, so it can still write to DynamoDB Local.
+
 ### 🗑️ Uninstall
 
 ```bash
@@ -768,6 +777,7 @@ Set via `reposwarm config set <key> <value>`:
 | `temporalUiPort` | `8233` | Temporal UI port |
 | `apiPort` | `3000` | API server port |
 | `uiPort` | `3001` | Web UI port |
+| `bindAddress` | `127.0.0.1` | Host address the local stack publishes the API and web page on. Only `127.0.0.1`, `::1` or `0.0.0.0` (all interfaces: other machines can connect, so keep a firewall in front) are accepted. Postgres, Temporal, Temporal UI and DynamoDB Local always stay on `127.0.0.1`. Apply to an existing install with `reposwarm upgrade all` |
 | `hubUrl` | — | Project hub URL |
 
 | `provider` | LLM provider (`anthropic`, `bedrock`, `litellm`) |

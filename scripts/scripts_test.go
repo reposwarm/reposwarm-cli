@@ -9,7 +9,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 const fakeBin = "#!/bin/sh\necho \"reposwarm version 1.3.200\"\n"
@@ -93,18 +95,32 @@ func toolDir(t *testing.T, osName, arch, hashTool string) string {
 type run struct {
 	out       string
 	err       error
-	installed string // installed binary content, "" if none
+	installed string   // installed binary content, "" if none
+	files     []string // names left in INSTALL_DIR
 }
 
 func runInstall(t *testing.T, url, path string, env ...string) run {
 	t.Helper()
+	return runInstallIn(t, filepath.Join(t.TempDir(), "bin"), url, path, env...)
+}
+
+func runInstallIn(t *testing.T, inst, url, path string, env ...string) run {
+	t.Helper()
 	home := t.TempDir()
-	inst := filepath.Join(home, "bin")
 	cmd := exec.Command(filepath.Join(path, "sh"), "../install.sh")
 	cmd.Env = append([]string{"PATH=" + path, "HOME=" + home, "INSTALL_DIR=" + inst, "REPOSWARM_RELEASES_URL=" + url}, env...)
 	out, err := cmd.CombinedOutput()
 	b, _ := os.ReadFile(filepath.Join(inst, "reposwarm"))
-	return run{string(out), err, string(b)}
+	return run{string(out), err, string(b), dirNames(inst)}
+}
+
+func dirNames(dir string) []string {
+	var names []string
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
 }
 
 func TestInstallSh(t *testing.T) {
@@ -133,6 +149,8 @@ func TestInstallSh(t *testing.T) {
 			"SHA256SUMS": sums(bad + "  reposwarm-linux-arm64")}}, "Linux", "aarch64", "sha256sum", nil, false, "Checksum mismatch"},
 		{"missing SHA256SUMS on a new release", "v1.3.200", map[string]release{"v1.3.200": {"reposwarm-linux-arm64": fakeBin}},
 			"Linux", "aarch64", "sha256sum", nil, false, "Could not download SHA256SUMS"},
+		{"missing SHA256SUMS, pinned new release", "v1.3.201", map[string]release{"v1.3.200": {"reposwarm-linux-arm64": fakeBin}},
+			"Linux", "aarch64", "sha256sum", []string{"REPOSWARM_VERSION=1.3.200"}, false, "Could not download SHA256SUMS for v1.3.200, so"},
 		{"missing SHA256SUMS, override does not apply to new releases", "v1.3.200", map[string]release{"v1.3.200": {"reposwarm-linux-arm64": fakeBin}},
 			"Linux", "aarch64", "sha256sum", []string{"REPOSWARM_ALLOW_UNVERIFIED=1"}, false, "Could not download SHA256SUMS"},
 		{"sums has no line for this binary", "v1.3.200", map[string]release{"v1.3.200": {"reposwarm-linux-arm64": fakeBin,
@@ -178,6 +196,11 @@ func TestInstallSh(t *testing.T) {
 			if !tt.wantOK && r.installed != "" {
 				t.Fatalf("a refused install left a binary behind:\n%s", r.out)
 			}
+			for _, f := range r.files {
+				if f != "reposwarm" {
+					t.Fatalf("install left %q in INSTALL_DIR:\n%s", f, r.out)
+				}
+			}
 		})
 	}
 }
@@ -210,5 +233,153 @@ func TestSha256SumsScript(t *testing.T) {
 
 	if out, err := exec.Command("sh", "sha256sums.sh", t.TempDir()).CombinedOutput(); err == nil {
 		t.Fatalf("an empty dir must fail:\n%s", out)
+	}
+}
+
+// While a new release is publishing, /latest can point at a release with no
+// SHA256SUMS yet. The installer says to retry and never offers the override.
+func TestInstallSh_LatestWithoutSumsSaysRetry(t *testing.T) {
+	for _, c := range []struct{ name, latest string }{
+		{"latest predates SHA256SUMS", "v1.3.191"},
+		{"latest is new, sums not uploaded yet", "v1.3.300"},
+	} {
+		for _, env := range [][]string{nil, {"REPOSWARM_ALLOW_UNVERIFIED=0"}} {
+			t.Run(c.name, func(t *testing.T) {
+				url := fakeServer(t, c.latest, map[string]release{c.latest: {"reposwarm-linux-arm64": fakeBin}})
+				r := runInstall(t, url, toolDir(t, "Linux", "aarch64", "sha256sum"), env...)
+				if r.err == nil || r.installed != "" {
+					t.Fatalf("installed without sums:\n%s", r.out)
+				}
+				if !strings.Contains(r.out, "may still be publishing: retry in a few minutes") {
+					t.Errorf("no retry hint:\n%s", r.out)
+				}
+				if strings.Contains(r.out, "REPOSWARM_ALLOW_UNVERIFIED") {
+					t.Errorf("suggests the unchecked override:\n%s", r.out)
+				}
+			})
+		}
+	}
+	// A pinned old release still names the override (unchanged).
+	url := fakeServer(t, "v1.3.300", map[string]release{"v1.3.150": {"reposwarm-linux-arm64": fakeBin}})
+	r := runInstall(t, url, toolDir(t, "Linux", "aarch64", "sha256sum"), "REPOSWARM_VERSION=1.3.150")
+	if strings.Contains(r.out, "retry") || !strings.Contains(r.out, "REPOSWARM_ALLOW_UNVERIFIED=1") {
+		t.Errorf("pinned old release message changed:\n%s", r.out)
+	}
+}
+
+// The download is written next to the final binary and renamed in place, and
+// a failed install keeps the binary that was there.
+func TestInstallSh_RenamesInPlaceAndKeepsOldBinaryOnFailure(t *testing.T) {
+	good := sumHex(fakeBin)
+	path := toolDir(t, "Linux", "aarch64", "sha256sum")
+	// Log every mv so the test sees where the source file was.
+	realMv, _ := exec.LookPath("mv")
+	logf := filepath.Join(t.TempDir(), "mv.log")
+	os.Remove(filepath.Join(path, "mv"))
+	os.WriteFile(filepath.Join(path, "mv"), []byte("#!/bin/sh\necho \"$@\" >> "+logf+"\nexec "+realMv+" \"$@\"\n"), 0o755)
+
+	inst := filepath.Join(t.TempDir(), "bin")
+	url := fakeServer(t, "v1.3.200", map[string]release{"v1.3.200": {"reposwarm-linux-arm64": fakeBin,
+		"SHA256SUMS": good + "  reposwarm-linux-arm64\n"}})
+	r := runInstallIn(t, inst, url, path)
+	if r.err != nil || r.installed != fakeBin {
+		t.Fatalf("install failed: %v\n%s", r.err, r.out)
+	}
+	logged, _ := os.ReadFile(logf)
+	fields := strings.Fields(string(logged))
+	if len(fields) != 3 || fields[0] != "-f" || filepath.Dir(fields[1]) != inst || fields[2] != filepath.Join(inst, "reposwarm") {
+		t.Fatalf("mv was %q, want a rename inside %s", logged, inst)
+	}
+	if fi, _ := os.Stat(filepath.Join(inst, "reposwarm")); fi.Mode().Perm()&0o100 == 0 {
+		t.Errorf("not executable: %v", fi.Mode())
+	}
+
+	for _, bad := range []release{
+		{"reposwarm-linux-arm64": "tampered!", "SHA256SUMS": good + "  reposwarm-linux-arm64\n"},
+		{"reposwarm-linux-arm64": "\x00cut", "SHA256SUMS": good + "  reposwarm-linux-arm64\n"},
+		{"reposwarm-linux-arm64": fakeBin},
+	} {
+		os.WriteFile(filepath.Join(inst, "reposwarm"), []byte("OLD"), 0o755)
+		url := fakeServer(t, "v1.3.200", map[string]release{"v1.3.200": bad})
+		r := runInstallIn(t, inst, url, path)
+		if r.err == nil {
+			t.Fatalf("install succeeded:\n%s", r.out)
+		}
+		if r.installed != "OLD" || len(r.files) != 1 {
+			t.Fatalf("after a failed install: binary %q, files %v\n%s", r.installed, r.files, r.out)
+		}
+	}
+}
+
+// Killing the installer mid-download leaves no partial file and the old
+// binary in place.
+func TestInstallSh_InterruptedDownloadLeavesNoPartialFile(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/releases/latest" {
+			http.Redirect(w, r, "/releases/tag/v1.3.200", http.StatusFound)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/reposwarm-linux-arm64") {
+			w.Header().Set("Content-Length", "100000")
+			w.Write([]byte("partial-bytes"))
+			w.(http.Flusher).Flush()
+			started <- struct{}{}
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+			return
+		}
+		w.Write([]byte("x"))
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	inst := filepath.Join(t.TempDir(), "bin")
+	os.MkdirAll(inst, 0o755)
+	os.WriteFile(filepath.Join(inst, "reposwarm"), []byte("OLD"), 0o755)
+	path := toolDir(t, "Linux", "aarch64", "sha256sum")
+	cmd := exec.Command(filepath.Join(path, "sh"), "../install.sh")
+	cmd.Env = []string{"PATH=" + path, "HOME=" + t.TempDir(), "INSTALL_DIR=" + inst, "REPOSWARM_RELEASES_URL=" + srv.URL + "/releases"}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(20 * time.Second):
+		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		t.Fatal("download never started")
+	}
+	// The partial download sits in INSTALL_DIR under a hidden temp name.
+	var partial string
+	for i := 0; i < 50 && partial == ""; i++ {
+		for _, n := range dirNames(inst) {
+			if strings.HasPrefix(n, ".reposwarm.download.") {
+				partial = n
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if partial == "" {
+		t.Fatalf("no temp file in INSTALL_DIR: %v", dirNames(inst))
+	}
+	syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) // our own process group only
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		t.Fatal("installer did not stop")
+	}
+	b, _ := os.ReadFile(filepath.Join(inst, "reposwarm"))
+	if string(b) != "OLD" {
+		t.Errorf("binary = %q, want the old one", b)
+	}
+	if names := dirNames(inst); len(names) != 1 {
+		t.Errorf("INSTALL_DIR after interrupt: %v", names)
 	}
 }
