@@ -75,7 +75,7 @@ Examples:
 					output.F.Warning(fmt.Sprintf("CLI upgrade failed: %v", err))
 				}
 				if err := upgradeDockerServices(force); err != nil {
-					output.F.Warning(fmt.Sprintf("Service upgrade failed: %v", err))
+					return fmt.Errorf("service upgrade failed: %w", err)
 				}
 				return nil
 			default:
@@ -242,14 +242,30 @@ func upgradeDockerServices(force bool) error {
 }
 
 // secureCompose fixes a docker-compose.yml written by an older release (ports
-// on all interfaces, fake AWS keys) before containers are recreated.
+// on all interfaces, fake AWS keys) before containers are recreated. A file
+// it cannot secure is left unchanged and the upgrade stops.
 func secureCompose(cfg *config.Config, composeDir string) error {
-	secured, err := bootstrap.SecureExistingCompose(filepath.Dir(composeDir), cfg.BindAddress)
+	rep, err := bootstrap.SecureExistingCompose(filepath.Dir(composeDir), cfg.BindAddress, cfg.MountAWSDir)
 	if err != nil {
 		return fmt.Errorf("updating docker-compose.yml: %w", err)
 	}
-	if secured && !flagJSON {
+	if flagJSON {
+		return nil
+	}
+	for _, w := range rep.Warnings {
+		output.F.Warning(w)
+	}
+	for _, n := range rep.Notes {
+		output.Infof("%s", n)
+	}
+	if rep.Changed {
 		output.Infof("docker-compose.yml updated: API and web page on %s, other services on 127.0.0.1, fake AWS keys removed. 'reposwarm upgrade all' recreates every container with it.", cfg.EffectiveBindAddress())
+	}
+	for _, b := range rep.Backups {
+		output.Infof("Backup: %s", b)
+	}
+	if rep.AWSMounted {
+		output.F.Warning(bootstrap.AWSMountNotice)
 	}
 	return nil
 }

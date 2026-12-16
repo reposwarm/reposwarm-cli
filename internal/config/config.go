@@ -71,6 +71,9 @@ type Config struct {
 	// page on (default 127.0.0.1). Postgres, Temporal, Temporal UI and
 	// DynamoDB Local always stay on 127.0.0.1.
 	BindAddress    string `json:"bindAddress,omitempty"`
+	// MountAWSDir "off" never mounts ~/.aws into the local worker; "" or
+	// "auto" mounts it read-only when the worker's identity needs it.
+	MountAWSDir    string `json:"mountAwsDir,omitempty"`
 	InstallDir     string `json:"installDir,omitempty"`
 }
 
@@ -203,7 +206,7 @@ func ValidKeys() []string {
 	return []string{
 		"apiUrl", "apiToken", "region", "defaultModel", "chunkSize", "outputFormat",
 		"installType", "workerRepoUrl", "apiRepoUrl", "uiRepoUrl", "hubUrl", "archHubUrl", "askboxUrl", "dynamodbTable",
-		"temporalPort", "temporalUiPort", "apiPort", "uiPort", "bindAddress", "installDir",
+		"temporalPort", "temporalUiPort", "apiPort", "uiPort", "bindAddress", "mountAwsDir", "installDir",
 		"provider", "awsRegion", "proxyUrl", "proxyKey", "smallModel",
 	}
 }
@@ -343,6 +346,15 @@ func Set(cfg *Config, key, value string) error {
 			return err
 		}
 		cfg.BindAddress = addr
+	case "mountAwsDir":
+		switch v := strings.ToLower(strings.TrimSpace(value)); v {
+		case "auto", "":
+			cfg.MountAWSDir = ""
+		case "off":
+			cfg.MountAWSDir = "off"
+		default:
+			return fmt.Errorf("mountAwsDir must be 'auto' (mount ~/.aws read-only when the worker needs it) or 'off'")
+		}
 	case "installDir":
 		cfg.InstallDir = value
 	case "installType":

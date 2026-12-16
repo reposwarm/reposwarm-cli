@@ -64,7 +64,7 @@ func fakeServer(t *testing.T, latest string, tags map[string]release) string {
 func toolDir(t *testing.T, osName, arch, hashTool string) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, tool := range []string{"sh", "tr", "awk", "mktemp", "rm", "curl", "grep", "sort", "chmod", "mkdir", "mv"} {
+	for _, tool := range []string{"sh", "tr", "awk", "mktemp", "rm", "curl", "grep", "sort", "chmod", "mkdir", "mv", "find"} {
 		p, err := exec.LookPath(tool)
 		if err != nil {
 			t.Skipf("%s not found", tool)
@@ -290,8 +290,8 @@ func TestInstallSh_RenamesInPlaceAndKeepsOldBinaryOnFailure(t *testing.T) {
 	if len(fields) != 3 || fields[0] != "-f" || filepath.Dir(fields[1]) != inst || fields[2] != filepath.Join(inst, "reposwarm") {
 		t.Fatalf("mv was %q, want a rename inside %s", logged, inst)
 	}
-	if fi, _ := os.Stat(filepath.Join(inst, "reposwarm")); fi.Mode().Perm()&0o100 == 0 {
-		t.Errorf("not executable: %v", fi.Mode())
+	if fi, _ := os.Stat(filepath.Join(inst, "reposwarm")); fi.Mode().Perm() != 0o755 {
+		t.Errorf("mode %v, want 0755 as on main", fi.Mode().Perm())
 	}
 
 	for _, bad := range []release{
@@ -381,5 +381,32 @@ func TestInstallSh_InterruptedDownloadLeavesNoPartialFile(t *testing.T) {
 	}
 	if names := dirNames(inst); len(names) != 1 {
 		t.Errorf("INSTALL_DIR after interrupt: %v", names)
+	}
+}
+
+// A run killed with SIGKILL leaves its temp file; the next run removes it
+// once it is over an hour old, and touches nothing else.
+func TestInstallSh_RemovesStaleTempFiles(t *testing.T) {
+	good := sumHex(fakeBin)
+	inst := filepath.Join(t.TempDir(), "bin")
+	os.MkdirAll(inst, 0o755)
+	old := time.Now().Add(-2 * time.Hour)
+	for _, n := range []string{".reposwarm.download.OLD111", ".reposwarm.download.NEW222", ".reposwarm.other", "keep.txt"} {
+		os.WriteFile(filepath.Join(inst, n), []byte("x"), 0o600)
+	}
+	os.Chtimes(filepath.Join(inst, ".reposwarm.download.OLD111"), old, old)
+	os.Chtimes(filepath.Join(inst, ".reposwarm.other"), old, old)
+	os.Chtimes(filepath.Join(inst, "keep.txt"), old, old)
+	os.Mkdir(filepath.Join(inst, ".reposwarm.download.DIR333"), 0o755)
+	os.Chtimes(filepath.Join(inst, ".reposwarm.download.DIR333"), old, old)
+	url := fakeServer(t, "v1.3.200", map[string]release{"v1.3.200": {"reposwarm-linux-arm64": fakeBin,
+		"SHA256SUMS": good + "  reposwarm-linux-arm64\n"}})
+	r := runInstallIn(t, inst, url, toolDir(t, "Linux", "aarch64", "sha256sum"))
+	if r.err != nil {
+		t.Fatalf("%v\n%s", r.err, r.out)
+	}
+	got := strings.Join(r.files, ",")
+	if got != ".reposwarm.download.DIR333,.reposwarm.download.NEW222,.reposwarm.other,keep.txt,reposwarm" {
+		t.Errorf("INSTALL_DIR = %s", got)
 	}
 }

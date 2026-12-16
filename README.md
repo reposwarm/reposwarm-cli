@@ -378,14 +378,20 @@ When RepoSwarm runs on a remote server (EC2, VPS), access the web UI through an 
 reposwarm tunnel                       # Shows copy-paste SSH tunnel command
 ```
 
-The local stack listens on `127.0.0.1` only, so the tunnel is the way in from another machine. To publish the API and web page on every interface instead (no tunnel, anyone who can reach the host can connect):
+The local stack listens on `127.0.0.1` only, so the tunnel is the way in from another machine. You can publish the API and web page on every interface instead, with no tunnel. **Anyone who can reach the host can then use the web page, and through it control the whole stack, with no login**: the web page passes the API token on for every caller. Do this only behind a firewall you trust.
 
 ```bash
 reposwarm config set bindAddress 0.0.0.0
-reposwarm upgrade all                  # rewrites docker-compose.yml and recreates the containers
+reposwarm upgrade all                  # updates docker-compose.yml (with a backup) and recreates the containers
 ```
 
-AWS credentials for the worker come from `worker.env` (`reposwarm config provider setup`), from `~/.aws` (mounted read-only into the worker, for profiles and SSO), or from an instance role. No made-up AWS key is written to any file. Only when the worker has no AWS credentials of any kind (and Bedrock is not selected) does its start command set a plainly named dummy key, so it can still write to DynamoDB Local.
+AWS credentials for the worker come from `worker.env` (`reposwarm config provider setup`), from `~/.aws`, or from an instance role. The API container reads `worker.env` only, so it works with a key pair there but not with `AWS_PROFILE` alone (it has no `~/.aws`).
+
+`~/.aws` is mounted read-only into the worker only when its identity needs it: `worker.env` names `AWS_PROFILE`, or names neither a key pair nor a Bedrock API key while `~/.aws` has a profile or SSO setup. **The worker can then read every profile and cached SSO token in `~/.aws`**, and it runs an AI agent over repository content. To never mount it: `reposwarm config set mountAwsDir off` and `reposwarm upgrade all`. On Linux the worker runs as uid 1000; files owned by another user with mode 0600 cannot be read.
+
+No made-up AWS key is written to any file. At each start the worker asks its own AWS SDK (boto3) whether any credentials resolve. Only when none do, and Bedrock is not selected, does it set a plainly named dummy key (`DUMMY_FOR_DYNAMODB_LOCAL_ONLY`), so it can still write to DynamoDB Local. The check runs only at start: if credentials appear later (for example after `aws sso login`), restart the worker with `reposwarm restart worker`.
+
+`reposwarm upgrade` updates a `docker-compose.yml` from an older release in place and backs up each file it changes first (`*.bak.<time>`). If it cannot secure the file (an unusual layout, a port it cannot bind, a worker with its own `command:` or a `<<` merge key, an `include:`, a second YAML document, or a `docker-compose.override.yml` next to it), it changes nothing, stops with a non-zero exit and says why. It prints `updated` only when the file changed, and a second run changes nothing.
 
 ### 🗑️ Uninstall
 
@@ -777,7 +783,8 @@ Set via `reposwarm config set <key> <value>`:
 | `temporalUiPort` | `8233` | Temporal UI port |
 | `apiPort` | `3000` | API server port |
 | `uiPort` | `3001` | Web UI port |
-| `bindAddress` | `127.0.0.1` | Host address the local stack publishes the API and web page on. Only `127.0.0.1`, `::1` or `0.0.0.0` (all interfaces: other machines can connect, so keep a firewall in front) are accepted. Postgres, Temporal, Temporal UI and DynamoDB Local always stay on `127.0.0.1`. Apply to an existing install with `reposwarm upgrade all` |
+| `bindAddress` | `127.0.0.1` | Host address the local stack publishes the API and web page on. Only `127.0.0.1`, `::1` or `0.0.0.0` are accepted. With `0.0.0.0` anyone on the network controls the stack through the web page with no login. Postgres, Temporal, Temporal UI and DynamoDB Local always stay on `127.0.0.1`. Apply to an existing install with `reposwarm upgrade all` |
+| `mountAwsDir` | `auto` | `auto` mounts `~/.aws` read-only into the local worker when its identity needs it (it can then read every profile there); `off` never mounts it |
 | `hubUrl` | — | Project hub URL |
 
 | `provider` | LLM provider (`anthropic`, `bedrock`, `litellm`) |

@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestNormalizeBindAddress(t *testing.T) {
 	ok := []struct{ in, want string }{
@@ -55,5 +58,32 @@ func TestSetBindAddress(t *testing.T) {
 	}
 	if !found {
 		t.Error("bindAddress not in ValidKeys")
+	}
+}
+
+func TestSetMountAWSDir(t *testing.T) {
+	cfg := DefaultConfig()
+	for _, c := range []struct{ in, want string }{{"off", "off"}, {"OFF", "off"}, {"auto", ""}, {"", ""}} {
+		if err := Set(cfg, "mountAwsDir", c.in); err != nil || cfg.MountAWSDir != c.want {
+			t.Errorf("%q: %q %v", c.in, cfg.MountAWSDir, err)
+		}
+	}
+	cfg.MountAWSDir = "off"
+	for _, bad := range []string{"no", "false", "0", "on", "yes"} {
+		if err := Set(cfg, "mountAwsDir", bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if cfg.MountAWSDir != "off" {
+		t.Error("a refused value changed the setting")
+	}
+}
+
+func TestOpenBindWarningSaysNoLogin(t *testing.T) {
+	w := OpenBindWarning("0.0.0.0")
+	for _, want := range []string{"0.0.0.0", "anyone", "no login", "control"} {
+		if !strings.Contains(w, want) {
+			t.Errorf("warning lacks %q: %s", want, w)
+		}
 	}
 }

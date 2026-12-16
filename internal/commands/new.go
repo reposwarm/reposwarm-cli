@@ -72,6 +72,7 @@ Examples:
 					APIPort:        cliCfg.EffectiveAPIPort(),
 					UIPort:         cliCfg.EffectiveUIPort(),
 					BindAddress:    cliCfg.BindAddress,
+					MountAWSDir:    cliCfg.MountAWSDir,
 					Region:         cliCfg.Region,
 				}
 				if bsCfg.Region == "" {
@@ -484,6 +485,7 @@ func cfgToBootstrap(cliCfg *config.Config, env *bootstrap.Environment) *bootstra
 		APIPort:        cliCfg.EffectiveAPIPort(),
 		UIPort:         cliCfg.EffectiveUIPort(),
 		BindAddress:    cliCfg.BindAddress,
+		MountAWSDir:    cliCfg.MountAWSDir,
 		Region:         cliCfg.Region,
 	}
 	if cfg.Region == "" {

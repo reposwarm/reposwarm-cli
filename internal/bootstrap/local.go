@@ -29,6 +29,7 @@ type Config struct {
 	UIPort          string
 	Region          string
 	BindAddress     string            // host IP for the API and web page ports ("" = 127.0.0.1)
+	MountAWSDir     string            // "off" never mounts ~/.aws into the worker; "" / "auto" when needed
 	ProviderEnvVars map[string]string // Provider-specific env vars (CLAUDE_CODE_USE_BEDROCK, CLAUDE_PROVIDER, etc.)
 }
 
@@ -168,7 +169,6 @@ func SetupLocal(env *Environment, installDir string, cfg *Config, printer Printe
 	return result, nil
 }
 
-
 // killProcessOnPort attempts to kill any process listening on the given port.
 func killProcessOnPort(port string) {
 	// Use lsof to find the PID
@@ -270,20 +270,51 @@ func checkStackSettings(cfg *Config) (string, error) {
 
 // writeLocalStackFiles writes docker-compose.yml, .env (compose interpolation
 // only: token, ports, region; never a credential) and, when the shell has
-// real AWS credentials, worker.env.
+// real AWS credentials, worker.env. ~/.aws (awsDir) is mounted into the
+// worker only when its identity needs it and cfg.MountAWSDir is not "off".
 func writeLocalStackFiles(temporalDir, bind string, cfg *Config, token string, getenv func(string) string, awsDir string, printer Printer, log *InstallLog) error {
 	if !config.BindAddressIsLocalOnly(bind) {
-		printer.Warning(fmt.Sprintf("bindAddress is %s: the API and web page are reachable from other machines", bind))
+		printer.Warning(config.OpenBindWarning(bind))
 		log.Warning("bindAddress " + bind + " publishes the API and web page beyond this machine")
 	}
 
+	// Real AWS credentials from the shell go to worker.env, which the API and
+	// worker read; nothing is written when there are none.
+	hostDir := awsDir
+	workerEnvPath := filepath.Join(temporalDir, "worker.env")
+	if err := mergeHostAWSIntoWorkerEnv(workerEnvPath, getenv); err != nil {
+		return fmt.Errorf("writing worker.env: %w", err)
+	}
+	workerEnv, err := readEnvFile(workerEnvPath)
+	if err != nil {
+		return err
+	}
+	if cfg.MountAWSDir == MountAWSDirOff {
+		awsDir = ""
+	}
+	if awsDir != "" {
+		if err := checkMountPath(awsDir); err != nil {
+			printer.Warning(err.Error() + "; not mounting it into the worker")
+			awsDir = ""
+		}
+	}
+	if !workerNeedsAWSDir(workerEnv, awsDir) {
+		awsDir = ""
+	}
+
 	composePath := filepath.Join(temporalDir, "docker-compose.yml")
-	opts := ComposeOptions{BindAddress: bind, AWSDir: awsDir}
-	if err := os.WriteFile(composePath, []byte(TemporalComposeLocalWith(opts)), 0644); err != nil {
+	compose := []byte(TemporalComposeLocalWith(ComposeOptions{BindAddress: bind, AWSDir: awsDir}))
+	if err := checkSecuredCompose(compose, compose, bind, awsDir != "", &SecureReport{}); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(composePath, compose, 0644); err != nil {
 		return fmt.Errorf("writing docker-compose.yml: %w", err)
 	}
 	printer.Info("Wrote docker-compose.yml")
 	log.Info("Wrote docker-compose.yml to " + composePath)
+	if awsDir != "" {
+		printer.Warning(AWSMountNotice)
+	}
 
 	envVars := []string{
 		fmt.Sprintf("API_BEARER_TOKEN=%s", token),
@@ -294,23 +325,21 @@ func writeLocalStackFiles(temporalDir, bind string, cfg *Config, token string, g
 		envVars = append(envVars, "AWS_REGION="+v)
 	}
 	envPath := filepath.Join(temporalDir, ".env")
-	if err := os.WriteFile(envPath, []byte(strings.Join(envVars, "\n")+"\n"), 0600); err != nil {
+	if err := writeFileAtomic(envPath, []byte(strings.Join(envVars, "\n")+"\n"), 0600); err != nil {
 		return fmt.Errorf("writing .env: %w", err)
 	}
 	printer.Info("Wrote .env")
 	log.Info("Wrote .env to " + envPath)
 
-	// Real AWS credentials from the shell go to worker.env, which the API and
-	// worker read; nothing is written when there are none.
-	if err := mergeHostAWSIntoWorkerEnv(filepath.Join(temporalDir, "worker.env"), getenv); err != nil {
-		return fmt.Errorf("writing worker.env: %w", err)
-	}
-	if !hasAnyAWSCredentials(getenv, awsDir) {
+	if !hasAnyAWSCredentials(getenv, hostDir) && !workerEnv.hasIdentity() {
 		printer.Warning("No AWS credentials found (AWS_ACCESS_KEY_ID, AWS_PROFILE or ~/.aws). Bedrock needs them: run 'reposwarm config provider setup'. An instance role is still used if present.")
 		log.Warning("no AWS credentials in the shell or ~/.aws")
 	}
 	return nil
 }
+
+// AWSMountNotice is printed whenever ~/.aws is mounted into the worker.
+const AWSMountNotice = "~/.aws is mounted read-only into the worker, so it can read every profile and cached SSO token there. Turn this off with: reposwarm config set mountAwsDir off"
 
 func configureCLI(cfg *Config, token string) error {
 	home, err := os.UserHomeDir()
@@ -378,7 +407,8 @@ type ComposeOptions struct {
 	// already checked by config.NormalizeBindAddress. "" means 127.0.0.1.
 	BindAddress string
 	// AWSDir is the host's ~/.aws directory, mounted read-only into the
-	// worker so profile and SSO credentials work. "" means no mount.
+	// worker so profile and SSO credentials work. "" means no mount. It
+	// must pass checkMountPath.
 	AWSDir string
 }
 
@@ -397,34 +427,44 @@ func composeHost(addr string) string {
 	return addr
 }
 
+// workerCredCheck (run with python -I, so no module in the working
+// directory can stand in for boto3) asks the worker image's own boto3 whether the default AWS
+// credential chain resolves (env, profile, SSO, credential_process, web
+// identity, container and instance role). Exit 0 only for usable keys.
+const workerCredCheck = `import sys
+try:
+    import boto3
+    c = boto3.Session().get_credentials()
+    sys.exit(0 if c is not None and c.get_frozen_credentials().access_key else 1)
+except Exception:
+    sys.exit(1)`
+
+// workerCredCheckSeconds caps the check (slow IMDS, slow SSO or STS).
+const workerCredCheckSeconds = 8
+
 // workerDummyAWSScript starts the worker. It sets a dummy AWS key pair only
-// when the worker was given no real AWS credentials of any kind and Bedrock is
-// not selected, so the worker's DynamoDB client can sign requests to DynamoDB
-// Local (which checks no key). With real credentials, or with Bedrock, it sets
-// nothing, so a dummy can never hide or override a real setup.
+// when the worker's own credential chain resolves nothing (checked with
+// boto3, capped at workerCredCheckSeconds) and Bedrock is not selected, so
+// the worker's DynamoDB client can sign requests to DynamoDB Local (which
+// checks no key). When real credentials resolve, or Bedrock is selected, it
+// sets nothing, so a dummy can never hide or override a real setup. Bedrock
+// is detected exactly as the worker does (src/worker.py): CLAUDE_PROVIDER is
+// "bedrock" or CLAUDE_CODE_USE_BEDROCK is "1".
 //
 // shortcut: this exists only because the worker image builds its DynamoDB
 // client on the default AWS chain; remove it once the worker scopes its own
 // dummy to that client when DYNAMODB_ENDPOINT is set (as reposwarm-api does).
 // It also hard-codes the image's CMD (python -m investigate_worker).
-const workerDummyAWSScript = `has_aws() {
-  [ -n "${AWS_ACCESS_KEY_ID:-}${AWS_SECRET_ACCESS_KEY:-}${AWS_SESSION_TOKEN:-}${AWS_PROFILE:-}${AWS_DEFAULT_PROFILE:-}" ] && return 0
-  [ -n "${AWS_BEARER_TOKEN_BEDROCK:-}${AWS_WEB_IDENTITY_TOKEN_FILE:-}${AWS_ROLE_ARN:-}" ] && return 0
-  [ -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}${AWS_CONTAINER_CREDENTIALS_RELATIVE_URI:-}" ] && return 0
-  [ -e "$HOME/.aws/credentials" ] || [ -e "$HOME/.aws/config" ] && return 0
-  t=$(curl -fsS -m 1 -X PUT -H "X-aws-ec2-metadata-token-ttl-seconds: 30" http://169.254.169.254/latest/api/token 2>/dev/null) || return 1
-  r=$(curl -fsS -m 1 -H "X-aws-ec2-metadata-token: $t" http://169.254.169.254/latest/meta-data/iam/security-credentials/ 2>/dev/null) || return 1
-  [ -n "$r" ]
-}
-bedrock=0
-case "${CLAUDE_CODE_USE_BEDROCK:-}" in ""|0|false|False|FALSE) ;; *) bedrock=1 ;; esac
+var workerDummyAWSScript = `bedrock=0
 [ "${CLAUDE_PROVIDER:-}" = bedrock ] && bedrock=1
-if has_aws; then
+[ "${CLAUDE_CODE_USE_BEDROCK:-}" = 1 ] && bedrock=1
+if timeout ` + fmt.Sprint(workerCredCheckSeconds) + ` python -I -c '` + workerCredCheck + `' >/dev/null 2>&1; then
   :
 elif [ "$bedrock" = 1 ]; then
-  echo "reposwarm: Bedrock is selected but the worker has no AWS credentials (keys, AWS_PROFILE, ~/.aws or an instance role). Run: reposwarm config provider setup" >&2
+  echo "reposwarm: Bedrock is selected but the worker found no usable AWS credentials (keys, AWS_PROFILE, SSO, ~/.aws or an instance role). Run: reposwarm config provider setup" >&2
 else
-  echo "reposwarm: no AWS credentials given to the worker; using a dummy key for DynamoDB Local only" >&2
+  echo "reposwarm: the worker found no usable AWS credentials; using a dummy key for DynamoDB Local only" >&2
+  unset AWS_SESSION_TOKEN
   export AWS_ACCESS_KEY_ID=DUMMY_FOR_DYNAMODB_LOCAL_ONLY AWS_SECRET_ACCESS_KEY=DUMMY_FOR_DYNAMODB_LOCAL_ONLY
 fi
 exec python -m investigate_worker
@@ -446,7 +486,7 @@ func TemporalComposeLocalWith(opts ComposeOptions) string {
 	pub := composeHost(opts.BindAddress)
 	awsMount := ""
 	if opts.AWSDir != "" {
-		awsMount = fmt.Sprintf("      - %s:/home/app/.aws:ro\n", opts.AWSDir)
+		awsMount = strings.Join(awsMountItem("      ", opts.AWSDir), "\n") + "\n"
 	}
 	script := "      - |\n"
 	for _, line := range strings.Split(strings.TrimRight(workerDummyAWSScript, "\n"), "\n") {
