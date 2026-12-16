@@ -1,8 +1,31 @@
 #!/bin/sh
-set -e
+# Install the reposwarm CLI from a GitHub release.
+#
+#   curl -fsSL https://raw.githubusercontent.com/reposwarm/reposwarm-cli/main/install.sh | sh
+#
+# Environment:
+#   INSTALL_DIR                where to put the binary (default: $HOME/.local/bin)
+#   REPOSWARM_VERSION          install this release (e.g. 1.3.200) instead of the latest
+#   REPOSWARM_ALLOW_UNVERIFIED=1
+#                              allow a pinned release older than v$FIRST_SUMS_VERSION,
+#                              which has no SHA256SUMS file, to install unchecked
+#   REPOSWARM_RELEASES_URL     release base URL (default: GitHub; used by tests)
+#
+# The binary is checked against the release's SHA256SUMS file before it is
+# installed. A missing file, a missing line or a wrong hash stops the install.
+set -eu
 
 REPO="reposwarm/reposwarm-cli"
+RELEASES_URL="${REPOSWARM_RELEASES_URL:-https://github.com/${REPO}/releases}"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/.local/bin}"
+# First release whose workflow publishes SHA256SUMS.
+FIRST_SUMS_VERSION="1.3.192"
+
+fail() {
+  echo "failed" >&2
+  echo "❌ $*" >&2
+  exit 1
+}
 
 # Detect OS and arch
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
@@ -11,29 +34,84 @@ ARCH=$(uname -m)
 case "$ARCH" in
   x86_64|amd64) ARCH="amd64" ;;
   aarch64|arm64) ARCH="arm64" ;;
-  *) echo "❌ Unsupported architecture: $ARCH"; exit 1 ;;
+  *) echo "❌ Unsupported architecture: $ARCH" >&2; exit 1 ;;
 esac
 
 case "$OS" in
   darwin|linux) ;;
-  *) echo "❌ Unsupported OS: $OS"; exit 1 ;;
+  *) echo "❌ Unsupported OS: $OS" >&2; exit 1 ;;
 esac
 
 BINARY="reposwarm-${OS}-${ARCH}"
 
-GH_URL="https://github.com/${REPO}/releases/latest/download/${BINARY}"
+if command -v sha256sum >/dev/null 2>&1; then
+  hash_file() { sha256sum "$1" | awk '{print $1}'; }
+elif command -v shasum >/dev/null 2>&1; then
+  hash_file() { shasum -a 256 "$1" | awk '{print $1}'; }
+else
+  echo "❌ Need sha256sum or shasum to check the download; neither was found." >&2
+  exit 1
+fi
 
-printf "Installing reposwarm (%s/%s)... " "$OS" "$ARCH"
+# 1 when version $1 is older than version $2 (both x.y.z), else 0.
+older_than() {
+  echo "$1 $2" | awk '{
+    split($1, a, "."); split($2, b, ".")
+    for (i = 1; i <= 3; i++) {
+      if (a[i] + 0 < b[i] + 0) { print 1; exit }
+      if (a[i] + 0 > b[i] + 0) { print 0; exit }
+    }
+    print 0
+  }'
+}
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
-if curl -fsSL -L "$GH_URL" -o "$TMP/reposwarm" 2>/dev/null; then
-  true
+# Resolve the tag first, so the binary and SHA256SUMS come from the same release.
+if [ -n "${REPOSWARM_VERSION:-}" ]; then
+  VERSION="${REPOSWARM_VERSION#v}"
 else
-  echo "failed"
-  echo "❌ Could not download binary. Check https://github.com/${REPO}/releases"
+  LATEST=$(curl -fsSL -o /dev/null -w '%{url_effective}' "${RELEASES_URL}/latest" 2>/dev/null) ||
+    { echo "❌ Could not find the latest release. Check ${RELEASES_URL}" >&2; exit 1; }
+  VERSION="${LATEST##*/}"
+  VERSION="${VERSION#v}"
+fi
+if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+  echo "❌ Not a release version: $VERSION" >&2
   exit 1
+fi
+BASE="${RELEASES_URL}/download/v${VERSION}"
+
+printf "Installing reposwarm v%s (%s/%s)... " "$VERSION" "$OS" "$ARCH"
+
+curl -fsSL "${BASE}/${BINARY}" -o "$TMP/reposwarm" 2>/dev/null ||
+  fail "Could not download ${BINARY} for v${VERSION}. Check ${RELEASES_URL}"
+
+if curl -fsSL "${BASE}/SHA256SUMS" -o "$TMP/SHA256SUMS" 2>/dev/null; then
+  # "<hash>  <name>" or "<hash> *<name>"; CRLF and extra spaces are fine.
+  WANT=$(tr -d '\r' < "$TMP/SHA256SUMS" | awk -v f="$BINARY" '
+    { n = $2; sub(/^\*/, "", n) }
+    NF == 2 && n == f { print tolower($1) }' | sort -u)
+  case "$WANT" in
+    "") fail "SHA256SUMS for v${VERSION} has no line for ${BINARY}. Not installing." ;;
+    *[!0-9a-f]*) fail "SHA256SUMS for v${VERSION} has more than one or a bad hash for ${BINARY}. Not installing." ;;
+  esac
+  [ "${#WANT}" -eq 64 ] ||
+    fail "SHA256SUMS for v${VERSION} has a bad hash for ${BINARY}. Not installing."
+  GOT=$(hash_file "$TMP/reposwarm")
+  [ "$GOT" = "$WANT" ] ||
+    fail "Checksum mismatch for ${BINARY} v${VERSION}: expected ${WANT}, got ${GOT}. Not installing."
+  CHECKED="sha256 checked"
+elif [ "$(older_than "$VERSION" "$FIRST_SUMS_VERSION")" = 1 ] && [ "${REPOSWARM_ALLOW_UNVERIFIED:-}" = 1 ]; then
+  echo ""
+  echo "⚠️  v${VERSION} predates SHA256SUMS; installing it UNCHECKED (REPOSWARM_ALLOW_UNVERIFIED=1)." >&2
+  CHECKED="NOT checked"
+elif [ "$(older_than "$VERSION" "$FIRST_SUMS_VERSION")" = 1 ]; then
+  fail "v${VERSION} is older than v${FIRST_SUMS_VERSION} and has no SHA256SUMS, so it cannot be checked.
+   Install a newer release, or set REPOSWARM_ALLOW_UNVERIFIED=1 to install it unchecked."
+else
+  fail "Could not download SHA256SUMS for v${VERSION}, so the binary cannot be checked. Not installing."
 fi
 
 chmod +x "$TMP/reposwarm"
@@ -41,11 +119,9 @@ chmod +x "$TMP/reposwarm"
 mkdir -p "$INSTALL_DIR"
 mv "$TMP/reposwarm" "$INSTALL_DIR/reposwarm"
 
-VERSION=$(reposwarm --version 2>/dev/null | awk '{print $NF}')
-
 echo "done"
 echo ""
-echo "  ✅ reposwarm ${VERSION} installed to ${INSTALL_DIR}/reposwarm"
+echo "  ✅ reposwarm v${VERSION} installed to ${INSTALL_DIR}/reposwarm (${CHECKED})"
 echo ""
 echo "  Get started:"
 echo "    reposwarm config init              Set up API connection"
@@ -56,8 +132,8 @@ echo "    reposwarm results list             Browse investigation results"
 echo "    reposwarm investigate <repo>       Start an investigation"
 echo ""
 echo "  All commands support --json for agent/script consumption."
-echo "  Run 'reposwarm help' for the full command list.
-
-  Make sure ${INSTALL_DIR} is in your PATH:
-    export PATH="$HOME/.local/bin:$PATH""
+echo "  Run 'reposwarm help' for the full command list."
+echo ""
+echo "  Make sure ${INSTALL_DIR} is in your PATH:"
+echo "    export PATH=\"${INSTALL_DIR}:\$PATH\""
 echo ""

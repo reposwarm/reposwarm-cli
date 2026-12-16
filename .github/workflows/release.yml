@@ -40,6 +40,11 @@ jobs:
           GOOS=linux  GOARCH=amd64 go build -ldflags="$LDFLAGS" -o dist/reposwarm-linux-amd64 ./cmd/reposwarm
           ls -lh dist/
 
+      # Writes and checks dist/SHA256SUMS for every dist/reposwarm-* binary.
+      # install.sh and `reposwarm upgrade` refuse a binary that does not match it.
+      - name: Checksums
+        run: sh scripts/sha256sums.sh dist
+
       - name: Generate changelog
         id: changelog
         run: |
@@ -58,6 +63,7 @@ jobs:
             echo "---"
             echo "Install: \`curl -fsSL https://raw.githubusercontent.com/reposwarm/reposwarm-cli/main/install.sh | sh\`"
             echo "Upgrade: \`reposwarm upgrade\`"
+            echo "Verify a manual download: \`sha256sum -c --ignore-missing SHA256SUMS\` (macOS: \`shasum -a 256 -c --ignore-missing SHA256SUMS\`)"
           } > /tmp/release-notes.md
           cat /tmp/release-notes.md
         env:
@@ -74,6 +80,7 @@ jobs:
             dist/reposwarm-darwin-amd64 \
             dist/reposwarm-linux-arm64 \
             dist/reposwarm-linux-amd64 \
+            dist/SHA256SUMS \
             --title "v${VERSION}" \
             --latest \
             --notes-file /tmp/release-notes.md
