@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -345,5 +346,55 @@ func TestDynamoDBOnVolume(t *testing.T) {
 		if err := checkSecuredCompose([]byte(orig), []byte(bad), "127.0.0.1", false, &SecureReport{}, nil); err == nil || !strings.Contains(err.Error(), "dynamodb-local") {
 			t.Errorf("err = %v", err)
 		}
+	}
+}
+
+// After a good carry, a failed write undoes the carry once every file is
+// back; if a file cannot be put back the carry is kept (the volume copy is
+// then the only one the new file can use).
+func TestSecureExistingCompose_CarryUndo(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	env := "AWS_ACCESS_KEY_ID=AKIAOLD\nAWS_SECRET_ACCESS_KEY=old\n"
+	for _, restoreFails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restoreFails=%v", restoreFails), func(t *testing.T) {
+			dir := install(t, mainCompose(t), false, map[string]string{".env": env, "worker.env": "# mine\n"})
+			cdir := filepath.Join(dir, ComposeSubDir)
+			orig := writeSecured
+			defer func() { writeSecured = orig }()
+			n := 0
+			writeSecured = func(path string, data []byte, mode os.FileMode) error {
+				if n++; n == 2 {
+					if restoreFails {
+						_ = os.Chmod(cdir, 0o500)
+						t.Cleanup(func() { _ = os.Chmod(cdir, 0o700) })
+					}
+					return errors.New("disk full")
+				}
+				return orig(path, data, mode)
+			}
+			carried, undone := 0, 0
+			_, err := SecureExistingComposeWith(dir, "", "", func() (func(), error) {
+				carried++
+				return func() { undone++ }, nil
+			})
+			_ = os.Chmod(cdir, 0o700)
+			if err == nil || carried != 1 {
+				t.Fatalf("err = %v, carried %d", err, carried)
+			}
+			if restoreFails {
+				if undone != 0 || !strings.Contains(err.Error(), "restoring the earlier files also failed") {
+					t.Errorf("undone %d, err = %v", undone, err)
+				}
+				return
+			}
+			if undone != 1 || !strings.Contains(err.Error(), "carry-over was undone") {
+				t.Errorf("undone %d, err = %v", undone, err)
+			}
+			if readFile(t, composeFile(dir)) != mainCompose(t) {
+				t.Error("compose not restored")
+			}
+		})
 	}
 }

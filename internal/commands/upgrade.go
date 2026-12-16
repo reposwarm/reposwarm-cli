@@ -246,11 +246,19 @@ func upgradeDockerServices(force bool) error {
 // on all interfaces, fake AWS keys) before containers are recreated. A file
 // it cannot secure is left unchanged and the upgrade stops.
 func secureCompose(cfg *config.Config, composeDir string) error {
-	rep, err := bootstrap.SecureExistingComposeWith(filepath.Dir(composeDir), cfg.BindAddress, cfg.MountAWSDir, func() error {
+	rep, err := bootstrap.SecureExistingComposeWith(filepath.Dir(composeDir), cfg.BindAddress, cfg.MountAWSDir, func() (func(), error) {
 		return carryDynamoDBData(composeDir, discardLocalDB)
 	})
 	if err != nil {
 		return fmt.Errorf("updating docker-compose.yml: %w", err)
+	}
+	if rep.Carried && !discardLocalDB {
+		// The old container is stopped and the file now names the volume.
+		// Recreate DynamoDB Local now, whatever is upgraded next, so the old
+		// container never runs again and writes tables the volume lacks.
+		if _, errOut, err := dockerRun(composeDir, "compose", "up", "-d", "--no-deps", "--force-recreate", "dynamodb-local"); err != nil {
+			return fmt.Errorf("docker-compose.yml was updated and DynamoDB Local's tables are on its volume (a copy is in temporal/.dynamodb-carry-*), but DynamoDB Local could not be recreated on it (%s). Do not start the old container; run: docker compose up -d dynamodb-local (in %s), then the upgrade again", firstLine(errOut), composeDir)
+		}
 	}
 	if flagJSON {
 		// stdout carries the JSON result; everything a person must see goes

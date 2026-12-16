@@ -436,3 +436,25 @@ func TestHasCredentialSource(t *testing.T) {
 		}
 	}
 }
+
+// A ~/.aws file the CLI cannot read may still hold credentials the worker
+// can read, so it counts as a credential source.
+func TestAWSDirHasProfiles_Unreadable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads everything")
+	}
+	dir := t.TempDir()
+	p := filepath.Join(dir, "config")
+	if err := os.WriteFile(p, []byte("[default]\nregion = us-east-1\n"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if !awsDirHasProfiles(dir) {
+		t.Error("unreadable config not counted")
+	}
+	if err := os.Chmod(p, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if awsDirHasProfiles(dir) {
+		t.Error("region-only config counted")
+	}
+}

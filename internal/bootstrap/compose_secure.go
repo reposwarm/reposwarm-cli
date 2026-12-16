@@ -29,8 +29,10 @@ type SecureReport struct {
 	// container layer; they must be carried onto the volume before the
 	// container is recreated.
 	DynamoDBMove bool
-	Warnings     []string
-	Notes        []string
+	// Carried is set when the carry hook ran and succeeded.
+	Carried  bool
+	Warnings []string
+	Notes    []string
 }
 
 // MountAWSDirOff is the mountAwsDir value that never mounts ~/.aws.
@@ -66,8 +68,9 @@ func SecureExistingCompose(installDir, bindAddress, mountAWSDir string) (*Secure
 // SecureExistingComposeWith is SecureExistingCompose with carry, which runs
 // when the old file kept DynamoDB Local's tables in the container layer:
 // after every check and before any file is backed up or written. If carry
-// fails, nothing is written. A nil carry skips it (tests, no containers).
-func SecureExistingComposeWith(installDir, bindAddress, mountAWSDir string, carry func() error) (*SecureReport, error) {
+// fails, nothing is written. If a later backup or write fails, the undo it
+// returned is called. A nil carry skips it (tests, no containers).
+func SecureExistingComposeWith(installDir, bindAddress, mountAWSDir string, carry func() (undo func(), err error)) (*SecureReport, error) {
 	bind, err := config.NormalizeBindAddress(bindAddress)
 	if err != nil {
 		return nil, err
@@ -181,10 +184,16 @@ func SecureExistingComposeWith(installDir, bindAddress, mountAWSDir string, carr
 			return nil, fmt.Errorf("%s is read-only; not changing anything. Make it writable (chmod u+w %s) and run again", filepath.Base(w.path), w.path)
 		}
 	}
+	undo := func() {}
 	if rep.DynamoDBMove && carry != nil {
-		if err := carry(); err != nil {
+		u, err := carry()
+		if err != nil {
 			return nil, err
 		}
+		if u != nil {
+			undo = u
+		}
+		rep.Carried = true
 	}
 	stamp := time.Now().UTC().Format("20060102T150405Z")
 	backups := map[string]string{}
@@ -201,27 +210,42 @@ func SecureExistingComposeWith(installDir, bindAddress, mountAWSDir string, carr
 			for _, b := range rep.Backups {
 				os.Remove(b)
 			}
-			return nil, fmt.Errorf("backing up %s: %w; nothing was changed", filepath.Base(w.path), err)
+			undo()
+			return nil, fmt.Errorf("backing up %s: %w; nothing was changed%s", filepath.Base(w.path), err, undoneNote(rep))
 		}
 		backups[w.path] = bak
 		rep.Backups = append(rep.Backups, bak)
 	}
 	for i, w := range writes {
 		if err := writeSecured(w.path, w.data, w.mode); err != nil {
-			// Put back what was already written.
+			// Put back what was already written. The carry is undone only if
+			// every file is back, so the old layout never meets an empty volume.
+			restored := true
 			for _, done := range writes[:i] {
 				if bak, ok := backups[done.path]; ok {
-					data, _ := os.ReadFile(bak)
-					_ = writeFileAtomic(done.path, data, done.mode)
-				} else {
-					os.Remove(done.path)
+					data, rerr := os.ReadFile(bak)
+					restored = restored && rerr == nil && writeFileAtomic(done.path, data, done.mode) == nil
+				} else if rerr := os.Remove(done.path); rerr != nil && !os.IsNotExist(rerr) {
+					restored = false
 				}
 			}
-			return nil, fmt.Errorf("writing %s: %w (earlier files restored)", filepath.Base(w.path), err)
+			if !restored {
+				return nil, fmt.Errorf("writing %s: %w; restoring the earlier files also failed (backups: %s). DynamoDB Local's tables are on its volume; do not start the old container", filepath.Base(w.path), err, strings.Join(rep.Backups, ", "))
+			}
+			undo()
+			return nil, fmt.Errorf("writing %s: %w (earlier files restored%s)", filepath.Base(w.path), err, undoneNote(rep))
 		}
 		rep.Written = append(rep.Written, w.path)
 	}
 	return rep, nil
+}
+
+// undoneNote tells the user the data carry-over was put back too.
+func undoneNote(rep *SecureReport) string {
+	if rep.Carried {
+		return "; the DynamoDB Local carry-over was undone and its old container restarted"
+	}
+	return ""
 }
 
 func fileMode(path string, def os.FileMode) os.FileMode {

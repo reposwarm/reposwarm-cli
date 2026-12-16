@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -17,6 +18,13 @@ func localInstall(t *testing.T, compose string) (installDir string) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", t.TempDir())
+	// No real docker: a test that wants calls installs its own fake.
+	orig := dockerRun
+	dockerRun = func(string, ...string) ([]byte, []byte, error) {
+		t.Errorf("unexpected docker call")
+		return nil, nil, errors.New("no docker in tests")
+	}
+	t.Cleanup(func() { dockerRun = orig })
 	installDir = filepath.Join(home, "rs")
 	cdir := filepath.Join(installDir, config.ComposeSubDir)
 	if err := os.MkdirAll(cdir, 0o755); err != nil {
