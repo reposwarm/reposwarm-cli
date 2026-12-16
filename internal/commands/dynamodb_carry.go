@@ -8,8 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"github.com/reposwarm/reposwarm-cli/internal/bootstrap"
 	"github.com/reposwarm/reposwarm-cli/internal/output"
@@ -33,8 +35,8 @@ var discardLocalDB bool
 
 const dynamoDBFile = "shared-local-instance.db"
 
-// inspectFormat gives image|running|working dir|mount destinations.
-const inspectFormat = `{{.Image}}|{{.State.Running}}|{{.Config.WorkingDir}}|{{range .Mounts}}{{.Destination}} {{end}}`
+// inspectFormat gives image|running|working dir|mount destinations|command.
+const inspectFormat = `{{.Image}}|{{.State.Running}}|{{.Config.WorkingDir}}|{{range .Mounts}}{{.Destination}} {{end}}|{{json .Config.Cmd}}`
 
 var containerIDRE = regexp.MustCompile(`^[0-9a-f]{12,64}$`)
 
@@ -75,9 +77,16 @@ echo UNDONE`
 // container (if it was running), changes nothing and says how to go on. On success the
 // container stays stopped and undo puts everything back (remove our copy,
 // restart) for a later failure. The staged copy is kept as a backup.
-func carryDynamoDBData(composeDir string, discard bool) (undo func(), err error) {
+//
+// With secured (the file already keeps the tables on the volume), it is the
+// check before any recreate: no container, or one already started with
+// -dbPath, means nothing to do and undo is nil. A container without -dbPath
+// (an earlier upgrade was cut off before its recreate, and it may have been
+// started and written to since) is carried like an old one: SAME goes on,
+// DIFFERENT refuses, never overwriting either copy.
+func carryDynamoDBData(composeDir string, discard, secured bool) (undo func(), err error) {
 	nothing := func() {}
-	if discard {
+	if discard && !secured {
 		say("warning", "--discard-local-db: the tables in the old DynamoDB Local container are not carried over and are lost when it is recreated")
 		return nothing, nil
 	}
@@ -90,6 +99,9 @@ func carryDynamoDBData(composeDir string, discard bool) (undo func(), err error)
 	}
 	ids := strings.Fields(string(out))
 	switch {
+	case len(ids) == 0 && secured:
+		say("warning", "DynamoDB Local has no container, so it is down until 'reposwarm upgrade all' (or docker compose up -d) creates it")
+		return nil, nil
 	case len(ids) == 0:
 		return nil, lost("its container is not there, so they cannot be copied")
 	case len(ids) > 1:
@@ -99,11 +111,22 @@ func carryDynamoDBData(composeDir string, discard bool) (undo func(), err error)
 	}
 	id := ids[0]
 	out, errOut, err = dockerRun(composeDir, "inspect", "-f", inspectFormat, id)
-	parts := strings.SplitN(strings.TrimSpace(string(out)), "|", 4)
-	if err != nil || len(parts) != 4 || parts[0] == "" {
+	parts := strings.SplitN(strings.TrimSpace(string(out)), "|", 5)
+	if err != nil || len(parts) != 5 || parts[0] == "" {
 		return nil, lost("its container could not be inspected (" + firstLine(errOut) + ")")
 	}
 	image, running, workDir := parts[0], parts[1] == "true", parts[2]
+	if strings.Contains(parts[4], `"-dbPath"`) {
+		// Already started on the volume: its tables are there.
+		if secured {
+			return nil, nil
+		}
+		return nothing, nil
+	}
+	if discard {
+		say("warning", "--discard-local-db: the tables in the old DynamoDB Local container are not carried over and are lost when it is recreated")
+		return nothing, nil
+	}
 	mounted := false
 	for _, d := range strings.Fields(parts[3]) {
 		mounted = mounted || d == bootstrap.DynamoDBDataDir
@@ -162,7 +185,8 @@ func carryDynamoDBData(composeDir string, discard bool) (undo func(), err error)
 	}
 	switch res, _ := helper(carryScript); res {
 	case "CARRIED":
-		say("note", "Carried DynamoDB Local's tables onto its volume; a copy stays in "+src)
+		pruneStages(composeDir, stage)
+		say("note", "Carried DynamoDB Local's tables onto its volume; a copy stays in "+src+" (it can be deleted once DynamoDB Local works)")
 		return func() {
 			_, _ = helper(undoScript)
 			restart()
@@ -219,4 +243,56 @@ func say(kind, msg string) {
 		return
 	}
 	output.Infof("%s", msg)
+}
+
+// pruneStages removes the staged copies of earlier attempts after a verified
+// carry, keeping keep (the newest).
+func pruneStages(composeDir, keep string) {
+	old, _ := filepath.Glob(filepath.Join(composeDir, ".dynamodb-carry-*"))
+	for _, d := range old {
+		if d != keep {
+			_ = os.RemoveAll(d)
+		}
+	}
+}
+
+// ensureDynamoDBOnVolume runs before every docker compose up that may
+// recreate DynamoDB Local. When the file keeps its tables on the volume but
+// the container that exists does not (an upgrade cut off before its
+// recreate), it carries them and recreates DynamoDB Local, or refuses.
+func ensureDynamoDBOnVolume(composeDir string) error {
+	if !bootstrap.ComposeKeepsDynamoDBOnVolume(composeDir) {
+		return nil
+	}
+	undo, err := carryDynamoDBData(composeDir, discardLocalDB, true)
+	if err != nil || undo == nil {
+		return err
+	}
+	return recreateDynamoDB(composeDir)
+}
+
+// recreateDynamoDB recreates DynamoDB Local from the file, on its volume.
+func recreateDynamoDB(composeDir string) error {
+	if _, errOut, err := dockerRun(composeDir, "compose", "up", "-d", "--no-deps", "--force-recreate", "dynamodb-local"); err != nil {
+		return fmt.Errorf("docker-compose.yml keeps DynamoDB Local's tables on its volume and they are there (a copy is in temporal/.dynamodb-carry-*), but DynamoDB Local could not be recreated on it (%s). Do not start the old container; run: docker compose up -d dynamodb-local (in %s), then the upgrade again", firstLine(errOut), composeDir)
+	}
+	return nil
+}
+
+func init() { bootstrap.BeforeComposeUp = ensureDynamoDBOnVolume }
+
+// lockUpgrade takes temporal/.upgrade.lock so two upgrades of one install
+// cannot run at once. It is an flock: the kernel drops it when the process
+// ends, even on SIGKILL, so a killed run never leaves a stale lock.
+func lockUpgrade(composeDir string) (release func(), err error) {
+	p := filepath.Join(composeDir, ".upgrade.lock")
+	f, err := os.OpenFile(p, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("cannot open the upgrade lock %s: %w", p, err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("another reposwarm upgrade is running for this install (lock %s); nothing was changed. Wait for it to finish, then run this again", p)
+	}
+	return func() { f.Close() }, nil
 }

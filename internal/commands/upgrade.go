@@ -195,6 +195,12 @@ func upgradeDockerServices(force bool) error {
 		return fmt.Errorf("cannot find docker-compose.yml — was this installed with 'reposwarm new --local'?")
 	}
 
+	release, err := lockUpgrade(composeDir)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	if !flagJSON {
 		output.F.Section("Upgrading Docker Services")
 	}
@@ -247,7 +253,7 @@ func upgradeDockerServices(force bool) error {
 // it cannot secure is left unchanged and the upgrade stops.
 func secureCompose(cfg *config.Config, composeDir string) error {
 	rep, err := bootstrap.SecureExistingComposeWith(filepath.Dir(composeDir), cfg.BindAddress, cfg.MountAWSDir, func() (func(), error) {
-		return carryDynamoDBData(composeDir, discardLocalDB)
+		return carryDynamoDBData(composeDir, discardLocalDB, false)
 	})
 	if err != nil {
 		return fmt.Errorf("updating docker-compose.yml: %w", err)
@@ -256,8 +262,14 @@ func secureCompose(cfg *config.Config, composeDir string) error {
 		// The old container is stopped and the file now names the volume.
 		// Recreate DynamoDB Local now, whatever is upgraded next, so the old
 		// container never runs again and writes tables the volume lacks.
-		if _, errOut, err := dockerRun(composeDir, "compose", "up", "-d", "--no-deps", "--force-recreate", "dynamodb-local"); err != nil {
-			return fmt.Errorf("docker-compose.yml was updated and DynamoDB Local's tables are on its volume (a copy is in temporal/.dynamodb-carry-*), but DynamoDB Local could not be recreated on it (%s). Do not start the old container; run: docker compose up -d dynamodb-local (in %s), then the upgrade again", firstLine(errOut), composeDir)
+		if err := recreateDynamoDB(composeDir); err != nil {
+			return err
+		}
+	} else if !rep.DynamoDBMove {
+		// The file was already secured, maybe by a run cut off before its
+		// recreate: check the container that exists, not only the file.
+		if err := ensureDynamoDBOnVolume(composeDir); err != nil {
+			return fmt.Errorf("checking DynamoDB Local: %w", err)
 		}
 	}
 	if flagJSON {
@@ -308,6 +320,12 @@ func pullAndRestart(cfg *config.Config, svc string, force bool) error {
 	if composeDir == "" {
 		return fmt.Errorf("cannot find docker-compose.yml — was this installed with 'reposwarm new --local'?")
 	}
+
+	release, err := lockUpgrade(composeDir)
+	if err != nil {
+		return err
+	}
+	defer release()
 
 	if !flagJSON {
 		output.F.Section(fmt.Sprintf("Upgrading %s", strings.ToUpper(svc)))

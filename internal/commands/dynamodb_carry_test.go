@@ -30,6 +30,7 @@ type fakeDocker struct {
 	partial  bool   // the helper's copy is short (PARTIAL)
 	stopped  bool   // the old container was not running
 	workDir  string // "" means the image's /home/dynamodblocal
+	cmd      string // "" means main's -sharedDb command (no -dbPath)
 }
 
 func (f *fakeDocker) run(dir string, args ...string) ([]byte, []byte, error) {
@@ -43,7 +44,13 @@ func (f *fakeDocker) run(dir string, args ...string) ([]byte, []byte, error) {
 		if args[1] == "ps" {
 			return []byte(f.ids), []byte(f.psStderr), nil
 		}
-		return nil, nil, nil // compose up
+		// compose up: dynamodb-local is now a new container on the volume.
+		if args[len(args)-1] == "dynamodb-local" {
+			f.cmd = `["-jar","DynamoDBLocal.jar","-sharedDb","-dbPath","/home/dynamodblocal/data"]`
+			f.layer = map[string][]byte{}
+			f.stopped = false
+		}
+		return nil, nil, nil
 	case "inspect":
 		m := f.mounts
 		if m == nil {
@@ -53,7 +60,11 @@ func (f *fakeDocker) run(dir string, args ...string) ([]byte, []byte, error) {
 		if wd == "" {
 			wd = "/home/dynamodblocal"
 		}
-		return []byte(fmt.Sprintf("sha256:img|%v|%s|%s \n", !f.stopped, wd, strings.Join(m, " "))), nil, nil
+		cmd := f.cmd
+		if cmd == "" {
+			cmd = `["-jar","DynamoDBLocal.jar","-sharedDb"]`
+		}
+		return []byte(fmt.Sprintf("sha256:img|%v|%s|%s |%s\n", !f.stopped, wd, strings.Join(m, " "), cmd)), nil, nil
 	case "stop", "start":
 		return []byte(args[1]), nil, nil
 	case "cp":
@@ -191,8 +202,11 @@ func TestCarryDynamoDB_CopiesVerifiesThenWrites(t *testing.T) {
 	if err := secureCompose(&config.Config{MountAWSDir: "off"}, filepath.Join(dir, config.ComposeSubDir)); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.calls) != 0 || composeNow(t, dir) != got {
-		t.Errorf("second upgrade: calls %q", f.calls)
+	// Second upgrade: the file is secured and the container is on the
+	// volume, so it only looks.
+	checkCalls(t, f.calls, "compose ps -a -q dynamodb-local", "inspect -f")
+	if composeNow(t, dir) != got {
+		t.Error("second upgrade changed the file")
 	}
 }
 
@@ -456,4 +470,168 @@ func TestCarryScripts_RealShell(t *testing.T) {
 			t.Error("file at the real name")
 		}
 	})
+}
+
+// cutOff runs an upgrade that dies after the file is written but before
+// DynamoDB Local is recreated (the recreate fails; a SIGKILL there leaves
+// the same state): the file is secured, the old container is stopped with
+// its tables still in its layer, and the volume holds the carried copy.
+func cutOff(t *testing.T) (*fakeDocker, string) {
+	t.Helper()
+	f := newFake(map[string][]byte{layerPath: sqliteDB})
+	f.failOn = "compose up"
+	dir, compose, err := carryRun(t, f, false)
+	if err == nil || composeNow(t, dir) == compose {
+		t.Fatalf("cut-off fixture: err = %v", err)
+	}
+	f.failOn, f.stopped, f.calls = "", true, nil
+	return f, dir
+}
+
+var carrySteps = []string{
+	"compose ps -a -q dynamodb-local", "inspect -f", "stop " + ddbID,
+	"cp " + ddbID + ":" + layerPath + "-journal", "cp " + ddbID + ":" + layerPath + "-wal",
+	"cp " + ddbID + ":" + layerPath + " ", "run --rm --volumes-from " + ddbID,
+}
+
+// K4: a rerun looks at the container, not only the file: it carries
+// (SAME) and recreates DynamoDB Local on the volume.
+func TestCarryDynamoDB_CutOffThenRerun(t *testing.T) {
+	f, dir := cutOff(t)
+	if err := secureCompose(&config.Config{MountAWSDir: "off"}, filepath.Join(dir, config.ComposeSubDir)); err != nil {
+		t.Fatal(err)
+	}
+	checkCalls(t, f.calls, append(carrySteps, recreate)...)
+	if !strings.Contains(f.cmd, "-dbPath") || string(f.volume[volumePath]) != string(sqliteDB) {
+		t.Errorf("not recreated on the volume: %s", f.cmd)
+	}
+}
+
+// K4b: after the cut the old container was started and written to. The
+// rerun finds its layer differs from the volume and refuses: it neither
+// recreates (which would drop the new rows) nor overwrites the volume.
+func TestCarryDynamoDB_CutOffThenWrittenThenUpgrade(t *testing.T) {
+	f, dir := cutOff(t)
+	newer := []byte("SQLite format 3\x00 tables: keepme + written-after-kill")
+	f.layer[layerPath], f.stopped = newer, false
+	err := secureCompose(&config.Config{MountAWSDir: "off"}, filepath.Join(dir, config.ComposeSubDir))
+	if err == nil || !strings.Contains(err.Error(), "already holds a different database") {
+		t.Fatalf("err = %v", err)
+	}
+	checkCalls(t, f.calls, append(carrySteps, "start "+ddbID)...)
+	if string(f.layer[layerPath]) != string(newer) || string(f.volume[volumePath]) != string(sqliteDB) {
+		t.Error("a copy was overwritten or dropped")
+	}
+	staged, _ := filepath.Glob(filepath.Join(dir, config.ComposeSubDir, ".dynamodb-carry-*", dynamoDBFile))
+	kept := false
+	for _, p := range staged {
+		b, _ := os.ReadFile(p)
+		kept = kept || string(b) == string(newer)
+	}
+	if !kept {
+		t.Error("the newer rows have no staged copy")
+	}
+}
+
+// `upgrade worker` after the cut: it brings DynamoDB Local onto its volume
+// before anything else, and refuses (no pull, no up) when it cannot.
+func TestUpgradeWorker_AfterCutOff(t *testing.T) {
+	t.Run("same data: recreated", func(t *testing.T) {
+		f, _ := cutOff(t)
+		err := upgradeDockerService("worker", false)
+		checkCalls(t, f.calls, append(carrySteps, recreate)...)
+		// The pull then fails: there is no docker in the test PATH.
+		if err == nil || !strings.Contains(err.Error(), "pull worker failed") {
+			t.Errorf("err = %v", err)
+		}
+	})
+	t.Run("newer rows: refuses", func(t *testing.T) {
+		f, _ := cutOff(t)
+		f.layer[layerPath] = []byte("SQLite format 3\x00 newer")
+		err := upgradeDockerService("worker", false)
+		if err == nil || !strings.Contains(err.Error(), "checking DynamoDB Local") {
+			t.Fatalf("err = %v", err)
+		}
+		for _, c := range f.calls {
+			if strings.HasPrefix(c, "compose up") {
+				t.Errorf("recreated: %q", c)
+			}
+		}
+	})
+	t.Run("no container: says so", func(t *testing.T) {
+		f, _ := cutOff(t)
+		f.ids = ""
+		err := upgradeDockerService("worker", false)
+		checkCalls(t, f.calls, "compose ps -a -q dynamodb-local")
+		if err == nil || !strings.Contains(err.Error(), "pull worker failed") {
+			t.Errorf("did not go on to the worker: %v", err)
+		}
+	})
+}
+
+// The check before a recreate does nothing for a file that still keeps
+// the tables in the container (the up does not change that container).
+func TestEnsureDynamoDB_OldFileUntouched(t *testing.T) {
+	f := newFake(map[string][]byte{layerPath: sqliteDB})
+	main, _ := os.ReadFile("../bootstrap/testdata/compose-main-6b6855b.yml")
+	dir := localInstall(t, string(main))
+	dockerRun = f.run
+	if err := ensureDynamoDBOnVolume(filepath.Join(dir, config.ComposeSubDir)); err != nil || len(f.calls) != 0 {
+		t.Errorf("err = %v, calls %q", err, f.calls)
+	}
+	if bootstrap.BeforeComposeUp == nil {
+		t.Error("bootstrap's compose up paths are not guarded")
+	}
+}
+
+// A second upgrade of the same install refuses at once and touches no
+// container; the lock goes with the first.
+func TestUpgrade_Lock(t *testing.T) {
+	f, dir := cutOff(t)
+	cd := filepath.Join(dir, config.ComposeSubDir)
+	release, err := lockUpgrade(cd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range []func() error{
+		func() error { return upgradeDockerServices(false) },
+		func() error { return upgradeDockerService("worker", false) },
+	} {
+		if err := run(); err == nil || !strings.Contains(err.Error(), "another reposwarm upgrade is running") {
+			t.Errorf("err = %v", err)
+		}
+	}
+	if len(f.calls) != 0 {
+		t.Errorf("docker called: %q", f.calls)
+	}
+	release()
+	again, err := lockUpgrade(cd)
+	if err != nil {
+		t.Fatalf("lock not released: %v", err)
+	}
+	again()
+}
+
+// A verified carry removes the staged copies of earlier attempts and
+// keeps its own.
+func TestCarryDynamoDB_PrunesOldStages(t *testing.T) {
+	f := newFake(map[string][]byte{layerPath: sqliteDB})
+	main, _ := os.ReadFile("../bootstrap/testdata/compose-main-6b6855b.yml")
+	dir := localInstall(t, string(main))
+	cd := filepath.Join(dir, config.ComposeSubDir)
+	for _, d := range []string{".dynamodb-carry-1", ".dynamodb-carry-2"} {
+		_ = os.MkdirAll(filepath.Join(cd, d), 0o700)
+		_ = os.WriteFile(filepath.Join(cd, d, dynamoDBFile), otherDB, 0o600)
+	}
+	dockerRun = f.run
+	oldJSON := flagJSON
+	flagJSON = true
+	t.Cleanup(func() { flagJSON = oldJSON })
+	if err := secureCompose(&config.Config{MountAWSDir: "off"}, cd); err != nil {
+		t.Fatal(err)
+	}
+	left, _ := filepath.Glob(filepath.Join(cd, ".dynamodb-carry-*"))
+	if len(left) != 1 || strings.HasSuffix(left[0], "-1") || strings.HasSuffix(left[0], "-2") {
+		t.Errorf("stages left: %v", left)
+	}
 }

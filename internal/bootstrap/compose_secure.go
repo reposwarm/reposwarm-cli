@@ -1290,3 +1290,35 @@ func checkDynamoDB(svc map[string]any) []string {
 	}
 	return out
 }
+
+// ComposeKeepsDynamoDBOnVolume reports whether the docker-compose.yml in
+// composeDir runs DynamoDB Local with its tables on its volume (-dbPath).
+// Only then may an old container, which still keeps them in its own
+// layer, be carried over and recreated.
+func ComposeKeepsDynamoDBOnVolume(composeDir string) bool {
+	b, err := os.ReadFile(filepath.Join(composeDir, "docker-compose.yml"))
+	if err != nil {
+		return false
+	}
+	var doc struct {
+		Services map[string]map[string]any `yaml:"services"`
+	}
+	if yaml.Unmarshal(b, &doc) != nil {
+		return false
+	}
+	svc, ok := doc.Services["dynamodb-local"]
+	return ok && len(checkDynamoDB(svc)) == 0
+}
+
+// BeforeComposeUp runs before a docker compose up that may recreate
+// DynamoDB Local (set by the commands package; nil in tests). It carries
+// tables from an old container that still keeps them in its layer onto the
+// volume and recreates it, or refuses; the up must not run on an error.
+var BeforeComposeUp func(composeDir string) error
+
+func beforeComposeUp(composeDir string) error {
+	if BeforeComposeUp == nil {
+		return nil
+	}
+	return BeforeComposeUp(composeDir)
+}

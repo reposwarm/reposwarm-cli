@@ -398,3 +398,32 @@ func TestSecureExistingCompose_CarryUndo(t *testing.T) {
 		})
 	}
 }
+
+// Every compose up here that may recreate DynamoDB Local asks first, and
+// does not run on a refusal.
+func TestComposeUpPathsAskFirst(t *testing.T) {
+	dir := install(t, mainCompose(t), false, nil)
+	t.Setenv("PATH", t.TempDir()) // no docker
+	orig := BeforeComposeUp
+	defer func() { BeforeComposeUp = orig }()
+	asked := 0
+	BeforeComposeUp = func(string) error { asked++; return errors.New("refused here") }
+	if err := LocalRestart(dir, "api", &Config{}); err == nil || err.Error() != "refused here" {
+		t.Errorf("restart: %v", err)
+	}
+	if err := localStartTemporal(dir, &Config{}); err == nil || err.Error() != "refused here" {
+		t.Errorf("start: %v", err)
+	}
+	if asked != 2 {
+		t.Errorf("asked %d", asked)
+	}
+	if ComposeKeepsDynamoDBOnVolume(filepath.Join(dir, ComposeSubDir)) {
+		t.Error("main's file reported on the volume")
+	}
+	if _, err := SecureExistingCompose(dir, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !ComposeKeepsDynamoDBOnVolume(filepath.Join(dir, ComposeSubDir)) {
+		t.Error("secured file not reported on the volume")
+	}
+}
