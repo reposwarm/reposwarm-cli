@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/reposwarm/reposwarm-cli/internal/api"
 	"github.com/reposwarm/reposwarm-cli/internal/output"
 	"github.com/spf13/cobra"
 )
@@ -40,10 +41,10 @@ Examples:
 
 			// Send cancel signal
 			var result any
-			if err := client.Post(ctx(), "/workflows/"+workflowID+"/cancel", nil, &result); err != nil {
+			if err := client.Post(ctx(), "/workflows/"+api.PathSegment(workflowID)+"/cancel", nil, &result); err != nil {
 				// If /cancel endpoint doesn't exist, fall back to terminate with reason
 				body := map[string]string{"reason": "Gracefully cancelled via CLI"}
-				if err2 := client.Post(ctx(), "/workflows/"+workflowID+"/terminate", body, &result); err2 != nil {
+				if err2 := client.Post(ctx(), "/workflows/"+api.PathSegment(workflowID)+"/terminate", body, &result); err2 != nil {
 					return fmt.Errorf("cancel failed: %w (terminate fallback also failed: %v)", err, err2)
 				}
 			}

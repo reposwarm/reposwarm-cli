@@ -35,8 +35,10 @@ var discardLocalDB bool
 
 const dynamoDBFile = "shared-local-instance.db"
 
-// inspectFormat gives image|running|working dir|mount destinations|command.
-const inspectFormat = `{{.Image}}|{{.State.Running}}|{{.Config.WorkingDir}}|{{range .Mounts}}{{.Destination}} {{end}}|{{json .Config.Cmd}}`
+// inspectFormat gives image|status|working dir|mount destinations|command.
+// Status, not .State.Running: Running is also true for a paused or
+// restarting container, which serves nothing.
+const inspectFormat = `{{.Image}}|{{.State.Status}}|{{.Config.WorkingDir}}|{{range .Mounts}}{{.Destination}} {{end}}|{{json .Config.Cmd}}`
 
 var containerIDRE = regexp.MustCompile(`^[0-9a-f]{12,64}$`)
 
@@ -118,12 +120,13 @@ func carryDynamoDBData(composeDir string, discard, secured bool) (undo func(), e
 	if err != nil || len(parts) != 5 || parts[0] == "" {
 		return nil, lost("its container could not be inspected (" + firstLine(errOut) + ")")
 	}
-	image, running, workDir := parts[0], parts[1] == "true", parts[2]
+	image, running, workDir := parts[0], parts[1] == "running", parts[2]
 	if strings.Contains(parts[4], `"-dbPath"`) {
 		// Already started on the volume: its tables are there.
 		if secured && !running {
-			// Created or exited (e.g. a create that failed after the cut
-			// left it Created, with no network): not a database. Starting
+			// Created, exited, paused or restarting (e.g. a create that
+			// failed after the cut left it Created, with no network): not
+			// a database. Starting
 			// it as it is may leave it unreachable, so recreate it.
 			return nil, recreateDownDynamoDB(composeDir, "was not running")
 		}

@@ -63,7 +63,7 @@ Examples:
 					break
 				}
 				var index api.WikiIndex
-				if err := client.Get(ctx(), "/wiki/"+repoName, &index); err != nil {
+				if err := client.Get(ctx(), "/wiki/"+api.PathSegment(repoName), &index); err != nil {
 					continue
 				}
 				for _, s := range index.Sections {
@@ -75,7 +75,7 @@ Examples:
 						continue
 					}
 					var content api.WikiContent
-					if err := client.Get(ctx(), "/wiki/"+repoName+"/"+sName, &content); err != nil {
+					if err := client.Get(ctx(), "/wiki/"+api.PathSegment(repoName)+"/"+api.PathSegment(sName), &content); err != nil {
 						continue
 					}
 					for _, line := range strings.Split(content.Content, "\n") {

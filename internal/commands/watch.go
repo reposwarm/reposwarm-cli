@@ -50,7 +50,7 @@ func watchSingle(client *api.Client, workflowID string, interval int) error {
 	lastStatus := ""
 	for {
 		var wf api.WorkflowExecution
-		if err := client.Get(ctx(), "/workflows/"+workflowID, &wf); err != nil {
+		if err := client.Get(ctx(), "/workflows/"+api.PathSegment(workflowID), &wf); err != nil {
 			F.Error(fmt.Sprintf("Poll failed: %s", err))
 			time.Sleep(time.Duration(interval) * time.Second)
 			continue

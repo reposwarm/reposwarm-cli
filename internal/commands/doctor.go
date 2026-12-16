@@ -511,6 +511,8 @@ func checkAPI() []checkResult {
 	// Worker
 	if health.Worker.Connected {
 		c = checkResult{"Worker", "ok", fmt.Sprintf("connected (%d active)", health.Worker.Count)}
+	} else if health.WorkerUnknown() {
+		c = checkResult{"Worker", "warn", api.WorkerUnknownText}
 	} else {
 		c = checkResult{"Worker", "warn", "no worker connected — investigations will queue but not run"}
 	}
@@ -675,7 +677,7 @@ func checkStalledWorkflows() []checkResult {
 		repo := repoName(w.WorkflowID)
 		var wikiIndex api.WikiIndex
 		sections := 0
-		if err := client.Get(ctx(), "/wiki/"+repo, &wikiIndex); err == nil {
+		if err := client.Get(ctx(), "/wiki/"+api.PathSegment(repo), &wikiIndex); err == nil {
 			sections = len(wikiIndex.Sections)
 		}
 

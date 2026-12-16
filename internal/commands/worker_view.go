@@ -72,6 +72,9 @@ func remoteWorkerCheck(health *api.HealthResponse) preflightCheck {
 			"API reports %d connected on %s (worker runs off the API host; its process and settings are not visible)",
 			health.Worker.Count, health.Temporal.TaskQueue)}
 	}
+	if health.WorkerUnknown() {
+		return preflightCheck{"Workers", "fail", fmt.Sprintf("%s (queue %s)", api.WorkerUnknownText, health.Temporal.TaskQueue)}
+	}
 	return preflightCheck{"Workers", "fail", fmt.Sprintf(
 		"API reports no worker connected on %s — investigations will queue but not run", health.Temporal.TaskQueue)}
 }

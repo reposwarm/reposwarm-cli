@@ -32,10 +32,10 @@ Examples:
 			if len(args) == 3 {
 				section := args[2]
 				var c1, c2 api.WikiContent
-				if err := client.Get(ctx(), "/wiki/"+repo1+"/"+section, &c1); err != nil {
+				if err := client.Get(ctx(), "/wiki/"+api.PathSegment(repo1)+"/"+api.PathSegment(section), &c1); err != nil {
 					return fmt.Errorf("reading %s/%s: %w", repo1, section, err)
 				}
-				if err := client.Get(ctx(), "/wiki/"+repo2+"/"+section, &c2); err != nil {
+				if err := client.Get(ctx(), "/wiki/"+api.PathSegment(repo2)+"/"+api.PathSegment(section), &c2); err != nil {
 					return fmt.Errorf("reading %s/%s: %w", repo2, section, err)
 				}
 
@@ -72,10 +72,10 @@ Examples:
 
 			// Compare all sections
 			var idx1, idx2 api.WikiIndex
-			if err := client.Get(ctx(), "/wiki/"+repo1, &idx1); err != nil {
+			if err := client.Get(ctx(), "/wiki/"+api.PathSegment(repo1), &idx1); err != nil {
 				return err
 			}
-			if err := client.Get(ctx(), "/wiki/"+repo2, &idx2); err != nil {
+			if err := client.Get(ctx(), "/wiki/"+api.PathSegment(repo2), &idx2); err != nil {
 				return err
 			}
 

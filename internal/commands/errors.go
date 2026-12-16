@@ -261,7 +261,7 @@ func detectStalls(client *api.Client, w api.WorkflowExecution, stallMinutes int)
 	var histResp struct {
 		Data api.WorkflowHistory `json:"data"`
 	}
-	if err := client.Get(ctx(), fmt.Sprintf("/workflows/%s/history", w.WorkflowID), &histResp); err != nil {
+	if err := client.Get(ctx(), "/workflows/"+api.PathSegment(w.WorkflowID)+"/history", &histResp); err != nil {
 		return stalls
 	}
 
@@ -411,7 +411,7 @@ func getWorkflowErrors(client *api.Client, workflowID string) []WorkflowError {
 	var histResp struct {
 		Data api.WorkflowHistory `json:"data"`
 	}
-	if err := client.Get(ctx(), fmt.Sprintf("/workflows/%s/history", workflowID), &histResp); err != nil {
+	if err := client.Get(ctx(), "/workflows/"+api.PathSegment(workflowID)+"/history", &histResp); err != nil {
 		return nil
 	}
 

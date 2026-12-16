@@ -93,6 +93,10 @@ func (c *Client) Delete(ctx context.Context, path string, result any) error {
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body any, result any) error {
+	if emptySegment(path) {
+		// An empty name would hit another route ("/wiki/" is the list).
+		return fmt.Errorf("refused: empty name in API path %s", output.SafeText(path))
+	}
 	url := c.BaseURL + path
 
 	var bodyReader io.Reader

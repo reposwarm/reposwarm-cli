@@ -64,7 +64,7 @@ Equivalent to:
 
 			body := map[string]string{"reason": "Retried via CLI"}
 			var termResult any
-			if err := client.Post(ctx(), "/workflows/"+workflowID+"/terminate", body, &termResult); err != nil {
+			if err := client.Post(ctx(), "/workflows/"+api.PathSegment(workflowID)+"/terminate", body, &termResult); err != nil {
 				if !flagJSON {
 					output.F.Warning(fmt.Sprintf("Terminate returned error (may already be done): %v", err))
 				}

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -101,7 +100,7 @@ func (p *runPoller) poll() (string, string, error) {
 // A time that does not parse counts the section.
 func stepsSince(client *api.Client, repoName, runStart string) map[string]bool {
 	var index api.WikiIndex
-	if err := client.Get(ctx(), "/wiki/"+url.PathEscape(repoName), &index); err != nil {
+	if err := client.Get(ctx(), "/wiki/"+api.PathSegment(repoName), &index); err != nil {
 		return map[string]bool{}
 	}
 	start, startErr := time.Parse(time.RFC3339Nano, runStart)

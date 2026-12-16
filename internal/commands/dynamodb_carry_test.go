@@ -31,6 +31,7 @@ type fakeDocker struct {
 	failStderr string // its stderr ("" means a one-line daemon error)
 	partial    bool   // the helper's copy is short (PARTIAL)
 	stopped    bool   // the old container was not running
+	status     string // .State.Status when not "" (paused, restarting); else running or exited
 	workDir    string // "" means the image's /home/dynamodblocal
 	cmd        string // "" means main's -sharedDb command (no -dbPath)
 	started    int    // how often the container was started (StartedAt)
@@ -66,7 +67,7 @@ func (f *fakeDocker) run(dir string, args ...string) ([]byte, []byte, error) {
 			f.ids = ddbID + "\n"
 			f.cmd = `["-jar","DynamoDBLocal.jar","-sharedDb","-dbPath","/home/dynamodblocal/data"]`
 			f.layer = map[string][]byte{}
-			f.stopped = false
+			f.stopped, f.status = false, ""
 		}
 		return nil, nil, nil
 	case "inspect":
@@ -85,7 +86,14 @@ func (f *fakeDocker) run(dir string, args ...string) ([]byte, []byte, error) {
 		if cmd == "" {
 			cmd = `["-jar","DynamoDBLocal.jar","-sharedDb"]`
 		}
-		return []byte(fmt.Sprintf("sha256:img|%v|%s|%s |%s\n", !f.stopped, wd, strings.Join(m, " "), cmd)), nil, nil
+		status := f.status
+		if status == "" {
+			status = "running"
+			if f.stopped {
+				status = "exited"
+			}
+		}
+		return []byte(fmt.Sprintf("sha256:img|%s|%s|%s |%s\n", status, wd, strings.Join(m, " "), cmd)), nil, nil
 	case "stop":
 		f.stopped = true
 		return []byte(args[1]), nil, nil
@@ -1177,9 +1185,89 @@ func TestComposeError(t *testing.T) {
 		{" Container x  Creating\n Container x  Created\nsomething broke\n", "something broke"},
 		{"Error response from daemon: port is already allocated\n Container x  Stopped\n", "Error response from daemon: port is already allocated"},
 		{"", "exit status 1"},
+		{"Error response from daemon: first\n Container x  Created\nError: second\n", "Error response from daemon: first; Error: second"},
 	} {
 		if got := composeError([]byte(c.in), errors.New("exit status 1")); got != c.want {
 			t.Errorf("composeError(%q) = %q, want %q", c.in, got, c.want)
 		}
 	}
+}
+
+// onVolumeAs is a DynamoDB Local container already on the volume (-dbPath)
+// in the given docker state.
+func onVolumeAs(f *fakeDocker, status string) {
+	f.ids, f.layer, f.status = ddbID+"\n", map[string][]byte{}, status
+	f.cmd = `["-jar","DynamoDBLocal.jar","-sharedDb","-dbPath","/home/dynamodblocal/data"]`
+	// .State.Running is true for paused and restarting.
+	f.stopped = status != "running" && status != "paused" && status != "restarting"
+}
+
+// A paused or restarting DynamoDB Local reports .State.Running true but
+// serves nothing: it is down, the same as Exited. It is recreated on its
+// volume, never started as it is, and a failed recreate exits non-zero.
+func TestCarryDynamoDB_PausedOrRestartingIsDown(t *testing.T) {
+	for _, status := range []string{"paused", "restarting", "exited", "created", "dead"} {
+		t.Run(status+" is recreated", func(t *testing.T) {
+			f, dir := cutAfterRm(t)
+			onVolumeAs(f, status)
+			release, err := lockAndEnsure(filepath.Join(dir, config.ComposeSubDir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			release()
+			for _, c := range f.calls {
+				if strings.HasPrefix(c, "start ") {
+					t.Errorf("started it as it is: %q", c)
+				}
+			}
+			if f.calls[len(f.calls)-1] != recreate {
+				t.Errorf("not recreated: %q", f.calls)
+			}
+			if string(f.volume[volumePath]) != string(sqliteDB) {
+				t.Error("the tables on the volume changed")
+			}
+		})
+		t.Run(status+", recreate fails: restart worker --json exits non-zero", func(t *testing.T) {
+			f, _ := cutAfterRm(t)
+			onVolumeAs(f, status)
+			f.failOn = recreate
+			o, _, err := runCmdStderr(t, "restart", "worker", "--json")
+			if err == nil {
+				t.Fatalf("exit 0 with DynamoDB Local %s:\n%s", status, o)
+			}
+			var got []map[string]any
+			if err := jsonUnmarshal(o, &got); err != nil || len(got) == 0 {
+				t.Fatalf("json: %v %q", err, o)
+			}
+			if got[0]["status"] != "error" || !strings.Contains(fmt.Sprint(got[0]["error"]), "was not running") {
+				t.Errorf("json %q", o)
+			}
+		})
+	}
+	t.Run("running: nothing to do", func(t *testing.T) {
+		f, dir := cutAfterRm(t)
+		onVolumeAs(f, "running")
+		release, err := lockAndEnsure(filepath.Join(dir, config.ComposeSubDir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+		checkCalls(t, f.calls, "compose ps -a -q dynamodb-local", "inspect -f")
+	})
+}
+
+// An old (unsecured) file with a stopped container already on -dbPath:
+// its tables are on the volume, so there is nothing to carry, and the
+// check does not recreate it from the old file (that would drop -dbPath).
+func TestCarryDynamoDB_UnsecuredFileStoppedDbPathContainer(t *testing.T) {
+	f := newFake(map[string][]byte{})
+	onVolumeAs(f, "exited")
+	orig := dockerRun
+	dockerRun = f.run
+	t.Cleanup(func() { dockerRun = orig })
+	undo, err := carryDynamoDBData(t.TempDir(), false, false)
+	if err != nil || undo == nil {
+		t.Fatalf("undo %v err %v", undo != nil, err)
+	}
+	checkCalls(t, f.calls, "compose ps -a -q dynamodb-local", "inspect -f")
 }

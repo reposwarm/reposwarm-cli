@@ -108,7 +108,7 @@ func newPromptsListCmd() *cobra.Command {
 
 			// Get sections from first repo with results
 			var index api.WikiIndex
-			if err := client.Get(ctx(), "/wiki/"+repoList.Repos[0].Name, &index); err != nil {
+			if err := client.Get(ctx(), "/wiki/"+api.PathSegment(repoList.Repos[0].Name), &index); err != nil {
 				output.F.Info("No prompts configured")
 				return nil
 			}
@@ -121,7 +121,7 @@ func newPromptsListCmd() *cobra.Command {
 			}
 			for i := 0; i < sampleSize; i++ {
 				var idx api.WikiIndex
-				if err := client.Get(ctx(), "/wiki/"+repoList.Repos[i].Name, &idx); err != nil {
+				if err := client.Get(ctx(), "/wiki/"+api.PathSegment(repoList.Repos[i].Name), &idx); err != nil {
 					continue
 				}
 				for _, s := range idx.Sections {

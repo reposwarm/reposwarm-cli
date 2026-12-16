@@ -138,7 +138,7 @@ func renderDashboard(client *api.Client, focusRepo string) error {
 
 		// Try to get completed steps from wiki
 		var index api.WikiIndex
-		if err := client.Get(ctx(), fmt.Sprintf("/wiki/%s", name), &index); err == nil {
+		if err := client.Get(ctx(), "/wiki/"+api.PathSegment(name), &index); err == nil {
 			done := map[string]bool{}
 			for _, s := range index.Sections {
 				done[s.Name()] = true
@@ -329,7 +329,7 @@ func dashboardJSON() error {
 		currentStep := ""
 
 		var index api.WikiIndex
-		if err := client.Get(ctx(), fmt.Sprintf("/wiki/%s", name), &index); err == nil {
+		if err := client.Get(ctx(), "/wiki/"+api.PathSegment(name), &index); err == nil {
 			done := map[string]bool{}
 			for _, s := range index.Sections {
 				done[s.Name()] = true

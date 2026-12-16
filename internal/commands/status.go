@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/reposwarm/reposwarm-cli/internal/api"
 	"github.com/reposwarm/reposwarm-cli/internal/config"
 	"github.com/reposwarm/reposwarm-cli/internal/output"
 	"github.com/spf13/cobra"
@@ -47,6 +48,9 @@ func newStatusCmd() *cobra.Command {
 					"worker":    health.Worker.Connected,
 					"apiUrl":    config.RedactURL(cfg.APIUrl),
 				}
+				if health.Worker.Status != "" {
+					result["workerStatus"] = health.Worker.Status
+				}
 				if cfg.IsDockerInstall() {
 					result["uiUrl"] = fmt.Sprintf("http://localhost:%s", cfg.EffectiveUIPort())
 					result["temporalUiUrl"] = fmt.Sprintf("http://localhost:%s", cfg.EffectiveTemporalUIPort())
@@ -71,7 +75,11 @@ func newStatusCmd() *cobra.Command {
 			F.Println()
 			F.KeyValue("Temporal", svcStatus("Temporal", health.Temporal.Connected))
 			F.KeyValue("DynamoDB", svcStatus("DynamoDB", health.DynamoDB.Connected))
-			F.KeyValue("Worker", svcStatus("Worker", health.Worker.Connected))
+			if health.WorkerUnknown() {
+				F.KeyValue("Worker", api.WorkerUnknownText)
+			} else {
+				F.KeyValue("Worker", svcStatus("Worker", health.Worker.Connected))
+			}
 
 			if health.Temporal.Connected {
 				F.KeyValue("  namespace", health.Temporal.Namespace)
