@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -74,10 +76,21 @@ func SecureExistingCompose(installDir, bindAddress, mountAWSDir string) (*Secure
 			return nil, fmt.Errorf("%s sits next to docker-compose.yml and docker compose merges it, so its ports cannot be checked here; not changing anything. Move its settings into docker-compose.yml, or secure it by hand", o)
 		}
 	}
+	for _, o := range []string{"compose.yaml", "compose.yml", "docker-compose.yaml"} {
+		if _, err := os.Stat(filepath.Join(dir, o)); err == nil {
+			return nil, fmt.Errorf("%s sits next to docker-compose.yml and docker compose runs it instead, so securing docker-compose.yml would not help; not changing anything. Remove or rename it", o)
+		}
+	}
+	if os.Getenv("COMPOSE_FILE") != "" {
+		return nil, errors.New("COMPOSE_FILE is set in this shell, so docker compose may run other files; not changing anything. Unset it and run again")
+	}
 	rep := &SecureReport{}
 
 	// .env keys the old fake-key lines passed to the containers.
 	dotEnv, err := readEnvFile(envPath)
+	if err == nil && (dotEnv.get("COMPOSE_FILE") != "" || dotEnv.get("COMPOSE_PATH_SEPARATOR") != "") {
+		return nil, errors.New("temporal/.env sets COMPOSE_FILE, so docker compose may run other files whose ports cannot be checked here; not changing anything. Remove that line and run again")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +156,10 @@ func SecureExistingCompose(installDir, bindAddress, mountAWSDir string) (*Secure
 		}
 		bak := w.path + ".bak." + stamp
 		if err := writeFileAtomic(bak, data, fileMode(w.path, 0600)); err != nil {
-			return nil, fmt.Errorf("backing up %s: %w", filepath.Base(w.path), err)
+			for _, b := range rep.Backups {
+				os.Remove(b)
+			}
+			return nil, fmt.Errorf("backing up %s: %w; nothing was changed", filepath.Base(w.path), err)
 		}
 		backups[w.path] = bak
 		rep.Backups = append(rep.Backups, bak)
@@ -187,6 +203,10 @@ func planDotEnvMove(dotEnv, workerEnv *envFile, rep *SecureReport) (*envFile, *e
 	}
 	if workerEnv.hasIdentity() || id == "" || secret == "" {
 		rep.Notes = append(rep.Notes, "temporal/.env holds an AWS key the old compose file gave the containers, but worker.env already names an AWS identity (or the key pair is incomplete). The containers now use worker.env only. Choose one: move the .env key pair into worker.env, or delete it from .env. Nothing was moved.")
+		return dotEnv, workerEnv
+	}
+	if !plainEnvValue(id) || !plainEnvValue(secret) {
+		rep.Notes = append(rep.Notes, "temporal/.env holds an AWS key pair the old compose file gave the containers, but a value has characters (such as $, # or spaces) that would change meaning in worker.env, so it was not moved. Move it into worker.env by hand, or delete it from .env.")
 		return dotEnv, workerEnv
 	}
 	nw := &envFile{lines: append([]string(nil), workerEnv.lines...), crlf: workerEnv.crlf}
@@ -248,6 +268,16 @@ func mapKey(m *yaml.Node, key string) *yaml.Node {
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		if m.Content[i].Value == key {
 			return m.Content[i]
+		}
+	}
+	return nil
+}
+
+// mapVal returns the value node for key as written (an alias is not followed).
+func mapVal(m *yaml.Node, key string) *yaml.Node {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return m.Content[i+1]
 		}
 	}
 	return nil
@@ -318,6 +348,7 @@ func (d *composeDoc) plan(p *patcher, bind string, wantMount bool, awsDir string
 			if err := p.planFakeKeys(name, env); err != nil {
 				return err
 			}
+			p.dropEmptyEnv(svc, env)
 		}
 	}
 	worker := d.service("worker")
@@ -528,6 +559,29 @@ func (p *patcher) planPort(svc string, item *yaml.Node, host string, follow bool
 	}
 }
 
+// dropEmptyEnv deletes an "environment:" key line whose block entries are
+// all fake keys, so no empty (null) environment is left behind.
+func (p *patcher) dropEmptyEnv(svc, env *yaml.Node) {
+	raw := mapVal(svc, "environment")
+	k := mapKey(svc, "environment")
+	if raw != env || env.Anchor != "" || env.Style&yaml.FlowStyle != 0 || len(env.Content) == 0 || k == nil || !p.lineStartsWith(k) || env.Line <= k.Line {
+		return
+	}
+	step := 1
+	if env.Kind == yaml.MappingNode {
+		step = 2
+	}
+	for i := step - 1; i < len(env.Content); i += step {
+		if !isFakeKey(env.Content[i].Value) {
+			return
+		}
+	}
+	if strings.TrimSpace(strings.SplitN(strings.TrimSpace(string(p.line(k)[k.Column-1:])), "#", 2)[0]) != "environment:" {
+		return
+	}
+	p.deletes[k.Line-1] = true
+}
+
 // planFakeKeys deletes the fake-key environment lines.
 func (p *patcher) planFakeKeys(svc string, env *yaml.Node) error {
 	switch env.Kind {
@@ -633,6 +687,12 @@ func equalStrings(a, b []string) bool {
 }
 
 // mountTarget returns the container path of a volume entry.
+// isAWSTarget reports a container path that is the worker's ~/.aws, in any
+// spelling ("//", "/./", trailing "/").
+func isAWSTarget(t string) bool {
+	return t != "" && path.Clean(t) == awsContainerDir
+}
+
 func mountTarget(n *yaml.Node) string {
 	n = deref(n)
 	switch n.Kind {
@@ -660,11 +720,14 @@ func lastLine(n *yaml.Node) int {
 }
 
 func (p *patcher) planAWSMount(worker *yaml.Node, want bool, awsDir string, rep *SecureReport) error {
+	if raw := mapVal(worker, "volumes"); raw != nil && (raw.Kind == yaml.AliasNode || raw.Anchor != "") {
+		return errors.New("the worker's volumes list is shared with another service through an anchor, so the ~/.aws mount cannot be changed for the worker alone; not changing the file")
+	}
 	vols := mapGet(worker, "volumes")
 	var existing *yaml.Node
 	if vols != nil && vols.Kind == yaml.SequenceNode {
 		for _, it := range vols.Content {
-			if strings.TrimRight(mountTarget(it), "/") == awsContainerDir {
+			if isAWSTarget(mountTarget(it)) {
 				existing = it
 			}
 		}
@@ -733,6 +796,18 @@ func checkSecuredCompose(orig, updated []byte, bind string, wantMount bool, rep 
 		}
 	}
 	var open, problems []string
+	problems = append(problems, changedSettings(orig, updated, before.Services, after.Services)...)
+	for name, svc := range after.Services {
+		if _, ok := svc["extends"]; ok {
+			problems = append(problems, name+": uses extends:, so its ports come from elsewhere and cannot be checked")
+		}
+		if nm, _ := svc["network_mode"].(string); nm == "host" && name != "worker" {
+			problems = append(problems, name+": uses network_mode: host, so everything it listens on is open on all interfaces")
+		}
+	}
+	if _, ok := after.Services["worker"]["entrypoint"]; ok {
+		problems = append(problems, "worker: has its own entrypoint:, so the start command would not run as written")
+	}
 	names := make([]string, 0, len(after.Services))
 	for n := range after.Services {
 		names = append(names, n)
@@ -783,14 +858,14 @@ func checkSecuredCompose(orig, updated []byte, bind string, wantMount bool, rep 
 		for _, v := range vols {
 			switch x := v.(type) {
 			case string:
-				if parts := strings.Split(x, ":"); len(parts) >= 2 && strings.TrimRight(parts[1], "/") == awsContainerDir {
+				if parts := strings.Split(x, ":"); len(parts) >= 2 && isAWSTarget(parts[1]) {
 					mounted = true
 					if len(parts) < 3 || !strings.Contains(","+parts[2]+",", ",ro,") {
 						problems = append(problems, "worker: ~/.aws is mounted read-write ("+x+"); make it read-only (:ro)")
 					}
 				}
 			case map[string]any:
-				if t, _ := x["target"].(string); strings.TrimRight(t, "/") == awsContainerDir {
+				if t, _ := x["target"].(string); isAWSTarget(t) {
 					mounted = true
 					if ro, _ := x["read_only"].(bool); !ro {
 						problems = append(problems, "worker: ~/.aws is not mounted read-only")
@@ -838,4 +913,116 @@ func portEntries(v any) []portEntry {
 		}
 	}
 	return out
+}
+
+// changedSettings lists services whose settings changed in ways the patch
+// must never make: anything but ports, the worker's command and ~/.aws
+// mount, and the fake-key environment entries. Top-level keys other than
+// services must not change at all.
+func changedSettings(orig, updated []byte, before, after map[string]map[string]any) []string {
+	var out []string
+	var b, a map[string]any
+	_ = yaml.Unmarshal(orig, &b)
+	_ = yaml.Unmarshal(updated, &a)
+	delete(b, "services")
+	delete(a, "services")
+	// Shared blocks (x-… anchors) may hold ports or fake keys the patch fixed.
+	for _, m := range []map[string]any{b, a} {
+		for k, v := range m {
+			if vm, ok := v.(map[string]any); ok {
+				m[k] = managedOut("", vm)
+			}
+		}
+	}
+	if !reflect.DeepEqual(b, a) {
+		out = append(out, "top-level settings outside services changed")
+	}
+	for name, svc := range before {
+		got, ok := after[name]
+		if !ok {
+			out = append(out, name+": service lost")
+			continue
+		}
+		if !reflect.DeepEqual(managedOut(name, svc), managedOut(name, got)) {
+			out = append(out, name+": settings other than ports, the worker command, the ~/.aws mount and the fake keys changed")
+		}
+	}
+	if len(after) != len(before) {
+		out = append(out, "the list of services changed")
+	}
+	return out
+}
+
+// managedOut copies a decoded service without the parts the patch may change.
+func managedOut(name string, svc map[string]any) map[string]any {
+	c := map[string]any{}
+	for k, v := range svc {
+		c[k] = v
+	}
+	delete(c, "ports")
+	if name == "worker" {
+		delete(c, "command")
+		if vols, ok := c["volumes"].([]any); ok {
+			var keep []any
+			for _, v := range vols {
+				t := ""
+				switch x := v.(type) {
+				case string:
+					if parts := strings.Split(x, ":"); len(parts) >= 2 {
+						t = parts[1]
+					}
+				case map[string]any:
+					t, _ = x["target"].(string)
+				}
+				if !isAWSTarget(t) {
+					keep = append(keep, v)
+				}
+			}
+			if len(keep) == 0 {
+				delete(c, "volumes")
+			} else {
+				c["volumes"] = keep
+			}
+		}
+	}
+	switch env := c["environment"].(type) {
+	case nil:
+		delete(c, "environment")
+	case []any:
+		var keep []any
+		for _, e := range env {
+			if !isFakeKey(fmt.Sprint(e)) {
+				keep = append(keep, e)
+			}
+		}
+		if len(keep) == 0 {
+			delete(c, "environment")
+		} else {
+			c["environment"] = keep
+		}
+	case map[string]any:
+		keep := map[string]any{}
+		for k, v := range env {
+			if !isFakeKey(fmt.Sprint(v)) {
+				keep[k] = v
+			}
+		}
+		if len(keep) == 0 {
+			delete(c, "environment")
+		} else {
+			c["environment"] = keep
+		}
+	}
+	return c
+}
+
+// plainEnvValue reports a value that reads the same unquoted in an env_file:
+// only the characters AWS keys and secrets use.
+func plainEnvValue(v string) bool {
+	for _, r := range v {
+		if !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '/' || r == '+' || r == '=' || r == '-' || r == '_' || r == '.') {
+			return false
+		}
+	}
+	return v != ""
 }

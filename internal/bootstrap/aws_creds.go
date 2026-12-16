@@ -51,7 +51,8 @@ func hasAnyAWSCredentials(getenv func(string) string, awsDir string) bool {
 
 // workerEnvAWSIdentityKeys are worker.env keys that already name an AWS
 // identity; when any is present the shell's credentials are not added.
-var workerEnvAWSIdentityKeys = []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE", "AWS_BEARER_TOKEN_BEDROCK"}
+var workerEnvAWSIdentityKeys = []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_BEARER_TOKEN_BEDROCK",
+	"AWS_ROLE_ARN", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CREDENTIAL_PROCESS"}
 
 // envFile is a KEY=VALUE file kept line for line, so comments, blank lines
 // and order survive; new keys are appended.

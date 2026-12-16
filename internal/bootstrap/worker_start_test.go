@@ -66,6 +66,10 @@ func TestWorkerScript_DummyOnlyWhenTheChainResolvesNothing(t *testing.T) {
 		{"bedrock via CLAUDE_CODE_USE_BEDROCK=1, nothing resolves", map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}, "none", false, "Bedrock is selected but the worker found no usable AWS credentials"},
 		{"bedrock via CLAUDE_PROVIDER, nothing resolves", map[string]string{"CLAUDE_PROVIDER": "bedrock"}, "none", false, "Bedrock is selected"},
 		{"bedrock, chain resolves", map[string]string{"CLAUDE_PROVIDER": "bedrock"}, "ok", false, ""},
+		// Keys the user set are never overwritten, even when they do not resolve.
+		{"keys set, profile missing (ProfileNotFound)", map[string]string{"AWS_PROFILE": "nope", "AWS_ACCESS_KEY_ID": "AKIAREAL", "AWS_SECRET_ACCESS_KEY": "s"}, "none", false, "AWS keys are set for the worker but do not resolve"},
+		{"key id only", map[string]string{"AWS_ACCESS_KEY_ID": "AKIAREAL"}, "none", false, "do not resolve"},
+		{"secret only", map[string]string{"AWS_SECRET_ACCESS_KEY": "s"}, "none", false, "do not resolve"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -78,6 +82,9 @@ func TestWorkerScript_DummyOnlyWhenTheChainResolvesNothing(t *testing.T) {
 			}
 			if got := strings.Contains(out, dummyLine); got != c.wantDummy {
 				t.Errorf("dummy = %v, want %v\n%s", got, c.wantDummy, out)
+			}
+			if c.wantDummy && (strings.Contains(out, "AWS_PROFILE=") || strings.Contains(out, "AWS_DEFAULT_PROFILE=")) {
+				t.Errorf("an unusable profile rides with the dummy (boto3 would still raise ProfileNotFound):\n%s", out)
 			}
 			if c.wantDummy && strings.Contains(out, "AWS_SESSION_TOKEN=") {
 				t.Errorf("a session token rides with the dummy:\n%s", out)

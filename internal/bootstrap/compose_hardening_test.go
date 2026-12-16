@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // securedMain returns main's compose and the text SecureExistingCompose
@@ -68,6 +69,14 @@ func TestSecureExistingCompose_RefusesWhatItCannotCheck(t *testing.T) {
 		{"worker with merge key", "x-base: &base\n  volumes:\n    - data:/data\n" + strings.Replace(main, worker, worker+"    <<: *base\n", 1), nil, "merge key"},
 		{"variable host", strings.Replace(main, `      - "5432:5432"`, `      - "${PGHOST}:5432:5432"`, 1), nil, "not an IP address"},
 		{"localhost host", strings.Replace(main, `      - "5432:5432"`, `      - "localhost:5432:5432"`, 1), nil, "not an IP address"},
+		// Second helper review.
+		{"sibling compose.yaml", main, map[string]string{"compose.yaml": "services:\n  r:\n    ports: [\"6379:6379\"]\n"}, "runs it instead"},
+		{"sibling docker-compose.yaml", main, map[string]string{"docker-compose.yaml": "services: {}\n"}, "runs it instead"},
+		{"COMPOSE_FILE in .env", main, map[string]string{".env": "COMPOSE_FILE=docker-compose.yml:extra.yml\n", "extra.yml": "services:\n  api:\n    ports: !override [\"3000:3000\"]\n"}, "COMPOSE_FILE"},
+		{"extends from another file", strings.Replace(main, "  ui:\n", "  cache:\n    extends: {file: other.yml, service: open}\n\n  ui:\n", 1), map[string]string{"other.yml": "services:\n  open:\n    image: r\n    ports: [\"6379:6379\"]\n"}, "extends"},
+		{"host network on another service", strings.Replace(main, "    image: amazon/dynamodb-local:latest\n", "    image: amazon/dynamodb-local:latest\n    network_mode: host\n", 1), nil, "network_mode: host"},
+		{"worker entrypoint", strings.Replace(main, worker, worker+"    entrypoint: [\"python\"]\n", 1), nil, "entrypoint"},
+		{"value continues on the next line after a fake key", strings.Replace(main, "  ui:\n", "  extra:\n    image: e\n    environment:\n      FOO: bar\n      AWS_SECRET_ACCESS_KEY: fakeSecretKey\n        trailing\n\n  ui:\n", 1), nil, "settings other than ports"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -260,5 +269,146 @@ func TestSecureExistingCompose_ReadWriteAWSMount(t *testing.T) {
 		if strings.Contains(got, "/home/u/.aws:/home/app/.aws\n") {
 			t.Errorf("aws=%v: rw mount kept:\n%s", aws, got)
 		}
+	}
+}
+
+func TestSecureExistingCompose_RefusesShellComposeFile(t *testing.T) {
+	dir := install(t, mainCompose(t), false, nil)
+	t.Setenv("COMPOSE_FILE", "other.yml")
+	if _, err := SecureExistingCompose(dir, "", ""); err == nil || !strings.Contains(err.Error(), "COMPOSE_FILE") {
+		t.Fatalf("err = %v", err)
+	}
+	if readFile(t, composeFile(dir)) != mainCompose(t) {
+		t.Error("file changed")
+	}
+}
+
+// The worker's volumes list shared with api by an anchor: adding the
+// ~/.aws mount would give it to api too, so it is refused.
+func TestSecureExistingCompose_SharedVolumesListRefused(t *testing.T) {
+	c := strings.Replace(mainCompose(t), "      - config-data:/data\n\n  ui:", "      - config-data:/data\n\n  ui:", 1)
+	c = strings.Replace(c, "  worker:\n    image: ghcr.io/reposwarm/worker:latest\n", "  worker:\n    image: ghcr.io/reposwarm/worker:latest\n", 1)
+	// api gets an anchored list; the worker's own list becomes an alias of it.
+	i := strings.Index(c, "  worker:\n")
+	wv := strings.Index(c[i:], "    volumes:\n      - config-data:/data\n")
+	if wv < 0 {
+		t.Fatal("fixture: worker volumes not found")
+	}
+	c = c[:i+wv] + "    volumes: *shared\n" + c[i+wv+len("    volumes:\n      - config-data:/data\n"):]
+	c = strings.Replace(c, "  api:\n", "  api:\n    volumes: &shared\n      - config-data:/data\n", 1)
+	if strings.Count(c, "  api:\n    volumes: &shared") != 1 {
+		t.Fatal("fixture did not apply")
+	}
+	dir := install(t, c, true, nil)
+	_, err := SecureExistingCompose(dir, "", "")
+	if err == nil || !strings.Contains(err.Error(), "anchor") {
+		t.Fatalf("err = %v\n%s", err, readFile(t, composeFile(dir)))
+	}
+	if readFile(t, composeFile(dir)) != c {
+		t.Error("file changed")
+	}
+}
+
+// A read-write ~/.aws mount spelled with "//" is still seen and removed.
+func TestSecureExistingCompose_AWSTargetSpellings(t *testing.T) {
+	for _, target := range []string{"/home/app//.aws", "/home/app/./.aws", "/home/app/.aws/"} {
+		t.Run(target, func(t *testing.T) {
+			c := strings.Replace(mainCompose(t), "      - config-data:/data\n\n  ui:", "      - config-data:/data\n      - /home/u/.aws:"+target+"\n\n  ui:", 1)
+			dir := install(t, c, true, map[string]string{"worker.env": "AWS_ACCESS_KEY_ID=AKIA1\nAWS_SECRET_ACCESS_KEY=s\n"})
+			_, err := SecureExistingCompose(dir, "", "")
+			got := readFile(t, composeFile(dir))
+			if err == nil && strings.Contains(got, "/home/u/.aws") {
+				t.Errorf("rw mount kept:\n%s", got)
+			}
+		})
+	}
+}
+
+// worker.env naming a role, container credentials or a credential process
+// is another identity: the .env pair is not moved.
+func TestSecureExistingCompose_OtherIdentitiesKept(t *testing.T) {
+	for _, we := range []string{
+		"# my role\nAWS_ROLE_ARN=arn:aws:iam::1:role/r\nAWS_WEB_IDENTITY_TOKEN_FILE=/tok\n",
+		"AWS_CONTAINER_CREDENTIALS_FULL_URI=http://x\n",
+		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=/v2/x\n",
+		"AWS_CREDENTIAL_PROCESS=x\n",
+		"AWS_DEFAULT_PROFILE=dev\n",
+	} {
+		env := "AWS_ACCESS_KEY_ID=AKIAOLD\nAWS_SECRET_ACCESS_KEY=old\n"
+		dir := install(t, mainCompose(t), false, map[string]string{".env": env, "worker.env": we})
+		rep, err := SecureExistingCompose(dir, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := readFile(t, filepath.Join(dir, ComposeSubDir, "worker.env")); got != we {
+			t.Errorf("worker.env %q -> %q", we, got)
+		}
+		if got := readFile(t, filepath.Join(dir, ComposeSubDir, ".env")); got != env {
+			t.Errorf(".env changed: %q", got)
+		}
+		if !strings.Contains(strings.Join(rep.Notes, "\n"), "Choose one") {
+			t.Errorf("notes %v", rep.Notes)
+		}
+	}
+}
+
+// A value that would change meaning unquoted in worker.env is not moved.
+func TestSecureExistingCompose_OddValuesNotMoved(t *testing.T) {
+	for _, secret := range []string{"'ab$cd#x y'", "\"abc #def\"", "a b", "x$y"} {
+		env := "AWS_ACCESS_KEY_ID=AKIAOLD\nAWS_SECRET_ACCESS_KEY=" + secret + "\n"
+		dir := install(t, mainCompose(t), false, map[string]string{".env": env})
+		rep, err := SecureExistingCompose(dir, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := readFile(t, filepath.Join(dir, ComposeSubDir, ".env")); got != env {
+			t.Errorf("%s: .env changed: %q", secret, got)
+		}
+		if _, err := os.Stat(filepath.Join(dir, ComposeSubDir, "worker.env")); err == nil {
+			t.Errorf("%s: worker.env written", secret)
+		}
+		if !strings.Contains(strings.Join(rep.Notes, "\n"), "by hand") {
+			t.Errorf("%s: notes %v", secret, rep.Notes)
+		}
+	}
+	if !plainEnvValue("wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY") || plainEnvValue("") {
+		t.Error("plainEnvValue")
+	}
+}
+
+// When every environment entry was a fake key, the key goes too (no null).
+func TestSecureExistingCompose_EmptyEnvironmentRemoved(t *testing.T) {
+	c := "services:\n  api:\n    image: a\n    environment:\n      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-fakeAccessKey}\n      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-fakeSecretKey}\n    ports:\n      - \"3000:3000\"\n  worker:\n    image: w\n    environment:\n      AWS_ACCESS_KEY_ID: fakeAccessKey\n"
+	dir := install(t, c, false, nil)
+	if _, err := SecureExistingCompose(dir, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	svcs := checkDecoded(t, readFile(t, composeFile(dir)), "127.0.0.1")
+	for _, name := range []string{"api", "worker"} {
+		if _, ok := svcs[name]["environment"]; ok {
+			t.Errorf("%s keeps an environment key:\n%s", name, readFile(t, composeFile(dir)))
+		}
+	}
+}
+
+// If a later backup cannot be written, earlier backups are removed and
+// nothing is changed.
+func TestSecureExistingCompose_FailedBackupLeavesNothing(t *testing.T) {
+	env := "AWS_ACCESS_KEY_ID=AKIAOLD\nAWS_SECRET_ACCESS_KEY=old\n"
+	dir := install(t, mainCompose(t), false, map[string]string{".env": env})
+	cdir := filepath.Join(dir, ComposeSubDir)
+	now := time.Now().UTC()
+	for i := -1; i < 5; i++ {
+		os.MkdirAll(filepath.Join(cdir, ".env.bak."+now.Add(time.Duration(i)*time.Second).Format("20060102T150405Z"), "x"), 0o755)
+	}
+	before := listDir(t, dir)
+	if _, err := SecureExistingCompose(dir, "", ""); err == nil {
+		t.Fatal("no error")
+	}
+	if after := listDir(t, dir); strings.Join(after, ",") != strings.Join(before, ",") {
+		t.Errorf("files %v -> %v", before, after)
+	}
+	if readFile(t, composeFile(dir)) != mainCompose(t) || readFile(t, filepath.Join(cdir, ".env")) != env {
+		t.Error("a file changed")
 	}
 }

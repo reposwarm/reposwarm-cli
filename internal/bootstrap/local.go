@@ -462,9 +462,11 @@ if timeout ` + fmt.Sprint(workerCredCheckSeconds) + ` python -I -c '` + workerCr
   :
 elif [ "$bedrock" = 1 ]; then
   echo "reposwarm: Bedrock is selected but the worker found no usable AWS credentials (keys, AWS_PROFILE, SSO, ~/.aws or an instance role). Run: reposwarm config provider setup" >&2
+elif [ -n "${AWS_ACCESS_KEY_ID:-}" ] || [ -n "${AWS_SECRET_ACCESS_KEY:-}" ]; then
+  echo "reposwarm: AWS keys are set for the worker but do not resolve (check AWS_PROFILE and the key pair in worker.env); leaving them as they are" >&2
 else
   echo "reposwarm: the worker found no usable AWS credentials; using a dummy key for DynamoDB Local only" >&2
-  unset AWS_SESSION_TOKEN
+  unset AWS_SESSION_TOKEN AWS_PROFILE AWS_DEFAULT_PROFILE
   export AWS_ACCESS_KEY_ID=DUMMY_FOR_DYNAMODB_LOCAL_ONLY AWS_SECRET_ACCESS_KEY=DUMMY_FOR_DYNAMODB_LOCAL_ONLY
 fi
 exec python -m investigate_worker
