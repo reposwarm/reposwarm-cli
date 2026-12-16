@@ -85,11 +85,15 @@ func (f *fakeDocker) run(dir string, args ...string) ([]byte, []byte, error) {
 		f.stopped = true
 		return []byte(args[1]), nil, nil
 	case "rm":
-		if !f.stopped {
+		force := false
+		for _, a := range args[1:] {
+			force = force || a == "-f" || a == "--force"
+		}
+		if !f.stopped && !force {
 			return nil, []byte(`Error response from daemon: cannot remove container "/reposwarm-dynamodb": container is running: stop the container before removing or force remove`), errors.New("exit 1")
 		}
 		f.ids, f.removed = "", true
-		return []byte(args[1]), nil, nil
+		return []byte(args[len(args)-1]), nil, nil
 	case "start":
 		if f.stopped {
 			f.stopped, f.started = false, f.started+1
@@ -613,11 +617,11 @@ func TestUpgradeWorker_AfterCutOff(t *testing.T) {
 			}
 		}
 	})
-	t.Run("no container: says so", func(t *testing.T) {
+	t.Run("no container: creates it on the volume", func(t *testing.T) {
 		f, _ := cutOff(t)
 		f.ids = ""
 		err := upgradeDockerService("worker", false)
-		checkCalls(t, f.calls, "compose ps -a -q dynamodb-local")
+		checkCalls(t, f.calls, "compose ps -a -q dynamodb-local", "compose up -d --no-deps dynamodb-local")
 		if err == nil || !strings.Contains(err.Error(), "pull worker failed") {
 			t.Errorf("did not go on to the worker: %v", err)
 		}
@@ -937,4 +941,105 @@ func TestStartTemporal_AfterCutOff(t *testing.T) {
 			t.Fatalf("err = %v, out %q", err, out)
 		}
 	})
+}
+
+// cutAfterRm is an upgrade killed (SIGKILL) after it removed the old
+// DynamoDB Local container and before it recreated it: the file keeps the
+// tables on the volume, the carry put them there, and no container exists.
+func cutAfterRm(t *testing.T) (*fakeDocker, string) {
+	t.Helper()
+	f := newFake(map[string][]byte{layerPath: sqliteDB})
+	f.before = map[string]func(*fakeDocker){recreate: func(*fakeDocker) { panic(killed{}) }}
+	dir, _, err := carryRun(t, f, false)
+	if err != errKilled || !f.removed || f.ids != "" || string(f.volume[volumePath]) != string(sqliteDB) {
+		t.Fatalf("cut-after-rm fixture: err %v removed %v ids %q", err, f.removed, f.ids)
+	}
+	f.before, f.calls = nil, nil
+	return f, dir
+}
+
+// run-4f E2h: after a cut right after the docker rm, restart worker and
+// upgrade worker said "updated"/"healthy" and exited 0 with DynamoDB Local
+// down. Now the check before any compose up creates it on its volume, or
+// stops with a way out; the tables stay on the volume either way.
+func TestCarryDynamoDB_CutAfterRemove(t *testing.T) {
+	const create = "compose up -d --no-deps dynamodb-local"
+	created := func(t *testing.T, f *fakeDocker) {
+		t.Helper()
+		if f.ids == "" || !strings.Contains(f.cmd, "-dbPath") {
+			t.Errorf("DynamoDB Local not created on its volume (ids %q, cmd %s)", f.ids, f.cmd)
+		}
+		if string(f.volume[volumePath]) != string(sqliteDB) {
+			t.Error("the tables on the volume changed")
+		}
+	}
+	t.Run("restart: check before compose up creates it", func(t *testing.T) {
+		f, dir := cutAfterRm(t)
+		release, err := lockAndEnsure(filepath.Join(dir, config.ComposeSubDir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+		checkCalls(t, f.calls, "compose ps -a -q dynamodb-local", create)
+		created(t, f)
+	})
+	t.Run("upgrade worker: creates it before the worker", func(t *testing.T) {
+		f, _ := cutAfterRm(t)
+		upgradeDockerService("worker", false) // stops at the fake's pull
+		if len(f.calls) < 2 || f.calls[1] != create {
+			t.Fatalf("calls %q, want %q second", f.calls, create)
+		}
+		created(t, f)
+	})
+	t.Run("create fails: non-zero with a way out, worker untouched", func(t *testing.T) {
+		for _, run := range []struct {
+			name string
+			do   func(dir string) error
+		}{
+			{"upgrade worker", func(string) error { return upgradeDockerService("worker", false) }},
+			{"restart worker", func(string) error { _, _, err := runCmdStderr(t, "restart", "worker"); return err }},
+			{"restart worker --json", func(string) error { _, _, err := runCmdStderr(t, "restart", "worker", "--json"); return err }},
+		} {
+			t.Run(run.name, func(t *testing.T) {
+				f, dir := cutAfterRm(t)
+				f.failOn = create
+				err := run.do(dir)
+				if run.name == "upgrade worker" && (err == nil || !strings.Contains(err.Error(), "could not be created on its volume") ||
+					!strings.Contains(err.Error(), "docker compose up -d dynamodb-local")) {
+					t.Errorf("err = %v", err)
+				}
+				if err == nil {
+					t.Error("exit 0 with DynamoDB Local down")
+				}
+				for _, c := range f.calls {
+					if c != "compose ps -a -q dynamodb-local" && c != create {
+						t.Errorf("went on after the failed create: %q", c)
+					}
+				}
+				if string(f.volume[volumePath]) != string(sqliteDB) {
+					t.Error("the tables on the volume changed")
+				}
+			})
+		}
+	})
+}
+
+// Round 2: the remove before a recreate is not forced, so docker refuses
+// it while the old container runs. The fake honours -f, so a forced remove
+// would take the running container and its newer row.
+func TestCarryDynamoDB_RemoveIsNotForced(t *testing.T) {
+	f := newFake(map[string][]byte{layerPath: sqliteDB})
+	f.before = map[string]func(*fakeDocker){"rm ": func(f *fakeDocker) { f.stopped = false }}
+	_, _, err := carryRun(t, f, false)
+	if err == nil || !strings.Contains(err.Error(), "started again during the upgrade") {
+		t.Fatalf("err = %v", err)
+	}
+	if f.removed {
+		t.Error("a running container was removed")
+	}
+	for _, c := range f.calls {
+		if strings.HasPrefix(c, "rm ") && (strings.Contains(c, " -f") || strings.Contains(c, "--force")) {
+			t.Errorf("forced remove: %q", c)
+		}
+	}
 }

@@ -100,7 +100,14 @@ func carryDynamoDBData(composeDir string, discard, secured bool) (undo func(), e
 	ids := strings.Fields(string(out))
 	switch {
 	case len(ids) == 0 && secured:
-		say("warning", "DynamoDB Local has no container, so it is down until 'reposwarm upgrade all' (or docker compose up -d) creates it")
+		// An upgrade cut off after it removed the old container and before
+		// it recreated it. The file keeps the tables on the volume, where
+		// the carry put them, so create the container there now rather
+		// than go on with DynamoDB Local down.
+		if _, errOut, err := dockerRun(composeDir, "compose", "up", "-d", "--no-deps", "dynamodb-local"); err != nil {
+			return nil, fmt.Errorf("DynamoDB Local has no container (an upgrade was cut off before it recreated it) and it could not be created on its volume (%s). Its tables are on the volume; nothing else was changed. Run: docker compose up -d dynamodb-local (in %s), then this command again", firstLine(errOut), composeDir)
+		}
+		say("info", "DynamoDB Local had no container (an upgrade was cut off before it recreated it); it was created on its volume")
 		return nil, nil
 	case len(ids) == 0:
 		return nil, lost("its container is not there, so they cannot be copied")

@@ -49,7 +49,10 @@ canceled, timed out, or could not be read for about a minute.
 --json without --wait prints one JSON document. --json --wait prints JSON
 Lines: one compact JSON object per line (step_complete ..., then
 workflow_done; with --all, start_failed, workflow_done per repo and a last
-all_done). Warnings go to stderr.`,
+all_done). In workflow_done, written is the sections this run wrote, kept
+the ones an earlier run wrote and this one reused (same commit and prompts),
+and completed is written + kept when the run completed, else written.
+Warnings go to stderr.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client, err := getClient()
 			if err != nil {

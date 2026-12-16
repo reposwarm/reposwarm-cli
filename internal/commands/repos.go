@@ -3,6 +3,7 @@ package commands
 import (
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/reposwarm/reposwarm-cli/internal/api"
@@ -111,10 +112,7 @@ func parseRepoURL(url string) string {
 // Bitbucket, AzureDevOps or CodeCommit for their hosts, and "Git" for any
 // other server (a plain git server is not CodeCommit).
 func detectSourceFromURL(rawURL string) string {
-	host := ""
-	if u, err := url.Parse(rawURL); err == nil {
-		host = strings.ToLower(u.Hostname())
-	}
+	host := urlHost(rawURL)
 	is := func(domain string) bool { return host == domain || strings.HasSuffix(host, "."+domain) }
 	switch {
 	case strings.HasPrefix(strings.ToLower(rawURL), "codecommit:"):
@@ -127,11 +125,32 @@ func detectSourceFromURL(rawURL string) string {
 		return "Bitbucket"
 	case is("dev.azure.com"), is("visualstudio.com"):
 		return "AzureDevOps"
-	case strings.HasPrefix(host, "git-codecommit.") && strings.HasSuffix(host, ".amazonaws.com"):
+	case (strings.HasPrefix(host, "git-codecommit.") || strings.HasPrefix(host, "git-codecommit-fips.")) &&
+		(strings.HasSuffix(host, ".amazonaws.com") || strings.HasSuffix(host, ".amazonaws.com.cn")):
 		return "CodeCommit"
 	}
 	return "Git"
 }
+
+// urlHost returns the lower-case host of a repository URL. Besides
+// scheme://host/path it reads the scp form git uses, [user@]host:path
+// (git@github.com:org/repo.git), which url.Parse cannot.
+func urlHost(rawURL string) string {
+	if !strings.Contains(rawURL, "://") {
+		if m := scpURL.FindStringSubmatch(rawURL); m != nil {
+			return strings.ToLower(m[1])
+		}
+		return ""
+	}
+	if u, err := url.Parse(rawURL); err == nil {
+		return strings.ToLower(u.Hostname())
+	}
+	return ""
+}
+
+// scpURL is git's scp-like syntax: an optional user, a host with no slash,
+// then a colon and the path.
+var scpURL = regexp.MustCompile(`^(?:[^@/:]+@)?([^@/:\[\]]+):.`)
 
 // isRepoURL checks if a string is a repository URL (starts with http:// or https://).
 func isRepoURL(s string) bool {

@@ -1,8 +1,11 @@
 package commands
 
 import (
+	"bufio"
 	"fmt"
+	"io"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -29,7 +32,8 @@ Temporal's history: closed runs (completed, failed, terminated, cancelled,
 timed out) are listed as kept and stay until Temporal's retention period for
 the namespace ends. Open runs (only matched with --status, e.g. running) are
 terminated, each by its run id. Any failed call is shown and counted, and
-the command then exits non-zero.
+the command then exits non-zero. Prune follows the API's page token for up
+to 20 pages of 100 runs; if it stops before the last page it says so.
 
 Examples:
   reposwarm workflows prune --dry-run                     # What would happen
@@ -63,15 +67,13 @@ Examples:
 				}
 			}
 
-			// shortcut: reads one page of 100 runs (the API gives no next
-			// page token yet, R5-7); prune again to reach older ones.
-			var result api.WorkflowsResponse
-			if err := client.Get(ctx(), "/workflows?pageSize=100", &result); err != nil {
+			listed, err := listAllWorkflows(client)
+			if err != nil {
 				return err
 			}
 
 			var runs []pruneRun
-			for _, w := range result.Executions {
+			for _, w := range listed.executions {
 				upper := strings.ToUpper(w.Status)
 				if !statusFilter[upper] {
 					continue
@@ -118,18 +120,19 @@ Examples:
 					return output.JSON(map[string]any{
 						"dryRun": true, "count": len(runs), "wouldTerminate": toEnd,
 						"kept": len(runs) - toEnd, "deleted": 0, "candidates": nonNil(runs),
+						"pages": listed.pages, "incomplete": listed.incomplete,
 					})
 				}
 				printPruneRuns(runs)
 				output.F.Info(fmt.Sprintf("Would terminate %d open run(s); %d closed run(s) would be kept (the API cannot delete runs)", toEnd, len(runs)-toEnd))
+				listed.warn()
 				return nil
 			}
 
 			if toEnd > 0 && !yes && !flagJSON {
 				fmt.Printf("  Terminate %d open workflow run(s)? [y/N] ", toEnd)
-				var confirm string
-				fmt.Scanln(&confirm)
-				if strings.ToLower(confirm) != "y" {
+				line, _ := bufio.NewReader(pruneStdin).ReadString('\n')
+				if confirm := strings.ToLower(strings.TrimSpace(line)); confirm != "y" {
 					output.F.Info("Cancelled")
 					return nil
 				}
@@ -159,6 +162,7 @@ Examples:
 			if flagJSON {
 				if err := output.JSON(map[string]any{
 					"terminated": terminated, "deleted": 0, "kept": kept, "failed": failed, "runs": nonNil(runs),
+					"pages": listed.pages, "incomplete": listed.incomplete,
 				}); err != nil {
 					return err
 				}
@@ -176,6 +180,7 @@ Examples:
 				if kept > 0 {
 					output.F.Info("Closed runs stay in Temporal's history until its retention period ends; the API has no route to delete them")
 				}
+				listed.warn()
 			}
 			if failed > 0 {
 				return fmt.Errorf("%d of %d terminate call(s) failed", failed, terminated+failed)
@@ -189,6 +194,69 @@ Examples:
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would happen, call nothing")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip confirmation")
 	return cmd
+}
+
+// pruneStdin is where the y/N answer is read from; tests replace it.
+var pruneStdin io.Reader = os.Stdin
+
+// prunePageSize and prunePageCap bound the list: prune reads at most
+// prunePageCap pages of prunePageSize runs.
+const (
+	prunePageSize = 100
+	prunePageCap  = 20
+)
+
+// listedRuns is every run prune read, how many pages that took, and, when
+// it could not read them all, why (empty when it read every page).
+type listedRuns struct {
+	executions []api.WorkflowExecution
+	pages      int
+	incomplete string
+}
+
+// warn says, in words, that prune did not see every run.
+func (l listedRuns) warn() {
+	if l.incomplete != "" {
+		output.F.Warning(fmt.Sprintf("Not every run was read: %s. Only the first %d run(s) were looked at; prune again to reach the rest.", l.incomplete, len(l.executions)))
+	}
+}
+
+// listAllWorkflows follows nextPageToken until the API gives none, up to
+// prunePageCap pages. An API without paging gives no token: one page.
+func listAllWorkflows(client *api.Client) (listedRuns, error) {
+	var l listedRuns
+	seen, runSeen := map[string]bool{}, map[string]bool{}
+	token := ""
+	for {
+		path := fmt.Sprintf("/workflows?pageSize=%d", prunePageSize)
+		if token != "" {
+			path += "&nextPageToken=" + url.QueryEscape(token)
+		}
+		var page api.WorkflowsResponse
+		if err := client.Get(ctx(), path, &page); err != nil {
+			return l, err
+		}
+		l.pages++
+		for _, w := range page.Executions {
+			// a run that moved between pages while they were read is listed once
+			if k := w.WorkflowID + "\x00" + w.RunID; !runSeen[k] {
+				runSeen[k] = true
+				l.executions = append(l.executions, w)
+			}
+		}
+		token = page.NextPageToken
+		switch {
+		case token == "":
+			return l, nil
+		case seen[token]:
+			l.incomplete = fmt.Sprintf("the API gave the same page token twice (after page %d)", l.pages)
+			return l, nil
+		case l.pages >= prunePageCap:
+			l.incomplete = fmt.Sprintf("stopped at the cap of %d pages of %d runs", prunePageCap, prunePageSize)
+			return l, nil
+		}
+		seen[token] = true
+	}
 }
 
 // closedStatuses are the end states of a run: terminate refuses them, and the

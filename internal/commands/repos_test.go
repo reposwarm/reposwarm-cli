@@ -96,6 +96,23 @@ func TestDetectSourceFromURL(t *testing.T) {
 		{name: "github.com only in the path", url: "https://git.example.com/github.com/repo", expected: "Git"},
 		{name: "github.com lookalike host", url: "https://github.com.example.net/user/repo", expected: "Git"},
 		{name: "github with port and case", url: "https://GitHub.com:443/user/repo", expected: "GitHub"},
+		// round 2: git's scp form [user@]host:path has no scheme, so url.Parse finds no host.
+		{name: "github scp", url: "git@github.com:o/r.git", expected: "GitHub"},
+		{name: "gitlab scp", url: "git@gitlab.com:group/sub/r.git", expected: "GitLab"},
+		{name: "bitbucket scp", url: "git@bitbucket.org:o/r.git", expected: "Bitbucket"},
+		{name: "scp without user", url: "github.com:o/r.git", expected: "GitHub"},
+		{name: "scp absolute path", url: "git@git.example.com:/srv/r.git", expected: "Git"},
+		{name: "ssh scheme", url: "ssh://git@github.com/o/r.git", expected: "GitHub"},
+		{name: "codecommit fips", url: "https://git-codecommit-fips.us-east-1.amazonaws.com/v1/repos/r", expected: "CodeCommit"},
+		{name: "codecommit china", url: "https://git-codecommit.cn-north-1.amazonaws.com.cn/v1/repos/r", expected: "CodeCommit"},
+		{name: "codecommit ssh", url: "ssh://git-codecommit.us-east-1.amazonaws.com/v1/repos/r", expected: "CodeCommit"},
+		// must not match
+		{name: "evilgithub.com", url: "https://evilgithub.com/o/r", expected: "Git"},
+		{name: "evilgithub.com scp", url: "git@evilgithub.com:o/r.git", expected: "Git"},
+		{name: "github.com.evil.com", url: "https://github.com.evil.com/o/r", expected: "Git"},
+		{name: "s3.amazonaws.com", url: "https://s3.amazonaws.com/bucket/r.git", expected: "Git"},
+		{name: "codecommit lookalike", url: "https://git-codecommit.us-east-1.amazonaws.com.evil.com/r", expected: "Git"},
+		{name: "github in the scp path", url: "git@git.example.com:github.com/r.git", expected: "Git"},
 	}
 
 	for _, tt := range tests {

@@ -328,11 +328,15 @@ func TestWaitAllOneRepoFails(t *testing.T) {
 func TestWaitDoneCountsKeptSections(t *testing.T) {
 	for _, c := range []struct {
 		name                     string
-		fresh                    int // sections written by the new run
+		fresh                    int    // sections written by the new run
+		end                      string // the run's end state
 		completed, written, kept float64
 	}{
-		{"all reused", 0, 17, 0, 17},
-		{"two written", 2, 17, 2, 15},
+		{"all reused", 0, "Completed", 17, 0, 17},
+		{"two written", 2, "Completed", 17, 2, 15},
+		// round 2: a run that did not complete counts only what it wrote.
+		{"failed: only written counts", 2, "Failed", 2, 2, 15},
+		{"terminated, none written", 0, "Terminated", 0, 0, 17},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			fastWait(t)
@@ -343,10 +347,10 @@ func TestWaitDoneCountsKeptSections(t *testing.T) {
 					s["createdAt"] = "2026-12-15T22:46:00Z"
 				}
 			}
-			a.statuses["run-my-repo"] = []string{"Running", "Completed"}
+			a.statuses["run-my-repo"] = []string{"Running", c.end}
 			a.serve(t)
 			out, _, err := runCmdStderr(t, "investigate", "my-repo", "--force", "--json", "--wait")
-			if err != nil {
+			if (err != nil) != (c.end != "Completed") {
 				t.Fatalf("err = %v\n%s", err, out)
 			}
 			objs := jsonLines(t, out)

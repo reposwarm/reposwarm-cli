@@ -287,14 +287,22 @@ func watchRepoJSON(client *api.Client, repoName, workflowID, model string) error
 		}
 
 		if runFinished(status) {
+			// completed counts the sections kept from an earlier run only when
+			// this run completed (it then stands behind them); for a run that
+			// failed or was stopped it is what this run wrote. written and
+			// kept are always given.
 			kept := keptSections(client, repoName, seen)
+			completedSteps := len(seen)
+			if runResult(workflowID, status) == nil {
+				completedSteps += kept
+			}
 			_ = output.JSONLine(map[string]any{
 				"event":      "workflow_done",
 				"model":      model,
 				"repo":       repoName,
 				"workflowId": workflowID,
 				"status":     status,
-				"completed":  len(seen) + kept,
+				"completed":  completedSteps,
 				"written":    len(seen),
 				"kept":       kept,
 				"total":      len(investigationSteps),

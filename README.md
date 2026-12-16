@@ -522,6 +522,7 @@ reposwarm wf prune --status running --older 24h -y
 
 # Closed runs (completed/failed/terminated) cannot be deleted through the API:
 # prune lists them as kept; Temporal drops them after its retention period.
+# Prune reads up to 20 pages of 100 runs and says so if there were more.
 reposwarm wf prune --status failed --dry-run
 
 # Gracefully cancel a running investigation (finishes current step)
