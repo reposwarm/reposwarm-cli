@@ -21,8 +21,9 @@ type fakeStack struct {
 	inference map[string]any   // POST /workers/worker-1/inference-check
 	start     map[string]any   // POST /investigate/single
 
-	workersFail  bool // GET /workers answers 500
-	temporalDown bool // /health says Temporal is not connected
+	workersFail  bool           // GET /workers answers 500
+	temporalDown bool           // /health says Temporal is not connected
+	worker       map[string]any // /health worker (nil: connected, count 1)
 
 	mu      sync.Mutex
 	reveals int // env requests that asked for revealed values
@@ -62,6 +63,13 @@ func dotEnv(key string, set bool) map[string]any {
 	return map[string]any{"key": key, "value": "FAKE...val1", "source": ".env", "set": true}
 }
 
+func (s *fakeStack) healthWorker() map[string]any {
+	if s.worker != nil {
+		return s.worker
+	}
+	return map[string]any{"connected": true, "count": 1}
+}
+
 // serve starts the fake API and points an isolated HOME's CLI config at it.
 func (s *fakeStack) serve(t *testing.T) {
 	t.Helper()
@@ -75,7 +83,7 @@ func (s *fakeStack) serve(t *testing.T) {
 			reply(map[string]any{"status": "healthy", "version": "1.0.0",
 				"temporal": map[string]any{"connected": !s.temporalDown, "namespace": "default", "taskQueue": "investigate-task-queue"},
 				"dynamodb": map[string]any{"connected": true},
-				"worker":   map[string]any{"connected": true, "count": 1}})
+				"worker":   s.healthWorker()})
 		case "GET /workers":
 			if s.workersFail {
 				w.WriteHeader(500)

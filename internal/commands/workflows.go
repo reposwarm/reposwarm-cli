@@ -126,7 +126,7 @@ func newWorkflowsStatusCmd() *cobra.Command {
 			}
 
 			var wf api.WorkflowExecution
-			if err := client.Get(ctx(), "/workflows/"+args[0], &wf); err != nil {
+			if err := client.Get(ctx(), "/workflows/"+api.PathSegment(args[0]), &wf); err != nil {
 				return err
 			}
 
@@ -238,7 +238,7 @@ func newWorkflowsTerminateCmd() *cobra.Command {
 
 			body := map[string]string{"reason": reason}
 			var result any
-			if err := client.Post(ctx(), "/workflows/"+args[0]+"/terminate", body, &result); err != nil {
+			if err := client.Post(ctx(), "/workflows/"+api.PathSegment(args[0])+"/terminate", body, &result); err != nil {
 				return err
 			}
 
@@ -263,7 +263,7 @@ func showActivityDetails(client *api.Client, workflowID string, startTime time.T
 			Events []map[string]any `json:"events"`
 		} `json:"data"`
 	}
-	if err := client.Get(ctx(), fmt.Sprintf("/workflows/%s/history", workflowID), &response); err != nil {
+	if err := client.Get(ctx(), "/workflows/"+api.PathSegment(workflowID)+"/history", &response); err != nil {
 		return err
 	}
 

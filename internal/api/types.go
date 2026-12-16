@@ -15,8 +15,19 @@ type HealthResponse struct {
 	Worker struct {
 		Connected bool `json:"connected"`
 		Count     int  `json:"count"`
+		// Status is healthy, stopped or unknown ("" from an older API).
+		// unknown: the API could not read the workers from Temporal.
+		Status string `json:"status"`
 	} `json:"worker"`
 }
+
+// WorkerUnknown reports whether the API said it could not tell if any
+// worker is connected (it could not read Temporal).
+func (h *HealthResponse) WorkerUnknown() bool { return h.Worker.Status == "unknown" }
+
+// WorkerUnknownText says so, for every place that would otherwise say
+// "no worker connected".
+const WorkerUnknownText = "unknown: the API could not read the workers from Temporal, so it cannot tell whether one is connected"
 
 // Repository from GET /repos.
 type Repository struct {

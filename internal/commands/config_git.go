@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/reposwarm/reposwarm-cli/internal/api"
 	"github.com/reposwarm/reposwarm-cli/internal/config"
 	"github.com/reposwarm/reposwarm-cli/internal/output"
 	"github.com/spf13/cobra"
@@ -319,7 +320,7 @@ func applyGitProvider(cfg *config.Config, provider string, existingReader *bufio
 			var resp struct {
 				Key string `json:"key"`
 			}
-			if err := client.Put(ctx(), "/workers/worker-1/env/"+ev.Key, body, &resp); err != nil {
+			if err := client.Put(ctx(), "/workers/worker-1/env/"+api.PathSegment(ev.Key), body, &resp); err != nil {
 				fmt.Printf("  %s failed to set %s: %v\n", output.Red("✗"), ev.Key, err)
 				fmt.Printf("  Set manually: %s\n", output.Cyan(fmt.Sprintf("reposwarm config worker-env set %s %s", ev.Key, answer)))
 			} else {
@@ -363,7 +364,7 @@ func applyGitProvider(cfg *config.Config, provider string, existingReader *bufio
 		if client != nil {
 			body := map[string]string{"value": answer}
 			var resp struct{ Key string }
-			if err := client.Put(ctx(), "/workers/worker-1/env/"+ev.Key, body, &resp); err != nil {
+			if err := client.Put(ctx(), "/workers/worker-1/env/"+api.PathSegment(ev.Key), body, &resp); err != nil {
 				fmt.Printf("  %s failed to set %s: %v\n", output.Red("✗"), ev.Key, err)
 			} else {
 				fmt.Printf("  %s %s set\n", output.Green("✓"), ev.Key)

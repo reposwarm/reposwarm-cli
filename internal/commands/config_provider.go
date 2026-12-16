@@ -328,7 +328,7 @@ Examples:
 					for k, v := range workerVars {
 						body := map[string]string{"value": v}
 						var resp any
-						if err := client.Put(ctx(), "/workers/worker-1/env/"+k, body, &resp); err != nil {
+						if err := client.Put(ctx(), "/workers/worker-1/env/"+api.PathSegment(k), body, &resp); err != nil {
 							syncErrs = append(syncErrs, fmt.Sprintf("%s: %v", k, err))
 							if !flagJSON {
 								output.F.Warning(fmt.Sprintf("Could not set worker env %s: %v", k, err))
@@ -671,7 +671,7 @@ func newProviderSetCmd() *cobra.Command {
 				for k, v := range workerVars {
 					body := map[string]string{"value": v}
 					var resp any
-					client.Put(ctx(), "/workers/worker-1/env/"+k, body, &resp)
+					client.Put(ctx(), "/workers/worker-1/env/"+api.PathSegment(k), body, &resp)
 				}
 
 				// Run inference check if requested (non-Docker only)

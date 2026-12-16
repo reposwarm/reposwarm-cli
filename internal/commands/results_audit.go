@@ -52,7 +52,7 @@ Reports:
 
 			for _, r := range repoList.Repos {
 				var index api.WikiIndex
-				if err := client.Get(ctx(), "/wiki/"+r.Name, &index); err != nil {
+				if err := client.Get(ctx(), "/wiki/"+api.PathSegment(r.Name), &index); err != nil {
 					fetchFailed = append(fetchFailed, repoResult{Name: r.Name, OK: false, Missing: []string{"(fetch failed)"}})
 					continue
 				}

@@ -91,7 +91,7 @@ Examples:
 				sb.WriteString(fmt.Sprintf("# %s\n\n", r.Name))
 
 				var index api.WikiIndex
-				if err := client.Get(ctx(), "/wiki/"+r.Name, &index); err != nil {
+				if err := client.Get(ctx(), "/wiki/"+api.PathSegment(r.Name), &index); err != nil {
 					sb.WriteString(fmt.Sprintf("*Error loading sections: %s*\n\n", err))
 					continue
 				}
@@ -104,7 +104,7 @@ Examples:
 					}
 
 					var content api.WikiContent
-					if err := client.Get(ctx(), "/wiki/"+r.Name+"/"+s.ID, &content); err != nil {
+					if err := client.Get(ctx(), "/wiki/"+api.PathSegment(r.Name)+"/"+api.PathSegment(s.ID), &content); err != nil {
 						continue
 					}
 

@@ -36,6 +36,8 @@ the command then exits non-zero. Prune follows the API's page token for up
 to 20 pages of 100 runs; if it stops before the last page (the cap, or a
 page token it has already seen) it says so and exits non-zero, after
 doing what it was asked on the runs it read.
+Answering N (or anything but y) at the confirm prompt terminates nothing
+and exits 0, even on a partial list: nothing was done, so nothing failed.
 
 Examples:
   reposwarm workflows prune --dry-run                     # What would happen
@@ -155,7 +157,7 @@ Examples:
 					body["runId"] = r.RunID // end only this run, never a newer one of the same id
 				}
 				var termResult any
-				if err := client.Post(ctx(), "/workflows/"+url.PathEscape(r.WorkflowID)+"/terminate", body, &termResult); err != nil {
+				if err := client.Post(ctx(), "/workflows/"+api.PathSegment(r.WorkflowID)+"/terminate", body, &termResult); err != nil {
 					r.Outcome, r.Error = "failed", err.Error()
 					failed++
 					continue

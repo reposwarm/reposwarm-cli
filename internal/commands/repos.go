@@ -251,7 +251,7 @@ func newReposRemoveCmd() *cobra.Command {
 			}
 
 			var result any
-			if err := client.Delete(ctx(), "/repos/"+args[0], &result); err != nil {
+			if err := client.Delete(ctx(), "/repos/"+api.PathSegment(args[0]), &result); err != nil {
 				return err
 			}
 
@@ -294,7 +294,7 @@ func repoToggle(enable bool) func(*cobra.Command, []string) error {
 
 		body := map[string]any{"enabled": enable}
 		var result any
-		if err := client.Patch(ctx(), "/repos/"+args[0], body, &result); err != nil {
+		if err := client.Patch(ctx(), "/repos/"+api.PathSegment(args[0]), body, &result); err != nil {
 			return err
 		}
 
@@ -322,7 +322,7 @@ func newReposShowCmd() *cobra.Command {
 			}
 
 			var repo api.Repository
-			if err := client.Get(ctx(), "/repos/"+args[0], &repo); err != nil {
+			if err := client.Get(ctx(), "/repos/"+api.PathSegment(args[0]), &repo); err != nil {
 				return err
 			}
 

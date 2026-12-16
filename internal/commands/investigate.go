@@ -78,7 +78,7 @@ Warnings go to stderr.`,
 								}
 								body := map[string]string{"reason": "Replaced via investigate --replace"}
 								var termResult any
-								_ = client.Post(ctx(), "/workflows/"+w.WorkflowID+"/terminate", body, &termResult)
+								_ = client.Post(ctx(), "/workflows/"+api.PathSegment(w.WorkflowID)+"/terminate", body, &termResult)
 							}
 						}
 					}

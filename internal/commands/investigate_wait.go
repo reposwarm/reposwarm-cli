@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -89,7 +88,7 @@ func (p *runPoller) poll() (string, string, error) {
 		return status, start, nil
 	}
 	p.misses++
-	if p.misses >= waitMaxMisses {
+	if p.misses >= waitMaxMisses || errors.Is(err, api.ErrRefused) {
 		return "", "", fmt.Errorf("lost track of investigation %s after %d failed reads: %w (it may still be running; check: reposwarm wf status %s)",
 			p.id, p.misses, err, p.id)
 	}
@@ -101,7 +100,7 @@ func (p *runPoller) poll() (string, string, error) {
 // A time that does not parse counts the section.
 func stepsSince(client *api.Client, repoName, runStart string) map[string]bool {
 	var index api.WikiIndex
-	if err := client.Get(ctx(), "/wiki/"+url.PathEscape(repoName), &index); err != nil {
+	if err := client.Get(ctx(), "/wiki/"+api.PathSegment(repoName), &index); err != nil {
 		return map[string]bool{}
 	}
 	start, startErr := time.Parse(time.RFC3339Nano, runStart)

@@ -229,7 +229,7 @@ func tryAskboxServer(baseURL, question, repos, adapter, model string) error {
 			CompletedAt *float64 `json:"completed_at"`
 			StartedAt   *float64 `json:"started_at"`
 		}
-		if err := httpGetJSON(baseURL+"/ask/"+jobID, &job); err != nil {
+		if err := httpGetJSON(baseURL+"/ask/"+api.PathSegment(jobID), &job); err != nil {
 			return err
 		}
 
@@ -576,7 +576,7 @@ func runArchAsk(client *api.Client, question, repos, adapter string, noWait bool
 			Chars       int    `json:"chars"`
 		}
 
-		err := client.Get(ctx(), fmt.Sprintf("/ask/arch/%s", askID), &pollResp)
+		err := client.Get(ctx(), "/ask/arch/"+api.PathSegment(askID), &pollResp)
 		if err != nil {
 			if flagJSON {
 				return output.JSON(map[string]any{

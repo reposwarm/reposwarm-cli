@@ -2,7 +2,6 @@ package commands
 
 import (
 	"fmt"
-	"net/url"
 	"os"
 	"sort"
 	"sync/atomic"
@@ -130,7 +129,7 @@ func findRepoWorkflow(client *api.Client, repoName string) (string, error) {
 
 func getCompletedSteps(client *api.Client, repoName string) (map[string]bool, error) {
 	var index api.WikiIndex
-	if err := client.Get(ctx(), fmt.Sprintf("/wiki/%s", repoName), &index); err != nil {
+	if err := client.Get(ctx(), "/wiki/"+api.PathSegment(repoName), &index); err != nil {
 		// Wiki might not exist yet
 		return map[string]bool{}, nil
 	}
@@ -144,7 +143,7 @@ func getCompletedSteps(client *api.Client, repoName string) (map[string]bool, er
 
 func getWorkflowStatus(client *api.Client, workflowID string) (string, string, error) {
 	var wf api.WorkflowExecution
-	if err := client.Get(ctx(), "/workflows/"+url.PathEscape(workflowID), &wf); err != nil {
+	if err := client.Get(ctx(), "/workflows/"+api.PathSegment(workflowID), &wf); err != nil {
 		return "", "", err
 	}
 	return wf.Status, wf.StartTime, nil

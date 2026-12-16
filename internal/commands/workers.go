@@ -132,7 +132,7 @@ func newWorkersShowCmd() *cobra.Command {
 
 			// Get worker detail
 			var worker api.WorkerInfo
-			if err := client.Get(ctx(), "/workers/"+targetName, &worker); err != nil {
+			if err := client.Get(ctx(), "/workers/"+api.PathSegment(targetName), &worker); err != nil {
 				return fmt.Errorf("worker '%s' not found: %w", targetName, err)
 			}
 
@@ -232,7 +232,7 @@ func newWorkersShowCmd() *cobra.Command {
 					Set    bool   `json:"set"`
 				} `json:"entries"`
 			}
-			if err := client.Get(ctx(), "/workers/"+targetName+"/env", &envResp); err == nil {
+			if err := client.Get(ctx(), "/workers/"+api.PathSegment(targetName)+"/env", &envResp); err == nil {
 				for _, e := range envResp.Entries {
 					if !e.Set && !strings.Contains(e.Key, "ANTHROPIC") && !strings.Contains(e.Key, "GITHUB") && !strings.Contains(e.Key, "AWS_ACCESS") {
 						continue // Only show important unset vars

@@ -282,7 +282,7 @@ func checkRepoAccess(repo string) preflightCheck {
 				Name string `json:"name"`
 				URL  string `json:"url"`
 			}
-			if err := apiClient.Get(context.Background(), "/repos/"+repo, &repoResp); err == nil && repoResp.URL != "" {
+			if err := apiClient.Get(context.Background(), "/repos/"+api.PathSegment(repo), &repoResp); err == nil && repoResp.URL != "" {
 				// Extract owner/repo from the URL
 				if strings.Contains(repoResp.URL, "github.com/") {
 					parts := strings.TrimPrefix(repoResp.URL, "https://github.com/")

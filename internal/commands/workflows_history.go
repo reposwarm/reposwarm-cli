@@ -2,9 +2,11 @@ package commands
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
+	"github.com/reposwarm/reposwarm-cli/internal/api"
 	"github.com/reposwarm/reposwarm-cli/internal/output"
 	"github.com/spf13/cobra"
 )
@@ -36,9 +38,9 @@ Use --filter to search for specific event types (case-insensitive).`,
 			}
 
 			// Build request path
-			path := fmt.Sprintf("/workflows/%s/history", args[0])
+			path := "/workflows/" + api.PathSegment(args[0]) + "/history"
 			if runID != "" {
-				path += fmt.Sprintf("?runId=%s", runID)
+				path += "?runId=" + url.QueryEscape(runID)
 			}
 
 			// Get history from API
