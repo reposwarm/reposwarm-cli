@@ -2,6 +2,7 @@ package commands
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/reposwarm/reposwarm-cli/internal/api"
@@ -106,13 +107,30 @@ func parseRepoURL(url string) string {
 	return strings.TrimSuffix(name, ".git")
 }
 
-// detectSourceFromURL auto-detects the source type from a repository URL.
-// Returns "GitHub" for github.com URLs, otherwise returns "CodeCommit" as default.
-func detectSourceFromURL(url string) string {
-	if strings.Contains(url, "github.com") {
-		return "GitHub"
+// detectSourceFromURL names the host of a repository URL: GitHub, GitLab,
+// Bitbucket, AzureDevOps or CodeCommit for their hosts, and "Git" for any
+// other server (a plain git server is not CodeCommit).
+func detectSourceFromURL(rawURL string) string {
+	host := ""
+	if u, err := url.Parse(rawURL); err == nil {
+		host = strings.ToLower(u.Hostname())
 	}
-	return "CodeCommit"
+	is := func(domain string) bool { return host == domain || strings.HasSuffix(host, "."+domain) }
+	switch {
+	case strings.HasPrefix(strings.ToLower(rawURL), "codecommit:"):
+		return "CodeCommit"
+	case is("github.com"):
+		return "GitHub"
+	case is("gitlab.com"):
+		return "GitLab"
+	case is("bitbucket.org"):
+		return "Bitbucket"
+	case is("dev.azure.com"), is("visualstudio.com"):
+		return "AzureDevOps"
+	case strings.HasPrefix(host, "git-codecommit.") && strings.HasSuffix(host, ".amazonaws.com"):
+		return "CodeCommit"
+	}
+	return "Git"
 }
 
 // isRepoURL checks if a string is a repository URL (starts with http:// or https://).
@@ -186,7 +204,7 @@ func newReposAddCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&urlFlag, "url", "", "Repository URL (optional if URL provided as argument)")
-	cmd.Flags().StringVar(&source, "source", "CodeCommit", "Source (CodeCommit, GitHub) - auto-detected for GitHub URLs")
+	cmd.Flags().StringVar(&source, "source", "", "Source (GitHub, GitLab, Bitbucket, AzureDevOps, CodeCommit, Git); default: from the URL's host")
 	return cmd
 }
 

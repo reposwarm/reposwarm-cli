@@ -516,12 +516,13 @@ See the [ask README](https://github.com/reposwarm/ask-cli) for full documentatio
 ### 🧹 Cleanup and Maintenance
 
 ```bash
-# Clean up old workflows (completed/failed/terminated)
-reposwarm wf prune --older 7d --dry-run    # Preview first
-reposwarm wf prune --older 7d -y           # Actually prune
+# Terminate runs still open after 24h (preview first)
+reposwarm wf prune --status running --older 24h --dry-run
+reposwarm wf prune --status running --older 24h -y
 
-# Prune only failed workflows
-reposwarm wf prune --status failed -y
+# Closed runs (completed/failed/terminated) cannot be deleted through the API:
+# prune lists them as kept; Temporal drops them after its retention period.
+reposwarm wf prune --status failed --dry-run
 
 # Gracefully cancel a running investigation (finishes current step)
 reposwarm wf cancel <workflow-id>
@@ -667,7 +668,7 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 | `reposwarm wf retry <id>` | Terminate + re-investigate (`-y`, `--model`) |
 | `reposwarm wf cancel <id>` | Graceful cancel (current activity completes) |
 | `reposwarm wf terminate <id>` | Hard stop (`-y`, `--reason`) |
-| `reposwarm wf prune` | Cleanup old workflows (`--older`, `--status`, `--dry-run`) |
+| `reposwarm wf prune` | Terminate old open runs; closed runs are kept (`--older`, `--status`, `--dry-run`) |
 | `reposwarm dashboard` | Live TUI (`--repo` focused, `--json` single snapshot) |
 
 ### Results & Analysis

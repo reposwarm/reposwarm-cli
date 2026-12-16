@@ -24,6 +24,18 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      # The real-boto3 rows in internal/bootstrap fail (not skip) on Actions
+      # without this. Versions match the worker's uv.lock.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: boto3 for the real-boto3 tests
+        run: |
+          python -m venv "$RUNNER_TEMP/boto3"
+          "$RUNNER_TEMP/boto3/bin/pip" install --no-deps --require-hashes -r .github/boto3-test-requirements.txt
+          echo "REPOSWARM_TEST_BOTO3_PYTHON=$RUNNER_TEMP/boto3/bin/python" >> "$GITHUB_ENV"
+
       - name: Test
         run: go test ./... -count=1 -v
 

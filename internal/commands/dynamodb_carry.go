@@ -282,7 +282,7 @@ func ensureDynamoDBOnVolume(composeDir string) error {
 	if err != nil || undo == nil {
 		return err
 	}
-	if err := watch.check(); err != nil {
+	if err := watch.removeOld(); err != nil {
 		undo()
 		return fmt.Errorf("%s; DynamoDB Local was not recreated and its carry-over was undone. Run the upgrade again when nothing else starts it", err)
 	}
@@ -322,6 +322,30 @@ func (w *carryWatch) check() error {
 	return nil
 }
 
+// removeOld is the last step before DynamoDB Local is recreated: it checks
+// again that the old container was not started since the carry, then
+// removes it with a plain docker rm, which docker refuses while the
+// container runs. So a container started after the check (and still
+// running) is never removed, and its rows are never lost. The window left:
+// a start, a write and a stop that all happen between the check and the rm
+// (two back-to-back docker calls). Docker has no "remove only if not
+// started since" call, so that window cannot be closed from here.
+func (w *carryWatch) removeOld() error {
+	if w == nil {
+		return nil
+	}
+	if err := w.check(); err != nil {
+		return err
+	}
+	if _, errOut, err := dockerRun(w.dir, "rm", w.id); err != nil {
+		if e := strings.ToLower(string(errOut)); strings.Contains(e, "running container") || strings.Contains(e, "container is running") || strings.Contains(e, "stop the container") {
+			return errors.New("the old DynamoDB Local container was started again during the upgrade (by another command?), so it may hold rows the copy lacks")
+		}
+		return fmt.Errorf("the old DynamoDB Local container could not be removed (%s)", firstLine(errOut))
+	}
+	return nil
+}
+
 // lockAndEnsure is bootstrap.BeforeComposeUp for restart and start: it
 // takes the upgrade lock for the whole up, so it never starts the old
 // DynamoDB Local container in the middle of an upgrade's carry.
@@ -337,10 +361,11 @@ func lockAndEnsure(composeDir string) (func(), error) {
 	return release, nil
 }
 
-// recreateDynamoDB recreates DynamoDB Local from the file, on its volume.
+// recreateDynamoDB recreates DynamoDB Local from the file, on its volume
+// (after removeOld has removed the old container).
 func recreateDynamoDB(composeDir string) error {
 	if _, errOut, err := dockerRun(composeDir, "compose", "up", "-d", "--no-deps", "--force-recreate", "dynamodb-local"); err != nil {
-		return fmt.Errorf("docker-compose.yml keeps DynamoDB Local's tables on its volume and they are there (a copy is in temporal/.dynamodb-carry-*), but DynamoDB Local could not be recreated on it (%s). Do not start the old container; run: docker compose up -d dynamodb-local (in %s), then the upgrade again", firstLine(errOut), composeDir)
+		return fmt.Errorf("docker-compose.yml keeps DynamoDB Local's tables on its volume and they are there (a copy is in temporal/.dynamodb-carry-*), but DynamoDB Local could not be created on it (%s). Run: docker compose up -d dynamodb-local (in %s), then the upgrade again", firstLine(errOut), composeDir)
 	}
 	return nil
 }

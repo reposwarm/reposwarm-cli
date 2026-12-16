@@ -83,10 +83,9 @@ func LocalServiceStatus(installDir string, service string, cfg *Config) (*Servic
 
 	if service == "temporal" {
 		// Check docker compose
-		temporalDir := filepath.Join(installDir, ComposeSubDir)
-		cmd := exec.Command("docker", "compose", "ps", "--format", "{{.State}}")
-		cmd.Dir = temporalDir
-		out, err := cmd.CombinedOutput()
+		// Only the temporal service: in a Docker install the same compose
+		// project also runs api, worker and ui.
+		out, err := DockerCombined(filepath.Join(installDir, ComposeSubDir), "compose", "ps", "--format", "{{.State}}", "temporal")
 		if err == nil && strings.Contains(string(out), "running") {
 			status.Running = true
 		}
@@ -121,6 +120,18 @@ func LocalServiceStatus(installDir string, service string, cfg *Config) (*Servic
 	status.PID = pid
 	return status, nil
 }
+
+// DockerCombined runs one docker command in dir and returns its combined
+// output. Tests replace it, so no test starts docker.
+var DockerCombined = func(dir string, args ...string) ([]byte, error) {
+	cmd := exec.Command("docker", args...)
+	cmd.Dir = dir
+	return cmd.CombinedOutput()
+}
+
+// FreePort ends what listens on a port before a start. Tests replace it, so
+// no test signals a process on the host.
+var FreePort = killProcessOnPort
 
 // LocalStart starts a service locally by spawning the process directly.
 // This is the fallback when the API server is unreachable.
@@ -168,6 +179,9 @@ func LocalStart(installDir string, service string, cfg *Config) error {
 	// Check if already running
 	status, _ := LocalServiceStatus(installDir, service, cfg)
 	if status != nil && status.Running {
+		if status.PID == 0 {
+			return fmt.Errorf("%s is already running", service)
+		}
 		return fmt.Errorf("%s is already running (PID %d)", service, status.PID)
 	}
 
@@ -242,9 +256,7 @@ func LocalRestart(installDir string, service string, cfg *Config) error {
 			return err
 		}
 		defer release()
-		cmd := exec.Command("docker", "compose", "up", "-d", "--force-recreate", service)
-		cmd.Dir = composeDir
-		if out, err := cmd.CombinedOutput(); err != nil {
+		if out, err := DockerCombined(composeDir, "compose", "up", "-d", "--force-recreate", service); err != nil {
 			return fmt.Errorf("docker compose recreate failed: %w\n%s", err, string(out))
 		}
 		return nil
@@ -268,11 +280,9 @@ func localStartTemporal(installDir string, cfg *Config) error {
 		return err
 	}
 	defer release()
-	killProcessOnPort(cfg.TemporalPort)
+	FreePort(cfg.TemporalPort)
 
-	cmd := exec.Command("docker", "compose", "up", "-d")
-	cmd.Dir = temporalDir
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := DockerCombined(temporalDir, "compose", "up", "-d"); err != nil {
 		return fmt.Errorf("docker compose up failed: %w\n%s", err, string(out))
 	}
 	return nil

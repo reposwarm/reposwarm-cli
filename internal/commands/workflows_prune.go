@@ -2,6 +2,7 @@ package commands
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -20,14 +21,20 @@ func newWorkflowsPruneCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "prune",
-		Short: "Clean up old completed, failed, or terminated workflows",
-		Long: `Remove old workflows from Temporal history.
+		Short: "Terminate old open workflows; report closed ones (the API cannot delete runs)",
+		Long: `Terminate matching open workflows, and report matching closed ones.
+
+The API has no route that deletes a run, so prune removes nothing from
+Temporal's history: closed runs (completed, failed, terminated, cancelled,
+timed out) are listed as kept and stay until Temporal's retention period for
+the namespace ends. Open runs (only matched with --status, e.g. running) are
+terminated, each by its run id. Any failed call is shown and counted, and
+the command then exits non-zero.
 
 Examples:
-  reposwarm workflows prune                          # Prune all non-running
-  reposwarm workflows prune --older 24h              # Only older than 24h
-  reposwarm workflows prune --status terminated      # Only terminated
-  reposwarm workflows prune --dry-run                # Preview without deleting`,
+  reposwarm workflows prune --dry-run                     # What would happen
+  reposwarm workflows prune --status running --older 24h  # Terminate runs open for more than 24h
+  reposwarm workflows prune --status failed               # Lists failed runs; they are kept`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client, err := getClient()
 			if err != nil {
@@ -51,28 +58,19 @@ Examples:
 					statusFilter[strings.TrimSpace(strings.ToUpper(s))] = true
 				}
 			} else {
-				// Default: completed, failed, terminated
-				statusFilter["COMPLETED"] = true
-				statusFilter["FAILED"] = true
-				statusFilter["TERMINATED"] = true
-				statusFilter["CANCELLED"] = true
-				statusFilter["TIMED_OUT"] = true
+				for s := range closedStatuses {
+					statusFilter[s] = true
+				}
 			}
 
-			// Fetch workflows
+			// shortcut: reads one page of 100 runs (the API gives no next
+			// page token yet, R5-7); prune again to reach older ones.
 			var result api.WorkflowsResponse
 			if err := client.Get(ctx(), "/workflows?pageSize=100", &result); err != nil {
 				return err
 			}
 
-			// Filter candidates
-			type pruneCandidate struct {
-				WorkflowID string `json:"workflowId"`
-				Status     string `json:"status"`
-				Age        string `json:"age"`
-			}
-			var candidates []pruneCandidate
-
+			var runs []pruneRun
 			for _, w := range result.Executions {
 				upper := strings.ToUpper(w.Status)
 				if !statusFilter[upper] {
@@ -97,40 +95,38 @@ Examples:
 				if t, err := time.Parse(time.RFC3339, w.StartTime); err == nil {
 					age = formatRelativeTime(time.Since(t))
 				}
-
-				candidates = append(candidates, pruneCandidate{
-					WorkflowID: w.WorkflowID,
-					Status:     w.Status,
-					Age:        age,
-				})
-			}
-
-			if len(candidates) == 0 {
-				if flagJSON {
-					return output.JSON(map[string]any{"pruned": 0})
+				outcome := "terminate"
+				if closedStatuses[upper] {
+					outcome = "kept"
 				}
-				output.F.Success("Nothing to prune 🎉")
-				return nil
+				runs = append(runs, pruneRun{WorkflowID: w.WorkflowID, RunID: w.RunID, Status: w.Status, Age: age, Outcome: outcome})
+			}
+			toEnd := 0
+			for _, r := range runs {
+				if r.Outcome == "terminate" {
+					toEnd++
+				}
 			}
 
 			if dryRun {
+				for i := range runs {
+					if runs[i].Outcome == "terminate" {
+						runs[i].Outcome = "would_terminate"
+					}
+				}
 				if flagJSON {
 					return output.JSON(map[string]any{
-						"dryRun":     true,
-						"candidates": candidates,
-						"count":      len(candidates),
+						"dryRun": true, "count": len(runs), "wouldTerminate": toEnd,
+						"kept": len(runs) - toEnd, "deleted": 0, "candidates": nonNil(runs),
 					})
 				}
-				output.F.Section(fmt.Sprintf("Would prune %d workflow(s)", len(candidates)))
-				for _, c := range candidates {
-					output.F.Printf("  - %s (%s, %s ago)\n", c.WorkflowID, c.Status, c.Age)
-				}
+				printPruneRuns(runs)
+				output.F.Info(fmt.Sprintf("Would terminate %d open run(s); %d closed run(s) would be kept (the API cannot delete runs)", toEnd, len(runs)-toEnd))
 				return nil
 			}
 
-			// Confirm
-			if !yes && !flagJSON {
-				fmt.Printf("  Prune %d workflow(s)? [y/N] ", len(candidates))
+			if toEnd > 0 && !yes && !flagJSON {
+				fmt.Printf("  Terminate %d open workflow run(s)? [y/N] ", toEnd)
 				var confirm string
 				fmt.Scanln(&confirm)
 				if strings.ToLower(confirm) != "y" {
@@ -139,38 +135,99 @@ Examples:
 				}
 			}
 
-			// Terminate/delete each
-			pruned := 0
-			for _, c := range candidates {
-				body := map[string]string{"reason": "Pruned via CLI"}
-				var termResult any
-				// Try terminate (for still-visible workflows)
-				_ = client.Post(ctx(), "/workflows/"+c.WorkflowID+"/terminate", body, &termResult)
-				pruned++
-
-				if !flagJSON {
-					output.F.Printf("  - %s (%s, %s ago)\n", c.WorkflowID, c.Status, c.Age)
+			terminated, failed := 0, 0
+			for i := range runs {
+				r := &runs[i]
+				if r.Outcome != "terminate" {
+					continue
 				}
+				body := map[string]string{"reason": "Pruned via CLI"}
+				if r.RunID != "" {
+					body["runId"] = r.RunID // end only this run, never a newer one of the same id
+				}
+				var termResult any
+				if err := client.Post(ctx(), "/workflows/"+url.PathEscape(r.WorkflowID)+"/terminate", body, &termResult); err != nil {
+					r.Outcome, r.Error = "failed", err.Error()
+					failed++
+					continue
+				}
+				r.Outcome = "terminated"
+				terminated++
 			}
+			kept := len(runs) - terminated - failed
 
 			if flagJSON {
-				return output.JSON(map[string]any{
-					"pruned":     pruned,
-					"candidates": candidates,
-				})
+				if err := output.JSON(map[string]any{
+					"terminated": terminated, "deleted": 0, "kept": kept, "failed": failed, "runs": nonNil(runs),
+				}); err != nil {
+					return err
+				}
+			} else {
+				printPruneRuns(runs)
+				if len(runs) > 0 {
+					output.F.Println()
+				}
+				msg := fmt.Sprintf("Terminated %d, deleted 0, kept %d closed, failed %d", terminated, kept, failed)
+				if failed > 0 {
+					output.F.Warning(msg)
+				} else {
+					output.F.Info(msg)
+				}
+				if kept > 0 {
+					output.F.Info("Closed runs stay in Temporal's history until its retention period ends; the API has no route to delete them")
+				}
 			}
-
-			output.F.Println()
-			output.F.Success(fmt.Sprintf("Pruned %d workflow(s)", pruned))
+			if failed > 0 {
+				return fmt.Errorf("%d of %d terminate call(s) failed", failed, terminated+failed)
+			}
 			return nil
 		},
 	}
 
-	cmd.Flags().StringVar(&older, "older", "", "Only prune workflows older than this (e.g. 1h, 24h, 7d)")
-	cmd.Flags().StringVar(&status, "status", "", "Comma-separated statuses to prune (default: completed,failed,terminated)")
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Preview what would be pruned")
+	cmd.Flags().StringVar(&older, "older", "", "Only workflows older than this (e.g. 1h, 24h, 7d)")
+	cmd.Flags().StringVar(&status, "status", "", "Comma-separated statuses (default: the closed ones: completed,failed,terminated,canceled,cancelled,timed_out)")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would happen, call nothing")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip confirmation")
 	return cmd
+}
+
+// closedStatuses are the end states of a run: terminate refuses them, and the
+// API cannot delete them.
+var closedStatuses = map[string]bool{
+	"COMPLETED": true, "FAILED": true, "TERMINATED": true, "CANCELED": true,
+	"CANCELLED": true, "TIMED_OUT": true, "CONTINUED_AS_NEW": true,
+}
+
+// pruneRun is one matched run and what prune did with it: kept (closed),
+// terminated, failed (with the error), or would_terminate (--dry-run).
+type pruneRun struct {
+	WorkflowID string `json:"workflowId"`
+	RunID      string `json:"runId,omitempty"`
+	Status     string `json:"status"`
+	Age        string `json:"age"`
+	Outcome    string `json:"outcome"`
+	Error      string `json:"error,omitempty"`
+}
+
+func nonNil(r []pruneRun) []pruneRun {
+	if r == nil {
+		return []pruneRun{}
+	}
+	return r
+}
+
+func printPruneRuns(runs []pruneRun) {
+	if len(runs) == 0 {
+		output.F.Info("No matching workflow runs")
+		return
+	}
+	for _, r := range runs {
+		line := fmt.Sprintf("  - %s (%s, %s ago): %s", safeText(r.WorkflowID), safeText(r.Status), r.Age, strings.ReplaceAll(r.Outcome, "_", " "))
+		if r.Error != "" {
+			line += ": " + safeText(r.Error)
+		}
+		output.F.Printf("%s\n", line)
+	}
 }
 
 // parseDuration handles durations with day support (e.g. "7d", "24h", "30m")

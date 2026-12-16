@@ -321,3 +321,39 @@ func TestWaitAllOneRepoFails(t *testing.T) {
 		t.Errorf("all completed: err = %v", err)
 	}
 }
+
+// run 5 R5-8: a re-run that reused every section (same commit and
+// prompts) ended Completed with "completed: 0" of 17. workflow_done now
+// counts reused sections as completed, and says how many this run wrote.
+func TestWaitDoneCountsKeptSections(t *testing.T) {
+	for _, c := range []struct {
+		name                     string
+		fresh                    int // sections written by the new run
+		completed, written, kept float64
+	}{
+		{"all reused", 0, 17, 0, 17},
+		{"two written", 2, 17, 2, 15},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fastWait(t)
+			a := newRunAPI()
+			for i, s := range a.sections {
+				s["createdAt"] = "2026-12-15T22:35:00Z"
+				if i < c.fresh {
+					s["createdAt"] = "2026-12-15T22:46:00Z"
+				}
+			}
+			a.statuses["run-my-repo"] = []string{"Running", "Completed"}
+			a.serve(t)
+			out, _, err := runCmdStderr(t, "investigate", "my-repo", "--force", "--json", "--wait")
+			if err != nil {
+				t.Fatalf("err = %v\n%s", err, out)
+			}
+			objs := jsonLines(t, out)
+			last := objs[len(objs)-1]
+			if last["event"] != "workflow_done" || last["completed"] != c.completed || last["written"] != c.written || last["kept"] != c.kept || last["total"] != float64(17) {
+				t.Errorf("workflow_done = %v", last)
+			}
+		})
+	}
+}

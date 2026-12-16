@@ -133,13 +133,10 @@ func TestWorkerScript_DummyOnlyWhenTheChainResolvesNothing(t *testing.T) {
 // TestWorkerCredCheck_RealBoto3 runs the exact credential check against real
 // boto3 (the worker's version) with throwaway AWS files. Set
 // REPOSWARM_TEST_BOTO3_PYTHON to a python that has boto3; it is skipped
-// otherwise (CI has no boto3). Nothing here can reach AWS: IMDS points at a
+// otherwise, except on GitHub Actions, where CI installs the worker's boto3. Nothing here can reach AWS: IMDS points at a
 // local listener, there is no network for SSO refresh, HOME is a temp dir.
 func TestWorkerCredCheck_RealBoto3(t *testing.T) {
-	py := os.Getenv("REPOSWARM_TEST_BOTO3_PYTHON")
-	if py == "" {
-		t.Skip("REPOSWARM_TEST_BOTO3_PYTHON not set")
-	}
+	py := boto3Python(t)
 	// IMDS stand-ins: one refuses (closed port), one hangs (accepts, never answers).
 	refuse, _ := net.Listen("tcp", "127.0.0.1:0")
 	refuseAddr := refuse.Addr().String()
@@ -236,10 +233,7 @@ func ssoCacheName(session string) string {
 // boto3 behind the credential check and as the "worker": it prints the key
 // boto3 resolves then (what the worker's DynamoDB client gets).
 func TestWorkerScript_RealBoto3(t *testing.T) {
-	py := os.Getenv("REPOSWARM_TEST_BOTO3_PYTHON")
-	if py == "" {
-		t.Skip("REPOSWARM_TEST_BOTO3_PYTHON not set")
-	}
+	py := boto3Python(t)
 	bin := t.TempDir()
 	writeFile(t, filepath.Join(bin, "python"), "#!/bin/sh\nif [ \"$1\" = -I ]; then exec "+py+" \"$@\"; fi\n"+py+" -I -c 'import boto3\ntry:\n  print(\"RESOLVED=\" + boto3.Session().get_credentials().get_frozen_credentials().access_key)\nexcept Exception as e:\n  print(\"RESOLVED=NONE \" + type(e).__name__)'\nenv | grep '^AWS_' | sort\n")
 	os.Chmod(filepath.Join(bin, "python"), 0o755)
@@ -315,4 +309,24 @@ func TestDummyKeyIsOneDynamoDBLocalAccepts(t *testing.T) {
 			}
 		}
 	}
+}
+
+// boto3Python is REPOSWARM_TEST_BOTO3_PYTHON, checked to import boto3. The
+// test is skipped when it is unset, but not on GitHub Actions: CI sets it
+// (.github/workflows/ci.yml), so these rows can never be skipped there.
+func boto3Python(t *testing.T) string {
+	t.Helper()
+	py := os.Getenv("REPOSWARM_TEST_BOTO3_PYTHON")
+	if py == "" {
+		if os.Getenv("GITHUB_ACTIONS") == "true" {
+			t.Fatal("REPOSWARM_TEST_BOTO3_PYTHON is not set in CI; the real-boto3 rows must run there")
+		}
+		t.Skip("REPOSWARM_TEST_BOTO3_PYTHON not set")
+	}
+	out, err := exec.Command(py, "-I", "-c", "import boto3, botocore; print(boto3.__version__, botocore.__version__)").CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s cannot import boto3: %v\n%s", py, err, out)
+	}
+	t.Logf("boto3, botocore: %s", strings.TrimSpace(string(out)))
+	return py
 }
