@@ -250,6 +250,23 @@ func secureCompose(cfg *config.Config, composeDir string) error {
 		return fmt.Errorf("updating docker-compose.yml: %w", err)
 	}
 	if flagJSON {
+		// stdout carries the JSON result; everything a person must see goes
+		// to stderr so it is never dropped.
+		for _, w := range rep.Warnings {
+			fmt.Fprintln(os.Stderr, "warning: "+w)
+		}
+		for _, n := range rep.Notes {
+			fmt.Fprintln(os.Stderr, "note: "+n)
+		}
+		if rep.Changed {
+			fmt.Fprintln(os.Stderr, "docker-compose.yml updated")
+		}
+		for _, b := range rep.Backups {
+			fmt.Fprintln(os.Stderr, "backup: "+b)
+		}
+		if rep.AWSMounted {
+			fmt.Fprintln(os.Stderr, "warning: "+bootstrap.AWSMountNotice)
+		}
 		return nil
 	}
 	for _, w := range rep.Warnings {
@@ -259,7 +276,11 @@ func secureCompose(cfg *config.Config, composeDir string) error {
 		output.Infof("%s", n)
 	}
 	if rep.Changed {
-		output.Infof("docker-compose.yml updated: API and web page on %s, other services on 127.0.0.1, fake AWS keys removed. 'reposwarm upgrade all' recreates every container with it.", cfg.EffectiveBindAddress())
+		others := "other services on 127.0.0.1"
+		if len(rep.Warnings) > 0 {
+			others += " except those listed above"
+		}
+		output.Infof("docker-compose.yml updated: API and web page on %s, %s, fake AWS keys removed. 'reposwarm upgrade all' recreates every container with it.", cfg.EffectiveBindAddress(), others)
 	}
 	for _, b := range rep.Backups {
 		output.Infof("Backup: %s", b)

@@ -63,6 +63,19 @@ func BindAddressIsLocalOnly(addr string) bool {
 }
 
 // OpenBindWarning is the warning shown when bindAddress is not loopback.
+// NormalizeMountAWSDir checks a mountAwsDir value from the config file or the
+// command line: "" or "auto" (mount when the worker needs it) and "off", in
+// any case. Anything else is an error, so a typo never mounts ~/.aws.
+func NormalizeMountAWSDir(v string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "auto":
+		return "", nil
+	case "off":
+		return "off", nil
+	}
+	return "", fmt.Errorf("mountAwsDir is %q: it must be 'auto' (mount ~/.aws read-only when the worker needs it) or 'off'; fix it with: reposwarm config set mountAwsDir off", v)
+}
+
 func OpenBindWarning(addr string) string {
 	return fmt.Sprintf("bindAddress is %s: anyone who can reach this machine on the network can use the web page, and through it control the whole stack (repos, runs, settings, worker env) with no login. Use it only behind a firewall you trust; otherwise use 'reposwarm tunnel'.", addr)
 }

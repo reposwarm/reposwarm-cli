@@ -289,7 +289,11 @@ func writeLocalStackFiles(temporalDir, bind string, cfg *Config, token string, g
 	if err != nil {
 		return err
 	}
-	if cfg.MountAWSDir == MountAWSDirOff {
+	mountMode, err := config.NormalizeMountAWSDir(cfg.MountAWSDir)
+	if err != nil {
+		return err
+	}
+	if mountMode == MountAWSDirOff {
 		awsDir = ""
 	}
 	if awsDir != "" {
@@ -304,7 +308,14 @@ func writeLocalStackFiles(temporalDir, bind string, cfg *Config, token string, g
 
 	composePath := filepath.Join(temporalDir, "docker-compose.yml")
 	compose := []byte(TemporalComposeLocalWith(ComposeOptions{BindAddress: bind, AWSDir: awsDir}))
-	if err := checkSecuredCompose(compose, compose, bind, awsDir != "", &SecureReport{}); err != nil {
+	portVars := func(k string) (string, bool) {
+		if v, ok := os.LookupEnv(k); ok {
+			return v, true
+		}
+		v, ok := map[string]string{"API_PORT": cfg.APIPort, "UI_PORT": cfg.UIPort}[k]
+		return v, ok
+	}
+	if err := checkSecuredCompose(compose, compose, bind, awsDir != "", &SecureReport{}, portVars); err != nil {
 		return err
 	}
 	if err := writeFileAtomic(composePath, compose, 0644); err != nil {
@@ -458,14 +469,26 @@ const workerCredCheckSeconds = 8
 var workerDummyAWSScript = `bedrock=0
 [ "${CLAUDE_PROVIDER:-}" = bedrock ] && bedrock=1
 [ "${CLAUDE_CODE_USE_BEDROCK:-}" = 1 ] && bedrock=1
-if timeout ` + fmt.Sprint(workerCredCheckSeconds) + ` python -I -c '` + workerCredCheck + `' >/dev/null 2>&1; then
+rc=0
+timeout ` + fmt.Sprint(workerCredCheckSeconds) + ` python -I -c '` + workerCredCheck + `' >/dev/null 2>&1 || rc=$?
+dummy=0
+if [ "$rc" = 0 ]; then
   :
-elif [ "$bedrock" = 1 ]; then
-  echo "reposwarm: Bedrock is selected but the worker found no usable AWS credentials (keys, AWS_PROFILE, SSO, ~/.aws or an instance role). Run: reposwarm config provider setup" >&2
 elif [ -n "${AWS_ACCESS_KEY_ID:-}" ] || [ -n "${AWS_SECRET_ACCESS_KEY:-}" ]; then
   echo "reposwarm: AWS keys are set for the worker but do not resolve (check AWS_PROFILE and the key pair in worker.env); leaving them as they are" >&2
+elif [ -n "${AWS_BEARER_TOKEN_BEDROCK:-}" ]; then
+  echo "reposwarm: Bedrock uses the API key in AWS_BEARER_TOKEN_BEDROCK; setting a dummy AWS key for DynamoDB Local only" >&2
+  dummy=1
+elif [ "$bedrock" = 1 ]; then
+  echo "reposwarm: Bedrock is selected but the worker found no usable AWS credentials (keys, AWS_PROFILE, SSO, ~/.aws, an instance role or a Bedrock API key). Run: reposwarm config provider setup" >&2
 else
   echo "reposwarm: the worker found no usable AWS credentials; using a dummy key for DynamoDB Local only" >&2
+  dummy=1
+fi
+if [ "$dummy" = 1 ]; then
+  [ "$rc" = 124 ] && echo "reposwarm: the AWS credential check did not finish within ` + fmt.Sprint(workerCredCheckSeconds) + ` s" >&2
+  p="${AWS_PROFILE:-${AWS_DEFAULT_PROFILE:-}}"
+  [ -n "$p" ] && printf 'reposwarm: AWS profile %s did not resolve within ` + fmt.Sprint(workerCredCheckSeconds) + ` s; it is not used for this run (restart the worker once it works)\n' "$p" >&2
   unset AWS_SESSION_TOKEN AWS_PROFILE AWS_DEFAULT_PROFILE
   export AWS_ACCESS_KEY_ID=DUMMY_FOR_DYNAMODB_LOCAL_ONLY AWS_SECRET_ACCESS_KEY=DUMMY_FOR_DYNAMODB_LOCAL_ONLY
 fi

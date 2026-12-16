@@ -66,6 +66,13 @@ func TestWorkerScript_DummyOnlyWhenTheChainResolvesNothing(t *testing.T) {
 		{"bedrock via CLAUDE_CODE_USE_BEDROCK=1, nothing resolves", map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}, "none", false, "Bedrock is selected but the worker found no usable AWS credentials"},
 		{"bedrock via CLAUDE_PROVIDER, nothing resolves", map[string]string{"CLAUDE_PROVIDER": "bedrock"}, "none", false, "Bedrock is selected"},
 		{"bedrock, chain resolves", map[string]string{"CLAUDE_PROVIDER": "bedrock"}, "ok", false, ""},
+		// Bedrock API key: boto3 does not count it, so DynamoDB Local gets the dummy;
+		// AnthropicBedrock sends the token as a Bearer header and never signs with env keys.
+		{"bedrock API key only", map[string]string{"CLAUDE_PROVIDER": "bedrock", "CLAUDE_CODE_USE_BEDROCK": "1", "AWS_BEARER_TOKEN_BEDROCK": "tok"}, "none", true, "Bedrock uses the API key in AWS_BEARER_TOKEN_BEDROCK; setting a dummy AWS key for DynamoDB Local only"},
+		{"bedrock API key, provider unset", map[string]string{"AWS_BEARER_TOKEN_BEDROCK": "tok"}, "none", true, "Bedrock uses the API key"},
+		{"bedrock API key and real keys", map[string]string{"CLAUDE_PROVIDER": "bedrock", "AWS_BEARER_TOKEN_BEDROCK": "tok", "AWS_ACCESS_KEY_ID": "AKIAREAL", "AWS_SECRET_ACCESS_KEY": "s"}, "ok", false, ""},
+		// A profile dropped for the dummy is named, with the cap when it timed out.
+		{"slow profile: named, cap stated", map[string]string{"AWS_PROFILE": "slowvpn"}, "hang", true, "AWS profile slowvpn did not resolve within 8 s"},
 		// Keys the user set are never overwritten, even when they do not resolve.
 		{"keys set, profile missing (ProfileNotFound)", map[string]string{"AWS_PROFILE": "nope", "AWS_ACCESS_KEY_ID": "AKIAREAL", "AWS_SECRET_ACCESS_KEY": "s"}, "none", false, "AWS keys are set for the worker but do not resolve"},
 		{"key id only", map[string]string{"AWS_ACCESS_KEY_ID": "AKIAREAL"}, "none", false, "do not resolve"},
@@ -94,6 +101,15 @@ func TestWorkerScript_DummyOnlyWhenTheChainResolvesNothing(t *testing.T) {
 			}
 			if v := c.env["AWS_ACCESS_KEY_ID"]; v != "" && !strings.Contains(out, "AWS_ACCESS_KEY_ID="+v+"\n") {
 				t.Errorf("real key changed:\n%s", out)
+			}
+			if c.wantDummy && c.env["AWS_BEARER_TOKEN_BEDROCK"] != "" && !strings.Contains(out, "AWS_BEARER_TOKEN_BEDROCK="+c.env["AWS_BEARER_TOKEN_BEDROCK"]+"\n") {
+				t.Errorf("bearer token changed:\n%s", out)
+			}
+			if strings.Contains(errOut, "Run: reposwarm config provider setup") && c.env["AWS_BEARER_TOKEN_BEDROCK"] != "" {
+				t.Errorf("false provider-setup line for a Bedrock API key user: %q", errOut)
+			}
+			if c.chain == "hang" && c.wantDummy && !strings.Contains(errOut, "did not finish within 8 s") {
+				t.Errorf("timeout not stated: %q", errOut)
 			}
 			if c.wantErr != "" && !strings.Contains(errOut, c.wantErr) {
 				t.Errorf("stderr %q lacks %q", errOut, c.wantErr)
@@ -154,6 +170,8 @@ func TestWorkerCredCheck_RealBoto3(t *testing.T) {
 		}, nil, refuseAddr, false, false},
 		{"unreadable credentials file", map[string]string{"credentials": "[default]\naws_access_key_id = AKIAEXAMPLE\naws_secret_access_key = s\n"}, nil, refuseAddr, true, false},
 		{"slow IMDS", nil, nil, hang.Addr().String(), false, false},
+		// boto3 does not count a Bedrock API key as an AWS credential.
+		{"Bedrock API key only", nil, map[string]string{"AWS_BEARER_TOKEN_BEDROCK": "tok", "CLAUDE_PROVIDER": "bedrock", "CLAUDE_CODE_USE_BEDROCK": "1"}, refuseAddr, false, false},
 		// A boto3.py in the working directory or on PYTHONPATH that claims
 		// success is ignored (python -I).
 		{"planted boto3.py", nil, map[string]string{"PYTHONPATH": "."}, refuseAddr, false, false},
@@ -203,4 +221,40 @@ func TestWorkerCredCheck_RealBoto3(t *testing.T) {
 func ssoCacheName(session string) string {
 	h := sha1.Sum([]byte(session))
 	return hex.EncodeToString(h[:])
+}
+
+// TestWorkerScript_RealBoto3BedrockAPIKey runs the whole rendered start
+// script with real boto3 behind the credential check: a Bedrock API key
+// user gets the dummy for DynamoDB Local, the token is kept, and the
+// dummy then resolves for boto3 (the worker's DynamoDB client).
+func TestWorkerScript_RealBoto3BedrockAPIKey(t *testing.T) {
+	py := os.Getenv("REPOSWARM_TEST_BOTO3_PYTHON")
+	if py == "" {
+		t.Skip("REPOSWARM_TEST_BOTO3_PYTHON not set")
+	}
+	bin := t.TempDir()
+	// python: the check goes to real boto3; the worker start prints what
+	// boto3 resolves then, and the env.
+	writeFile(t, filepath.Join(bin, "python"), "#!/bin/sh\nif [ \"$1\" = -I ]; then exec "+py+" \"$@\"; fi\n"+py+" -I -c 'import boto3; print(\"RESOLVED=\" + boto3.Session().get_credentials().get_frozen_credentials().access_key)'\nenv | grep '^AWS_' | sort\n")
+	os.Chmod(filepath.Join(bin, "python"), 0o755)
+	home := t.TempDir()
+	cmd := exec.Command("sh", "-c", workerDummyAWSScript)
+	cmd.Dir = t.TempDir()
+	cmd.Env = []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin",
+		"AWS_EC2_METADATA_DISABLED=true", "AWS_DEFAULT_REGION=us-east-1",
+		"CLAUDE_PROVIDER=bedrock", "CLAUDE_CODE_USE_BEDROCK=1", "AWS_BEARER_TOKEN_BEDROCK=tok"}
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("%v\n%s\n%s", err, out, stderr.String())
+	}
+	for _, want := range []string{"RESOLVED=DUMMY_FOR_DYNAMODB_LOCAL_ONLY", "AWS_BEARER_TOKEN_BEDROCK=tok"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("stdout lacks %q:\n%s", want, out)
+		}
+	}
+	if !strings.Contains(stderr.String(), "Bedrock uses the API key") || strings.Contains(stderr.String(), "provider setup") {
+		t.Errorf("stderr %q", stderr.String())
+	}
 }

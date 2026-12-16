@@ -347,14 +347,11 @@ func Set(cfg *Config, key, value string) error {
 		}
 		cfg.BindAddress = addr
 	case "mountAwsDir":
-		switch v := strings.ToLower(strings.TrimSpace(value)); v {
-		case "auto", "":
-			cfg.MountAWSDir = ""
-		case "off":
-			cfg.MountAWSDir = "off"
-		default:
-			return fmt.Errorf("mountAwsDir must be 'auto' (mount ~/.aws read-only when the worker needs it) or 'off'")
+		v, err := NormalizeMountAWSDir(value)
+		if err != nil {
+			return err
 		}
+		cfg.MountAWSDir = v
 	case "installDir":
 		cfg.InstallDir = value
 	case "installType":

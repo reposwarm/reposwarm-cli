@@ -24,7 +24,7 @@ func securedMain(t *testing.T, aws bool) (orig, secured string) {
 // the patcher had produced it.
 func TestCheckSecuredCompose_CatchesEachBrokenResult(t *testing.T) {
 	orig, good := securedMain(t, true)
-	if err := checkSecuredCompose([]byte(orig), []byte(good), "127.0.0.1", true, &SecureReport{}); err != nil {
+	if err := checkSecuredCompose([]byte(orig), []byte(good), "127.0.0.1", true, &SecureReport{}, nil); err != nil {
 		t.Fatalf("good result refused: %v", err)
 	}
 	must := func(t *testing.T, s, old, new string) string {
@@ -45,7 +45,7 @@ func TestCheckSecuredCompose_CatchesEachBrokenResult(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			bad := must(t, good, c.old, c.new)
-			err := checkSecuredCompose([]byte(orig), []byte(bad), "127.0.0.1", true, &SecureReport{})
+			err := checkSecuredCompose([]byte(orig), []byte(bad), "127.0.0.1", true, &SecureReport{}, nil)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Errorf("err = %v, want it to mention %q", err, c.want)
 			}

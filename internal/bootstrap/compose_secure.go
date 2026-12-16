@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -63,6 +64,13 @@ func SecureExistingCompose(installDir, bindAddress, mountAWSDir string) (*Secure
 	composePath := filepath.Join(dir, "docker-compose.yml")
 	envPath := filepath.Join(dir, ".env")
 	workerEnvPath := filepath.Join(dir, "worker.env")
+	mountAWSDir, err = config.NormalizeMountAWSDir(mountAWSDir)
+	if err != nil {
+		return nil, err
+	}
+	if fi, err := os.Lstat(composePath); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.New("docker-compose.yml is a symbolic link; not changing it (writing would replace the link with a file). Copy the target over the link and run again, or secure the target by hand")
+	}
 	orig, err := os.ReadFile(composePath)
 	if err != nil {
 		return nil, fmt.Errorf("reading docker-compose.yml: %w", err)
@@ -120,7 +128,7 @@ func SecureExistingCompose(installDir, bindAddress, mountAWSDir string) (*Secure
 		return nil, err
 	}
 	updated := p.apply()
-	if err := checkSecuredCompose(orig, updated, bind, wantMount, rep); err != nil {
+	if err := checkSecuredCompose(orig, updated, bind, wantMount, rep, composeVars(newDotEnv)); err != nil {
 		return nil, err
 	}
 	rep.AWSMounted = wantMount
@@ -144,6 +152,23 @@ func SecureExistingCompose(installDir, bindAddress, mountAWSDir string) (*Secure
 	if len(writes) == 0 {
 		return rep, nil
 	}
+	// A file we would replace must be a plain, writable file: a link would be
+	// replaced by a copy, and a read-only file is one the user locked.
+	for _, w := range writes {
+		fi, err := os.Lstat(w.path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s is a symbolic link or not a plain file; not changing anything", filepath.Base(w.path))
+		}
+		if fi.Mode().Perm()&0o200 == 0 {
+			return nil, fmt.Errorf("%s is read-only; not changing anything. Make it writable (chmod u+w %s) and run again", filepath.Base(w.path), w.path)
+		}
+	}
 	stamp := time.Now().UTC().Format("20060102T150405Z")
 	backups := map[string]string{}
 	for _, w := range writes {
@@ -165,7 +190,7 @@ func SecureExistingCompose(installDir, bindAddress, mountAWSDir string) (*Secure
 		rep.Backups = append(rep.Backups, bak)
 	}
 	for i, w := range writes {
-		if err := writeFileAtomic(w.path, w.data, w.mode); err != nil {
+		if err := writeSecured(w.path, w.data, w.mode); err != nil {
 			// Put back what was already written.
 			for _, done := range writes[:i] {
 				if bak, ok := backups[done.path]; ok {
@@ -777,7 +802,7 @@ func (p *patcher) planAWSMount(worker *yaml.Node, want bool, awsDir string, rep 
 // bindAddress (API and web page), or one the user wrote in the original;
 // the worker has the start command; no fake key is left; the ~/.aws mount
 // matches wantMount. Entries still on all interfaces are listed.
-func checkSecuredCompose(orig, updated []byte, bind string, wantMount bool, rep *SecureReport) error {
+func checkSecuredCompose(orig, updated []byte, bind string, wantMount bool, rep *SecureReport, vars func(string) (string, bool)) error {
 	var before, after struct {
 		Services map[string]map[string]any `yaml:"services"`
 	}
@@ -798,6 +823,18 @@ func checkSecuredCompose(orig, updated []byte, bind string, wantMount bool, rep 
 	var open, problems []string
 	problems = append(problems, changedSettings(orig, updated, before.Services, after.Services)...)
 	for name, svc := range after.Services {
+		if nm, _ := svc["network_mode"].(string); strings.Contains(nm, "$") {
+			problems = append(problems, name+": network_mode holds a variable ("+nm+"), so it cannot be checked")
+		}
+		if list, ok := svc["ports"].([]any); ok {
+			for _, it := range list {
+				if s, ok := it.(string); ok {
+					if msg := portSyntaxProblem(s, vars); msg != "" {
+						problems = append(problems, name+": "+msg)
+					}
+				}
+			}
+		}
 		if _, ok := svc["extends"]; ok {
 			problems = append(problems, name+": uses extends:, so its ports come from elsewhere and cannot be checked")
 		}
@@ -1025,4 +1062,92 @@ func plainEnvValue(v string) bool {
 		}
 	}
 	return v != ""
+}
+
+// writeSecured writes one file of an upgrade; tests replace it to make a
+// later write fail.
+var writeSecured = writeFileAtomic
+
+// composeVars looks a name up the way compose fills in ${VAR}: the shell
+// first, then temporal/.env.
+func composeVars(dotEnv *envFile) func(string) (string, bool) {
+	return func(k string) (string, bool) {
+		if v, ok := os.LookupEnv(k); ok {
+			return v, true
+		}
+		if dotEnv != nil {
+			for _, l := range dotEnv.lines {
+				if key, _, ok := envLine(l); ok && key == k {
+					return dotEnv.get(k), true
+				}
+			}
+		}
+		return "", false
+	}
+}
+
+var (
+	varRE      = regexp.MustCompile(`\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?-)([^${}]*))?\}|([A-Za-z_][A-Za-z0-9_]*))`)
+	portRestRE = regexp.MustCompile(`^(?:(?:[0-9]+(?:-[0-9]+)?)?:)?[0-9]+(?:-[0-9]+)?(?:/(?:tcp|udp|sctp))?$`)
+)
+
+// interpolate fills in ${VAR}, ${VAR:-default}, ${VAR-default} and $VAR, and
+// turns $$ into $. Any other form is an error: it cannot be checked here.
+func interpolate(s string, vars func(string) (string, bool)) (string, error) {
+	if vars == nil {
+		vars = os.LookupEnv
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		if s[i] != '$' {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		if strings.HasPrefix(s[i:], "$$") {
+			b.WriteByte('$')
+			i += 2
+			continue
+		}
+		m := varRE.FindStringSubmatchIndex(s[i:])
+		if m == nil || m[0] != 0 {
+			return "", fmt.Errorf("a variable form other than ${VAR}, ${VAR:-default} or $VAR")
+		}
+		name, op, def := "", "", ""
+		if m[2] >= 0 {
+			name = s[i+m[2] : i+m[3]]
+		} else {
+			name = s[i+m[8] : i+m[9]]
+		}
+		if m[4] >= 0 {
+			op, def = s[i+m[4]:i+m[5]], s[i+m[6]:i+m[7]]
+		}
+		v, set := vars(name)
+		switch {
+		case op == ":-" && v == "", op == "-" && !set:
+			v = def
+		}
+		b.WriteString(v)
+		i += m[1]
+	}
+	return b.String(), nil
+}
+
+// portSyntaxProblem checks a short-syntax port entry after its variables
+// are filled in: it must be [host:][published:]container[/proto] with the
+// same host as written, so no variable can move it to another address.
+func portSyntaxProblem(raw string, vars func(string) (string, bool)) string {
+	v, err := interpolate(raw, vars)
+	if err != nil {
+		return fmt.Sprintf("%s uses %v, so it cannot be checked", raw, err)
+	}
+	rawIP, _, _ := splitPort(raw)
+	ip, rest, ok := splitPort(v)
+	if !ok || !portRestRE.MatchString(rest) {
+		return fmt.Sprintf("%s is not a port entry compose can run (with variables filled in: %q)", raw, v)
+	}
+	if want, _ := interpolate(rawIP, vars); ip != want {
+		return fmt.Sprintf("%s changes its host address once variables are filled in (%q)", raw, v)
+	}
+	return ""
 }
