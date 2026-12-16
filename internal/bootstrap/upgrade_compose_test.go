@@ -97,6 +97,19 @@ func checkDecoded(t *testing.T, text, bind string, allowOpen ...string) map[stri
 	return doc.Services
 }
 
+// mixedIndent doubles the indent of the worker service only, so the file
+// mixes 2- and 4-space blocks.
+func mixedIndent(s string) string {
+	i := strings.Index(s, "  worker:\n")
+	j := strings.Index(s, "\n  ui:\n")
+	if i < 0 || j < i {
+		return s
+	}
+	body := s[i+len("  worker:\n") : j+1]
+	body = indentTo4(body)
+	return s[:i+len("  worker:\n")] + body + s[j+1:]
+}
+
 func indentTo4(s string) string {
 	s = strings.ReplaceAll(s, "      - path: ./worker.env\n        required: false\n", "      - {path: ./worker.env, required: false}\n")
 	re := regexp.MustCompile(`(?m)^( +)`)
@@ -161,6 +174,11 @@ services:
 		"extra services":  withExtras,
 		"anchors + merge": anchors,
 		"no final EOL":    strings.TrimRight(main, "\n"),
+		"mixed indent":    mixedIndent(main),
+		"indentless seqs": regexp.MustCompile(`(?m)^(    (?:ports|volumes|environment):\n)((?:      - .*\n)+)`).ReplaceAllStringFunc(main, func(m string) string { return strings.ReplaceAll(m, "\n      - ", "\n    - ") }),
+	}
+	if variants["mixed indent"] == main || variants["indentless seqs"] == main {
+		t.Fatal("variant fixture did not apply")
 	}
 	for name, compose := range variants {
 		for _, aws := range []bool{false, true} {
