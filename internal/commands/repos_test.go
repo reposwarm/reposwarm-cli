@@ -101,6 +101,7 @@ func TestDetectSourceFromURL(t *testing.T) {
 		{name: "gitlab scp", url: "git@gitlab.com:group/sub/r.git", expected: "GitLab"},
 		{name: "bitbucket scp", url: "git@bitbucket.org:o/r.git", expected: "Bitbucket"},
 		{name: "scp without user", url: "github.com:o/r.git", expected: "GitHub"},
+		{name: "scp upper case", url: "GIT@GITHUB.COM:O/R.git", expected: "GitHub"},
 		{name: "scp absolute path", url: "git@git.example.com:/srv/r.git", expected: "Git"},
 		{name: "ssh scheme", url: "ssh://git@github.com/o/r.git", expected: "GitHub"},
 		{name: "codecommit fips", url: "https://git-codecommit-fips.us-east-1.amazonaws.com/v1/repos/r", expected: "CodeCommit"},

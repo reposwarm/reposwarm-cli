@@ -2,6 +2,7 @@ package commands
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -288,8 +289,12 @@ func TestPrune_Pages(t *testing.T) {
 					args = append(args, "--json")
 				}
 				out, err := runCmd(t, args...)
-				if err != nil {
-					t.Fatalf("err = %v\n%s", err, out)
+				// round 3: a prune that did not read every page exits non-zero
+				if (err != nil) != (c.incomplete != "") {
+					t.Fatalf("err = %v, want an error only when incomplete (%q)\n%s", err, c.incomplete, out)
+				}
+				if err != nil && !strings.Contains(err.Error(), c.incomplete) {
+					t.Errorf("error does not say why: %v", err)
 				}
 				if c.wantAsked != nil && strings.Join(p.asked, ",") != strings.Join(c.wantAsked, ",") {
 					t.Errorf("asked tokens %q, want %q", p.asked, c.wantAsked)
@@ -384,5 +389,63 @@ func TestPrune_OlderUsesCloseTime(t *testing.T) {
 	}
 	if strings.Join(ids, ",") != "closed-old,no-close" {
 		t.Errorf("matched %q, want closed-old,no-close", ids)
+	}
+}
+
+// Round 3: when not every run was read, the warning comes before the y/N
+// question, and --dry-run exits non-zero too.
+func TestPrune_IncompleteWarnsFirst(t *testing.T) {
+	pages := map[string]prunePage{
+		"":   {runs: []map[string]any{runningRun("a")}, next: "t1"},
+		"t1": {runs: []map[string]any{runningRun("b")}, next: "t1"},
+	}
+	t.Run("prompt", func(t *testing.T) {
+		p := &pruneAPI{pages: pages}
+		p.start(t)
+		orig := pruneStdin
+		pruneStdin = strings.NewReader("n\n")
+		t.Cleanup(func() { pruneStdin = orig })
+		out, err := runCmd(t, "wf", "prune", "--status", "running")
+		w, q := strings.Index(out, "Not every run was read"), strings.Index(out, "[y/N]")
+		if w < 0 || q < 0 || w > q {
+			t.Errorf("warning at %d, question at %d:\n%s", w, q, out)
+		}
+		if strings.Count(out, "Not every run was read") != 1 {
+			t.Errorf("warned more than once:\n%s", out)
+		}
+		if err != nil || len(p.calls) != 0 {
+			t.Errorf("cancel: err %v, calls %q", err, p.calls)
+		}
+	})
+	t.Run("prompt answered y: one warning, non-zero", func(t *testing.T) {
+		p := &pruneAPI{pages: pages}
+		p.start(t)
+		orig := pruneStdin
+		pruneStdin = strings.NewReader("y\n")
+		t.Cleanup(func() { pruneStdin = orig })
+		out, err := runCmd(t, "wf", "prune", "--status", "running")
+		if n := strings.Count(out, "Not every run was read"); n != 1 {
+			t.Errorf("warned %d times:\n%s", n, out)
+		}
+		if err == nil || len(p.calls) != 2 {
+			t.Errorf("err %v, calls %q", err, p.calls)
+		}
+	})
+	for _, asJSON := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dry-run json=%v", asJSON), func(t *testing.T) {
+			p := &pruneAPI{pages: pages}
+			p.start(t)
+			args := []string{"wf", "prune", "--status", "running", "--dry-run"}
+			if asJSON {
+				args = append(args, "--json")
+			}
+			out, err := runCmd(t, args...)
+			if err == nil || !strings.Contains(err.Error(), "same page token twice") {
+				t.Errorf("err = %v\n%s", err, out)
+			}
+			if asJSON && !strings.Contains(out, `"incomplete": "the API gave the same page token twice`) {
+				t.Errorf("json:\n%s", out)
+			}
+		})
 	}
 }

@@ -104,11 +104,7 @@ func carryDynamoDBData(composeDir string, discard, secured bool) (undo func(), e
 		// it recreated it. The file keeps the tables on the volume, where
 		// the carry put them, so create the container there now rather
 		// than go on with DynamoDB Local down.
-		if _, errOut, err := dockerRun(composeDir, "compose", "up", "-d", "--no-deps", "dynamodb-local"); err != nil {
-			return nil, fmt.Errorf("DynamoDB Local has no container (an upgrade was cut off before it recreated it) and it could not be created on its volume (%s). Its tables are on the volume; nothing else was changed. Run: docker compose up -d dynamodb-local (in %s), then this command again", firstLine(errOut), composeDir)
-		}
-		say("info", "DynamoDB Local had no container (an upgrade was cut off before it recreated it); it was created on its volume")
-		return nil, nil
+		return nil, recreateDownDynamoDB(composeDir, "had no container")
 	case len(ids) == 0:
 		return nil, lost("its container is not there, so they cannot be copied")
 	case len(ids) > 1:
@@ -125,6 +121,12 @@ func carryDynamoDBData(composeDir string, discard, secured bool) (undo func(), e
 	image, running, workDir := parts[0], parts[1] == "true", parts[2]
 	if strings.Contains(parts[4], `"-dbPath"`) {
 		// Already started on the volume: its tables are there.
+		if secured && !running {
+			// Created or exited (e.g. a create that failed after the cut
+			// left it Created, with no network): not a database. Starting
+			// it as it is may leave it unreachable, so recreate it.
+			return nil, recreateDownDynamoDB(composeDir, "was not running")
+		}
 		if secured {
 			return nil, nil
 		}
@@ -368,13 +370,53 @@ func lockAndEnsure(composeDir string) (func(), error) {
 	return release, nil
 }
 
+// recreateCmd recreates DynamoDB Local from the file, on its volume. It is
+// also the way out printed when that fails: a plain "up" of a container a
+// failed create left behind can start it with no network.
+const recreateCmd = "docker compose up -d --no-deps --force-recreate dynamodb-local"
+
 // recreateDynamoDB recreates DynamoDB Local from the file, on its volume
-// (after removeOld has removed the old container).
+// (after removeOld has removed the old container, or when it is down).
 func recreateDynamoDB(composeDir string) error {
-	if _, errOut, err := dockerRun(composeDir, "compose", "up", "-d", "--no-deps", "--force-recreate", "dynamodb-local"); err != nil {
-		return fmt.Errorf("docker-compose.yml keeps DynamoDB Local's tables on its volume and they are there (a copy is in temporal/.dynamodb-carry-*), but DynamoDB Local could not be created on it (%s). Run: docker compose up -d dynamodb-local (in %s), then the upgrade again", firstLine(errOut), composeDir)
+	if _, errOut, err := dockerRun(composeDir, strings.Fields(recreateCmd)[1:]...); err != nil {
+		return fmt.Errorf("docker-compose.yml keeps DynamoDB Local's tables on its volume and they are there (a copy is in temporal/.dynamodb-carry-* when an upgrade carried them), but DynamoDB Local could not be created on it (%s). It is down; nothing else was changed. Run: %s (in %s), then this command again", composeError(errOut, err), recreateCmd, composeDir)
 	}
 	return nil
+}
+
+// recreateDownDynamoDB is the one answer when the file keeps the tables on
+// the volume but DynamoDB Local is not up (no container, or one that is
+// not running): recreate it there, or fail so the command exits non-zero.
+func recreateDownDynamoDB(composeDir, state string) error {
+	if err := recreateDynamoDB(composeDir); err != nil {
+		return fmt.Errorf("DynamoDB Local %s: %w", state, err)
+	}
+	say("info", "DynamoDB Local "+state+"; it was recreated on its volume")
+	return nil
+}
+
+// composeError picks the error out of docker compose's stderr, which
+// starts with progress lines ("Container x  Creating"): the lines that
+// name an error, else the last line, else err itself.
+func composeError(errOut []byte, err error) string {
+	var hits []string
+	last := ""
+	for _, l := range strings.Split(string(errOut), "\n") {
+		if l = strings.TrimSpace(l); l == "" {
+			continue
+		}
+		last = l
+		if strings.Contains(strings.ToLower(l), "error") {
+			hits = append(hits, l)
+		}
+	}
+	switch {
+	case len(hits) > 0:
+		return strings.Join(hits, "; ")
+	case last != "":
+		return last
+	}
+	return err.Error()
 }
 
 func init() { bootstrap.BeforeComposeUp = lockAndEnsure }

@@ -33,7 +33,9 @@ timed out) are listed as kept and stay until Temporal's retention period for
 the namespace ends. Open runs (only matched with --status, e.g. running) are
 terminated, each by its run id. Any failed call is shown and counted, and
 the command then exits non-zero. Prune follows the API's page token for up
-to 20 pages of 100 runs; if it stops before the last page it says so.
+to 20 pages of 100 runs; if it stops before the last page (the cap, or a
+page token it has already seen) it says so and exits non-zero, after
+doing what it was asked on the runs it read.
 
 Examples:
   reposwarm workflows prune --dry-run                     # What would happen
@@ -117,19 +119,23 @@ Examples:
 					}
 				}
 				if flagJSON {
-					return output.JSON(map[string]any{
+					if err := output.JSON(map[string]any{
 						"dryRun": true, "count": len(runs), "wouldTerminate": toEnd,
 						"kept": len(runs) - toEnd, "deleted": 0, "candidates": nonNil(runs),
 						"pages": listed.pages, "incomplete": listed.incomplete,
-					})
+					}); err != nil {
+						return err
+					}
+					return listed.err()
 				}
 				printPruneRuns(runs)
 				output.F.Info(fmt.Sprintf("Would terminate %d open run(s); %d closed run(s) would be kept (the API cannot delete runs)", toEnd, len(runs)-toEnd))
 				listed.warn()
-				return nil
+				return listed.err()
 			}
 
 			if toEnd > 0 && !yes && !flagJSON {
+				listed.warn() // before the question, so the answer knows it
 				fmt.Printf("  Terminate %d open workflow run(s)? [y/N] ", toEnd)
 				line, _ := bufio.NewReader(pruneStdin).ReadString('\n')
 				if confirm := strings.ToLower(strings.TrimSpace(line)); confirm != "y" {
@@ -180,12 +186,14 @@ Examples:
 				if kept > 0 {
 					output.F.Info("Closed runs stay in Temporal's history until its retention period ends; the API has no route to delete them")
 				}
-				listed.warn()
+				if toEnd == 0 || yes {
+					listed.warn()
+				}
 			}
 			if failed > 0 {
 				return fmt.Errorf("%d of %d terminate call(s) failed", failed, terminated+failed)
 			}
-			return nil
+			return listed.err()
 		},
 	}
 
@@ -219,6 +227,15 @@ func (l listedRuns) warn() {
 	if l.incomplete != "" {
 		output.F.Warning(fmt.Sprintf("Not every run was read: %s. Only the first %d run(s) were looked at; prune again to reach the rest.", l.incomplete, len(l.executions)))
 	}
+}
+
+// err makes the exit code non-zero when not every run was read, so a
+// script that reads only the exit code does not take it as complete.
+func (l listedRuns) err() error {
+	if l.incomplete == "" {
+		return nil
+	}
+	return fmt.Errorf("not every run was read (%s)", l.incomplete)
 }
 
 // listAllWorkflows follows nextPageToken until the API gives none, up to

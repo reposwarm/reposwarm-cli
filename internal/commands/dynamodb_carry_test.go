@@ -21,19 +21,20 @@ const ddbID = "0123456789ab"
 // container ("run") is simulated from the staged file on disk. Nothing
 // real runs.
 type fakeDocker struct {
-	ids      string            // compose ps -a -q stdout
-	psStderr string            // compose ps stderr (warnings)
-	mounts   []string          // nil means the data volume
-	layer    map[string][]byte // container layer path -> content
-	volume   map[string][]byte // volume path -> content
-	calls    []string
-	failOn   string // a call prefix that fails
-	partial  bool   // the helper's copy is short (PARTIAL)
-	stopped  bool   // the old container was not running
-	workDir  string // "" means the image's /home/dynamodblocal
-	cmd      string // "" means main's -sharedDb command (no -dbPath)
-	started  int    // how often the container was started (StartedAt)
-	removed  bool   // the old container was removed (docker rm)
+	ids        string            // compose ps -a -q stdout
+	psStderr   string            // compose ps stderr (warnings)
+	mounts     []string          // nil means the data volume
+	layer      map[string][]byte // container layer path -> content
+	volume     map[string][]byte // volume path -> content
+	calls      []string
+	failOn     string // a call prefix that fails
+	failStderr string // its stderr ("" means a one-line daemon error)
+	partial    bool   // the helper's copy is short (PARTIAL)
+	stopped    bool   // the old container was not running
+	workDir    string // "" means the image's /home/dynamodblocal
+	cmd        string // "" means main's -sharedDb command (no -dbPath)
+	started    int    // how often the container was started (StartedAt)
+	removed    bool   // the old container was removed (docker rm)
 	// before runs just before the first call with that prefix (once):
 	// another command acting while the upgrade is paused there.
 	before map[string]func(*fakeDocker)
@@ -49,7 +50,11 @@ func (f *fakeDocker) run(dir string, args ...string) ([]byte, []byte, error) {
 		}
 	}
 	if f.failOn != "" && strings.HasPrefix(call, f.failOn) {
-		return nil, []byte("Error response from daemon: boom"), errors.New("exit 1")
+		e := f.failStderr
+		if e == "" {
+			e = "Error response from daemon: boom"
+		}
+		return nil, []byte(e), errors.New("exit 1")
 	}
 	switch args[0] {
 	case "compose":
@@ -382,7 +387,7 @@ func TestCarryDynamoDB_RecreateFails(t *testing.T) {
 	f := newFake(map[string][]byte{layerPath: sqliteDB})
 	f.failOn = "compose up"
 	dir, compose, err := carryRun(t, f, false)
-	if err == nil || !strings.Contains(err.Error(), "could not be created") || !strings.Contains(err.Error(), "docker compose up -d dynamodb-local") {
+	if err == nil || !strings.Contains(err.Error(), "could not be created") || !strings.Contains(err.Error(), "Run: "+recreateCmd+" (in") {
 		t.Fatalf("err = %v", err)
 	}
 	if !f.removed {
@@ -621,7 +626,7 @@ func TestUpgradeWorker_AfterCutOff(t *testing.T) {
 		f, _ := cutOff(t)
 		f.ids = ""
 		err := upgradeDockerService("worker", false)
-		checkCalls(t, f.calls, "compose ps -a -q dynamodb-local", "compose up -d --no-deps dynamodb-local")
+		checkCalls(t, f.calls, "compose ps -a -q dynamodb-local", recreate)
 		if err == nil || !strings.Contains(err.Error(), "pull worker failed") {
 			t.Errorf("did not go on to the worker: %v", err)
 		}
@@ -963,7 +968,7 @@ func cutAfterRm(t *testing.T) (*fakeDocker, string) {
 // down. Now the check before any compose up creates it on its volume, or
 // stops with a way out; the tables stay on the volume either way.
 func TestCarryDynamoDB_CutAfterRemove(t *testing.T) {
-	const create = "compose up -d --no-deps dynamodb-local"
+	create := recreate
 	created := func(t *testing.T, f *fakeDocker) {
 		t.Helper()
 		if f.ids == "" || !strings.Contains(f.cmd, "-dbPath") {
@@ -1004,8 +1009,8 @@ func TestCarryDynamoDB_CutAfterRemove(t *testing.T) {
 				f, dir := cutAfterRm(t)
 				f.failOn = create
 				err := run.do(dir)
-				if run.name == "upgrade worker" && (err == nil || !strings.Contains(err.Error(), "could not be created on its volume") ||
-					!strings.Contains(err.Error(), "docker compose up -d dynamodb-local")) {
+				if run.name == "upgrade worker" && (err == nil || !strings.Contains(err.Error(), "could not be created on it (") ||
+					!strings.Contains(err.Error(), "Run: docker compose up -d --no-deps --force-recreate dynamodb-local (in")) {
 					t.Errorf("err = %v", err)
 				}
 				if err == nil {
@@ -1040,6 +1045,141 @@ func TestCarryDynamoDB_RemoveIsNotForced(t *testing.T) {
 	for _, c := range f.calls {
 		if strings.HasPrefix(c, "rm ") && (strings.Contains(c, " -f") || strings.Contains(c, "--force")) {
 			t.Errorf("forced remove: %q", c)
+		}
+	}
+}
+
+// run-4g E2i/E2j: after the cut, the create failed (port held) and left a
+// DynamoDB Local container in Created state with no network. The next
+// restart, upgrade and start saw "a container" and went on, exit 0, with
+// DynamoDB Local down; the printed way out (a plain up) started that
+// container still unreachable. A container on the volume that is not
+// running now counts as no database: it is recreated, or the command
+// fails with the real compose error and the --force-recreate way out.
+func TestCarryDynamoDB_DownContainerAfterFailedCreate(t *testing.T) {
+	// leftCreated is a failed create that leaves the new container Created.
+	leftCreated := func(f *fakeDocker) {
+		f.ids, f.stopped, f.layer = ddbID+"\n", true, map[string][]byte{}
+		f.cmd = `["-jar","DynamoDBLocal.jar","-sharedDb","-dbPath","/home/dynamodblocal/data"]`
+	}
+	progress := " Container reposwarm-dynamodb  Creating\n Container reposwarm-dynamodb  Created\n" +
+		"Error response from daemon: failed to set up container networking: Bind for 127.0.0.1:8000 failed: port is already allocated\n"
+	failing := func(t *testing.T) (*fakeDocker, string) {
+		f, dir := cutAfterRm(t)
+		f.failStderr = progress
+		f.failOn = recreate
+		f.before = map[string]func(*fakeDocker){recreate: leftCreated}
+		if err := upgradeDockerService("worker", false); err == nil {
+			t.Fatal("the first failed create exited 0")
+		}
+		if f.ids == "" || !f.stopped {
+			t.Fatal("fixture: no Created container left")
+		}
+		f.calls = nil
+		return f, dir
+	}
+	wayOut := func(t *testing.T, msg string) {
+		t.Helper()
+		if !strings.Contains(msg, "Run: "+recreateCmd+" (in") {
+			t.Errorf("way out is not the --force-recreate command: %s", msg)
+		}
+		if strings.Contains(msg, "Run: docker compose up -d dynamodb-local") {
+			t.Errorf("prints the plain up that leaves it with no network: %s", msg)
+		}
+		if !strings.Contains(msg, "port is already allocated") || strings.Contains(msg, "(Container reposwarm-dynamodb  Creating)") {
+			t.Errorf("not the real compose error: %s", msg)
+		}
+	}
+	t.Run("still failing: every command exits non-zero", func(t *testing.T) {
+		for _, run := range []struct {
+			name string
+			do   func() (string, error)
+		}{
+			{"upgrade worker", func() (string, error) { err := upgradeDockerService("worker", false); return fmt.Sprint(err), err }},
+			{"upgrade all", func() (string, error) { err := upgradeDockerServices(false); return fmt.Sprint(err), err }},
+			{"restart worker", func() (string, error) { o, e, err := runCmdStderr(t, "restart", "worker"); return o + e, err }},
+			{"restart worker --json", func() (string, error) { o, _, err := runCmdStderr(t, "restart", "worker", "--json"); return o, err }},
+			{"restart (all) --json", func() (string, error) { o, _, err := runCmdStderr(t, "restart", "--json"); return o, err }},
+			{"start temporal", func() (string, error) {
+				fakeBootstrapDocker(t)
+				o, e, err := runCmdStderr(t, "start", "temporal")
+				return o + e + fmt.Sprint(err), err
+			}},
+		} {
+			t.Run(run.name, func(t *testing.T) {
+				f, _ := failing(t)
+				f.before = nil // still fails, the Created container stays
+				msg, err := run.do()
+				if err == nil {
+					t.Fatalf("exit 0 with DynamoDB Local down:\n%s", msg)
+				}
+				if strings.Contains(msg, "restarted") || strings.Contains(msg, "healthy") || strings.Contains(msg, "updated") {
+					t.Errorf("prints success:\n%s", msg)
+				}
+				if strings.HasSuffix(run.name, "--json") {
+					var got []map[string]any
+					if err := jsonUnmarshal(msg, &got); err != nil || len(got) == 0 {
+						t.Fatalf("json: %v %q", err, msg)
+					}
+					for _, g := range got {
+						if g["status"] != "error" {
+							t.Errorf("json status %v: %q", g["status"], msg)
+						}
+					}
+					msg = fmt.Sprint(got[0]["error"])
+				}
+				wayOut(t, msg)
+				if len(f.calls) == 0 || f.calls[len(f.calls)-1] != recreate {
+					t.Errorf("did not try to recreate it, or went on after: %q", f.calls)
+				}
+			})
+		}
+	})
+	t.Run("port free again: recreated, not started as it is", func(t *testing.T) {
+		f, dir := failing(t)
+		f.failOn, f.before = "", nil
+		release, err := lockAndEnsure(filepath.Join(dir, config.ComposeSubDir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+		for _, c := range f.calls {
+			if strings.HasPrefix(c, "start ") {
+				t.Errorf("started the Created container as it is: %q", c)
+			}
+		}
+		if f.calls[len(f.calls)-1] != recreate || f.stopped {
+			t.Errorf("not recreated: %q", f.calls)
+		}
+		if string(f.volume[volumePath]) != string(sqliteDB) {
+			t.Error("the tables on the volume changed")
+		}
+	})
+	t.Run("running on the volume: nothing to do", func(t *testing.T) {
+		f, dir := cutAfterRm(t)
+		leftCreated(f)
+		f.stopped = false
+		release, err := lockAndEnsure(filepath.Join(dir, config.ComposeSubDir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+		checkCalls(t, f.calls, "compose ps -a -q dynamodb-local", "inspect -f")
+		if len(f.calls) != 2 {
+			t.Errorf("calls %q", f.calls)
+		}
+	})
+}
+
+func TestComposeError(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{" Container x  Creating\nError response from daemon: port is already allocated\n", "Error response from daemon: port is already allocated"},
+		{" Container x  Creating\n Container x  Created\nsomething broke\n", "something broke"},
+		{"Error response from daemon: port is already allocated\n Container x  Stopped\n", "Error response from daemon: port is already allocated"},
+		{"", "exit status 1"},
+	} {
+		if got := composeError([]byte(c.in), errors.New("exit status 1")); got != c.want {
+			t.Errorf("composeError(%q) = %q, want %q", c.in, got, c.want)
 		}
 	}
 }
