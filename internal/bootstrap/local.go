@@ -469,13 +469,24 @@ const workerCredCheckSeconds = 8
 var workerDummyAWSScript = `bedrock=0
 [ "${CLAUDE_PROVIDER:-}" = bedrock ] && bedrock=1
 [ "${CLAUDE_CODE_USE_BEDROCK:-}" = 1 ] && bedrock=1
+# An empty profile name makes boto3 raise ProfileNotFound; it names nothing.
+[ -z "${AWS_PROFILE:-}" ] && unset AWS_PROFILE
+[ -z "${AWS_DEFAULT_PROFILE:-}" ] && unset AWS_DEFAULT_PROFILE
+# The profile boto3 uses (AWS_DEFAULT_PROFILE wins), safe to print on one line.
+p=$(printf '%s' "${AWS_DEFAULT_PROFILE:-${AWS_PROFILE:-}}" | tr -d '\r\n')
 rc=0
 timeout ` + fmt.Sprint(workerCredCheckSeconds) + ` python -I -c '` + workerCredCheck + `' >/dev/null 2>&1 || rc=$?
+[ "$rc" = 124 ] && echo "reposwarm: the AWS credential check did not finish within ` + fmt.Sprint(workerCredCheckSeconds) + ` s" >&2
 dummy=0
 if [ "$rc" = 0 ]; then
   :
+elif [ -n "${AWS_ACCESS_KEY_ID:-}" ] && [ -n "${AWS_SECRET_ACCESS_KEY:-}" ] && [ -n "$p" ]; then
+  # A full key pair comes before any profile in boto3's chain; only a profile
+  # boto3 cannot load stops it, so drop the profile and keep the pair.
+  printf 'reposwarm: AWS profile %s does not resolve; it is not used for this run, the key pair in worker.env is\n' "$p" >&2
+  unset AWS_PROFILE AWS_DEFAULT_PROFILE
 elif [ -n "${AWS_ACCESS_KEY_ID:-}" ] || [ -n "${AWS_SECRET_ACCESS_KEY:-}" ]; then
-  echo "reposwarm: AWS keys are set for the worker but do not resolve (check AWS_PROFILE and the key pair in worker.env); leaving them as they are" >&2
+  echo "reposwarm: only half of an AWS key pair is set for the worker (AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY are both needed); leaving it as it is, so DynamoDB Local will fail until worker.env is fixed" >&2
 elif [ -n "${AWS_BEARER_TOKEN_BEDROCK:-}" ]; then
   echo "reposwarm: Bedrock uses the API key in AWS_BEARER_TOKEN_BEDROCK; setting a dummy AWS key for DynamoDB Local only" >&2
   dummy=1
@@ -486,9 +497,7 @@ else
   dummy=1
 fi
 if [ "$dummy" = 1 ]; then
-  [ "$rc" = 124 ] && echo "reposwarm: the AWS credential check did not finish within ` + fmt.Sprint(workerCredCheckSeconds) + ` s" >&2
-  p="${AWS_PROFILE:-${AWS_DEFAULT_PROFILE:-}}"
-  [ -n "$p" ] && printf 'reposwarm: AWS profile %s did not resolve within ` + fmt.Sprint(workerCredCheckSeconds) + ` s; it is not used for this run (restart the worker once it works)\n' "$p" >&2
+  [ -n "$p" ] && printf 'reposwarm: AWS profile %s did not resolve; it is not used for this run (restart the worker once it works)\n' "$p" >&2
   unset AWS_SESSION_TOKEN AWS_PROFILE AWS_DEFAULT_PROFILE
   export AWS_ACCESS_KEY_ID=DUMMY_FOR_DYNAMODB_LOCAL_ONLY AWS_SECRET_ACCESS_KEY=DUMMY_FOR_DYNAMODB_LOCAL_ONLY
 fi

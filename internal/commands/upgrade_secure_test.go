@@ -78,3 +78,37 @@ func TestSecureCompose_JSONModeKeepsWarnings(t *testing.T) {
 		}
 	}
 }
+
+// A kept open port is listed, and the summary says the others are on
+// 127.0.0.1 "except those listed above".
+func TestSecureCompose_SummaryNamesExceptions(t *testing.T) {
+	main, err := os.ReadFile("../bootstrap/testdata/compose-main-6b6855b.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := flagJSON
+	flagJSON = false
+	defer func() { flagJSON = old }()
+	for _, c := range []struct {
+		compose string
+		want    bool
+	}{
+		{strings.Replace(string(main), `      - "5432:5432"`, `      - "0.0.0.0:5432:5432"`, 1), true},
+		{string(main), false},
+	} {
+		dir := localInstall(t, c.compose)
+		r, w, _ := os.Pipe()
+		oldOut := os.Stdout
+		os.Stdout = w
+		err := secureCompose(&config.Config{MountAWSDir: "off"}, filepath.Join(dir, config.ComposeSubDir))
+		w.Close()
+		os.Stdout = oldOut
+		got, _ := io.ReadAll(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if has := strings.Contains(string(got), "other services on 127.0.0.1 except those listed above"); has != c.want {
+			t.Errorf("except-clause = %v, want %v:\n%s", has, c.want, got)
+		}
+	}
+}

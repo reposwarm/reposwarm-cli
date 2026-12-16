@@ -72,11 +72,13 @@ func TestWorkerScript_DummyOnlyWhenTheChainResolvesNothing(t *testing.T) {
 		{"bedrock API key, provider unset", map[string]string{"AWS_BEARER_TOKEN_BEDROCK": "tok"}, "none", true, "Bedrock uses the API key"},
 		{"bedrock API key and real keys", map[string]string{"CLAUDE_PROVIDER": "bedrock", "AWS_BEARER_TOKEN_BEDROCK": "tok", "AWS_ACCESS_KEY_ID": "AKIAREAL", "AWS_SECRET_ACCESS_KEY": "s"}, "ok", false, ""},
 		// A profile dropped for the dummy is named, with the cap when it timed out.
-		{"slow profile: named, cap stated", map[string]string{"AWS_PROFILE": "slowvpn"}, "hang", true, "AWS profile slowvpn did not resolve within 8 s"},
+		{"slow profile: named, cap stated", map[string]string{"AWS_PROFILE": "slowvpn"}, "hang", true, "AWS profile slowvpn did not resolve"},
 		// Keys the user set are never overwritten, even when they do not resolve.
-		{"keys set, profile missing (ProfileNotFound)", map[string]string{"AWS_PROFILE": "nope", "AWS_ACCESS_KEY_ID": "AKIAREAL", "AWS_SECRET_ACCESS_KEY": "s"}, "none", false, "AWS keys are set for the worker but do not resolve"},
-		{"key id only", map[string]string{"AWS_ACCESS_KEY_ID": "AKIAREAL"}, "none", false, "do not resolve"},
-		{"secret only", map[string]string{"AWS_SECRET_ACCESS_KEY": "s"}, "none", false, "do not resolve"},
+		{"key pair, profile missing: profile dropped, pair kept", map[string]string{"AWS_PROFILE": "nope", "AWS_ACCESS_KEY_ID": "AKIAREAL", "AWS_SECRET_ACCESS_KEY": "s"}, "none", false, "AWS profile nope does not resolve; it is not used for this run, the key pair in worker.env is"},
+		{"key id only", map[string]string{"AWS_ACCESS_KEY_ID": "AKIAREAL"}, "none", false, "only half of an AWS key pair"},
+		{"secret only", map[string]string{"AWS_SECRET_ACCESS_KEY": "s"}, "none", false, "only half of an AWS key pair"},
+		{"both profiles: the one boto3 uses is named", map[string]string{"AWS_PROFILE": "good", "AWS_DEFAULT_PROFILE": "nope"}, "none", true, "AWS profile nope did not resolve"},
+		{"profile name with a newline stays on one line", map[string]string{"AWS_PROFILE": "a\nreposwarm: forged"}, "none", true, "AWS profile areposwarm: forged did not resolve"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -89,6 +91,12 @@ func TestWorkerScript_DummyOnlyWhenTheChainResolvesNothing(t *testing.T) {
 			}
 			if got := strings.Contains(out, dummyLine); got != c.wantDummy {
 				t.Errorf("dummy = %v, want %v\n%s", got, c.wantDummy, out)
+			}
+			if !c.wantDummy && c.env["AWS_SECRET_ACCESS_KEY"] != "" && c.env["AWS_ACCESS_KEY_ID"] != "" && c.chain == "none" && strings.Contains(out, "AWS_PROFILE=") {
+				t.Errorf("an unloadable profile kept next to a full key pair:\n%s", out)
+			}
+			if c.chain != "hang" && strings.Contains(errOut, "within 8 s") {
+				t.Errorf("timeout claimed for an instant failure: %q", errOut)
 			}
 			if c.wantDummy && (strings.Contains(out, "AWS_PROFILE=") || strings.Contains(out, "AWS_DEFAULT_PROFILE=")) {
 				t.Errorf("an unusable profile rides with the dummy (boto3 would still raise ProfileNotFound):\n%s", out)
@@ -223,38 +231,61 @@ func ssoCacheName(session string) string {
 	return hex.EncodeToString(h[:])
 }
 
-// TestWorkerScript_RealBoto3BedrockAPIKey runs the whole rendered start
-// script with real boto3 behind the credential check: a Bedrock API key
-// user gets the dummy for DynamoDB Local, the token is kept, and the
-// dummy then resolves for boto3 (the worker's DynamoDB client).
-func TestWorkerScript_RealBoto3BedrockAPIKey(t *testing.T) {
+// TestWorkerScript_RealBoto3 runs the whole rendered start script with real
+// boto3 behind the credential check and as the "worker": it prints the key
+// boto3 resolves then (what the worker's DynamoDB client gets).
+func TestWorkerScript_RealBoto3(t *testing.T) {
 	py := os.Getenv("REPOSWARM_TEST_BOTO3_PYTHON")
 	if py == "" {
 		t.Skip("REPOSWARM_TEST_BOTO3_PYTHON not set")
 	}
 	bin := t.TempDir()
-	// python: the check goes to real boto3; the worker start prints what
-	// boto3 resolves then, and the env.
-	writeFile(t, filepath.Join(bin, "python"), "#!/bin/sh\nif [ \"$1\" = -I ]; then exec "+py+" \"$@\"; fi\n"+py+" -I -c 'import boto3; print(\"RESOLVED=\" + boto3.Session().get_credentials().get_frozen_credentials().access_key)'\nenv | grep '^AWS_' | sort\n")
+	writeFile(t, filepath.Join(bin, "python"), "#!/bin/sh\nif [ \"$1\" = -I ]; then exec "+py+" \"$@\"; fi\n"+py+" -I -c 'import boto3\ntry:\n  print(\"RESOLVED=\" + boto3.Session().get_credentials().get_frozen_credentials().access_key)\nexcept Exception as e:\n  print(\"RESOLVED=NONE \" + type(e).__name__)'\nenv | grep '^AWS_' | sort\n")
 	os.Chmod(filepath.Join(bin, "python"), 0o755)
-	home := t.TempDir()
-	cmd := exec.Command("sh", "-c", workerDummyAWSScript)
-	cmd.Dir = t.TempDir()
-	cmd.Env = []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin",
-		"AWS_EC2_METADATA_DISABLED=true", "AWS_DEFAULT_REGION=us-east-1",
-		"CLAUDE_PROVIDER=bedrock", "CLAUDE_CODE_USE_BEDROCK=1", "AWS_BEARER_TOKEN_BEDROCK=tok"}
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("%v\n%s\n%s", err, out, stderr.String())
+	cases := []struct {
+		name      string
+		env       map[string]string
+		resolved  string
+		keep      string // env line that must survive
+		wantErr   string
+		forbidErr string
+	}{
+		{"Bedrock API key only", map[string]string{"CLAUDE_PROVIDER": "bedrock", "CLAUDE_CODE_USE_BEDROCK": "1", "AWS_BEARER_TOKEN_BEDROCK": "tok"}, "DUMMY_FOR_DYNAMODB_LOCAL_ONLY", "AWS_BEARER_TOKEN_BEDROCK=tok", "Bedrock uses the API key", "provider setup"},
+		{"nothing", nil, "DUMMY_FOR_DYNAMODB_LOCAL_ONLY", "", "no usable AWS credentials", "within 8 s"},
+		{"key pair + missing profile", map[string]string{"AWS_ACCESS_KEY_ID": "AKIAUSER", "AWS_SECRET_ACCESS_KEY": "s", "AWS_PROFILE": "nope"}, "AKIAUSER", "AWS_ACCESS_KEY_ID=AKIAUSER", "profile nope does not resolve", "DUMMY"},
+		{"key pair + empty profile", map[string]string{"AWS_ACCESS_KEY_ID": "AKIAUSER", "AWS_SECRET_ACCESS_KEY": "s", "AWS_PROFILE": ""}, "AKIAUSER", "AWS_ACCESS_KEY_ID=AKIAUSER", "", "DUMMY"},
+		{"valid profile", map[string]string{"AWS_PROFILE": "good"}, "AKIAGOOD", "AWS_PROFILE=good", "", "reposwarm:"},
+		{"good AWS_PROFILE, missing AWS_DEFAULT_PROFILE", map[string]string{"AWS_PROFILE": "good", "AWS_DEFAULT_PROFILE": "nope"}, "DUMMY_FOR_DYNAMODB_LOCAL_ONLY", "", "AWS profile nope did not resolve", "profile good"},
+		{"missing profile, Bedrock off", map[string]string{"AWS_PROFILE": "nope"}, "DUMMY_FOR_DYNAMODB_LOCAL_ONLY", "", "AWS profile nope did not resolve", "within 8 s"},
 	}
-	for _, want := range []string{"RESOLVED=DUMMY_FOR_DYNAMODB_LOCAL_ONLY", "AWS_BEARER_TOKEN_BEDROCK=tok"} {
-		if !strings.Contains(string(out), want) {
-			t.Errorf("stdout lacks %q:\n%s", want, out)
-		}
-	}
-	if !strings.Contains(stderr.String(), "Bedrock uses the API key") || strings.Contains(stderr.String(), "provider setup") {
-		t.Errorf("stderr %q", stderr.String())
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			home := t.TempDir()
+			writeFile(t, filepath.Join(home, ".aws", "config"), "[profile good]\naws_access_key_id = AKIAGOOD\naws_secret_access_key = s\n")
+			cmd := exec.Command("sh", "-c", workerDummyAWSScript)
+			cmd.Dir = t.TempDir()
+			cmd.Env = []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED=true", "AWS_DEFAULT_REGION=us-east-1"}
+			for k, v := range c.env {
+				cmd.Env = append(cmd.Env, k+"="+v)
+			}
+			var stderr strings.Builder
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("%v\n%s\n%s", err, out, stderr.String())
+			}
+			if !strings.Contains(string(out), "RESOLVED="+c.resolved+"\n") {
+				t.Errorf("worker resolves wrong key, want %s:\n%s\n%s", c.resolved, out, stderr.String())
+			}
+			if c.keep != "" && !strings.Contains(string(out), c.keep+"\n") {
+				t.Errorf("lost %q:\n%s", c.keep, out)
+			}
+			if c.wantErr != "" && !strings.Contains(stderr.String(), c.wantErr) {
+				t.Errorf("stderr %q lacks %q", stderr.String(), c.wantErr)
+			}
+			if c.forbidErr != "" && strings.Contains(stderr.String(), c.forbidErr) {
+				t.Errorf("stderr %q has %q", stderr.String(), c.forbidErr)
+			}
+		})
 	}
 }
