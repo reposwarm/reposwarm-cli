@@ -2,6 +2,7 @@ package commands
 
 import (
 	"fmt"
+	"strconv"
 
 	"github.com/reposwarm/reposwarm-cli/internal/api"
 	"github.com/reposwarm/reposwarm-cli/internal/output"
@@ -52,9 +53,21 @@ func newConfigServerSetCmd() *cobra.Command {
 				return err
 			}
 
-			body := map[string]any{args[0]: args[1]}
+			// The API has PUT /config only; it merges the keys sent into the
+			// stored config. Number settings go as numbers: a string there
+			// would break reading the config back.
+			var value any = args[1]
+			switch args[0] {
+			case "chunkSize", "sleepDuration", "parallelLimit", "tokenLimit":
+				n, err := strconv.Atoi(args[1])
+				if err != nil {
+					return fmt.Errorf("%s must be a whole number, got %q", args[0], args[1])
+				}
+				value = n
+			}
+			body := map[string]any{args[0]: value}
 			var result any
-			if err := client.Patch(ctx(), "/config", body, &result); err != nil {
+			if err := client.Put(ctx(), "/config", body, &result); err != nil {
 				return err
 			}
 

@@ -133,8 +133,6 @@ func (s *siteAPI) serve(w http.ResponseWriter, r *http.Request) {
 		reply(200, []map[string]any{{"name": sitePrompt, "type": "base", "enabled": true}})
 	case at(0, "prompts") && n >= 2 && seg[1] == sitePrompt:
 		reply(200, map[string]any{"name": sitePrompt, "template": "t", "versions": []any{}})
-	case at(0, "prompts") && n == 3 && seg[1] == "types" && seg[2] == sitePrompt:
-		reply(200, []map[string]any{{"name": sitePrompt}})
 	case at(0, "workers") && n == 1:
 		reply(200, map[string]any{"workers": []map[string]any{{"name": siteWorker, "status": "healthy"}}, "total": 1, "healthy": 1})
 	case at(0, "workers") && n >= 2 && seg[1] == siteWorker:
@@ -185,12 +183,11 @@ func TestPathSiteEachCommand(t *testing.T) {
 		{"watch --repo status", []string{"workflows", "progress", "--repo", siteRepo, "--json"}, "GET /workflows/" + W, "Running", false, nil},
 		{"watch --repo docs", []string{"workflows", "progress", "--repo", siteRepo, "--json"}, "GET /wiki/" + R, "Running", false, nil},
 		{"prompts list sampling", []string{"prompts", "list", "--json"}, "GET /wiki/" + R, "Completed", true, nil},
-		{"prompts list --type", []string{"prompts", "list", "--type", sitePrompt, "--json"}, "GET /prompts/types/" + esc(sitePrompt), "Completed", false, nil},
 		{"prompts show", []string{"prompts", "show", sitePrompt, "--json"}, "GET /prompts/" + esc(sitePrompt), "Completed", false, nil},
 		{"prompts delete", []string{"prompts", "delete", sitePrompt, "-y", "--json"}, "DELETE /prompts/" + esc(sitePrompt), "Completed", false, nil},
-		{"prompts toggle", []string{"prompts", "toggle", sitePrompt, "--json"}, "PATCH /prompts/" + esc(sitePrompt) + "/toggle", "Completed", false, nil},
-		{"prompts order", []string{"prompts", "order", sitePrompt, "2", "--json"}, "PATCH /prompts/" + esc(sitePrompt) + "/order", "Completed", false, nil},
-		{"prompts context", []string{"prompts", "context", sitePrompt, "x", "--json"}, "PATCH /prompts/" + esc(sitePrompt) + "/context", "Completed", false, nil},
+		{"prompts toggle", []string{"prompts", "toggle", sitePrompt, "--json"}, "PUT /prompts/" + esc(sitePrompt) + "/toggle", "Completed", false, nil},
+		{"prompts order", []string{"prompts", "order", sitePrompt, "2", "--json"}, "PUT /prompts/" + esc(sitePrompt) + "/order", "Completed", false, nil},
+		{"prompts context", []string{"prompts", "context", sitePrompt, "x", "--json"}, "PUT /prompts/" + esc(sitePrompt) + "/context", "Completed", false, nil},
 		{"prompts versions", []string{"prompts", "versions", sitePrompt, "--json"}, "GET /prompts/" + esc(sitePrompt) + "/versions", "Completed", false, nil},
 		{"prompts rollback", []string{"prompts", "rollback", sitePrompt, "1", "--json"}, "POST /prompts/" + esc(sitePrompt) + "/rollback", "Completed", false, nil},
 		{"workers show", []string{"workers", "show", siteWorker, "--json"}, "GET /workers/" + esc(siteWorker), "Completed", false, nil},
@@ -204,7 +201,7 @@ func TestPathSiteEachCommand(t *testing.T) {
 		{"workflows status -v history", []string{"workflows", "status", siteWF, "-v"}, "GET /workflows/" + W + "/history", "Running", false, nil},
 		{"workers show env", []string{"workers", "show", siteWorker}, "GET /workers/" + esc(siteWorker) + "/env", "Completed", false, nil},
 		{"investigate --wait docs while running", []string{"investigate", siteRepo, "--force", "--wait", "--json"}, "GET /wiki/" + R, "Running", false, func(s *siteAPI) { s.runningN = 2 }},
-		{"prompts update", []string{"prompts", "update", sitePrompt, "--template-file", tmpl, "--json"}, "PATCH /prompts/" + esc(sitePrompt), "Completed", false, nil},
+		{"prompts update", []string{"prompts", "update", sitePrompt, "--template-file", tmpl, "--json"}, "PUT /prompts/" + esc(sitePrompt), "Completed", false, nil},
 		{"worker-env set", []string{"config", "worker-env", "set", siteKey, "v", "--json"}, "PUT /workers/worker-1/env/" + esc(siteKey), "Completed", false, nil},
 		{"worker-env unset", []string{"config", "worker-env", "unset", siteKey, "--json"}, "DELETE /workers/worker-1/env/" + esc(siteKey), "Completed", false, nil},
 	} {

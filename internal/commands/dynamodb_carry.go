@@ -152,9 +152,11 @@ func carryDynamoDBData(composeDir string, discard, secured bool) (undo func(), e
 	if _, errOut, err := dockerRun(composeDir, "stop", id); err != nil {
 		return nil, lost("its container could not be stopped" + inParens(firstLine(errOut)))
 	}
-	// Put the old container back as it was: start it only if it was running.
+	// Put the old container back as it was: start it only if it was up
+	// (running, paused or restarting; the stop above ended all three).
+	wasUp := running || parts[1] == "paused" || parts[1] == "restarting"
 	restart := func() {
-		if running {
+		if wasUp {
 			_, _, _ = dockerRun(composeDir, "start", id)
 		}
 	}

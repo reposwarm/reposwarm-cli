@@ -3,6 +3,7 @@ package commands
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 
@@ -49,9 +50,11 @@ func newPromptsListCmd() *cobra.Command {
 				return err
 			}
 
+			// GET /prompts?type= lists prompts of a type; /prompts/types/:type
+			// is the type itself, not its prompts.
 			path := "/prompts"
 			if promptType != "" {
-				path = "/prompts/types/" + api.PathSegment(promptType)
+				path = "/prompts?type=" + url.QueryEscape(promptType)
 			}
 
 			var prompts []api.Prompt
@@ -197,8 +200,8 @@ func newPromptsShowCmd() *cobra.Command {
 			fmt.Printf("  %s  %v\n", output.Dim("Enabled    "), prompt.Enabled)
 			fmt.Printf("  %s  %d\n", output.Dim("Order      "), prompt.Order)
 			fmt.Printf("  %s  v%d\n", output.Dim("Version    "), prompt.Version)
-			if prompt.Context != "" {
-				fmt.Printf("  %s  %s\n", output.Dim("Context    "), prompt.Context)
+			if len(prompt.Context) > 0 && string(prompt.Context) != "null" {
+				fmt.Printf("  %s  %s\n", output.Dim("Context    "), contextText(prompt.Context))
 			}
 			fmt.Printf("\n  %s\n\n%s\n", output.Bold("Template:"), prompt.Template)
 			return nil
@@ -237,7 +240,7 @@ func newPromptsCreateCmd() *cobra.Command {
 
 			body := map[string]any{
 				"name": args[0], "type": promptType,
-				"description": description, "template": tmpl, "order": order,
+				"description": description, "content": tmpl, "order": order,
 			}
 
 			var result any
@@ -287,20 +290,20 @@ func newPromptsUpdateCmd() *cobra.Command {
 				tmpl = string(data)
 			}
 			if tmpl != "" {
-				body["template"] = tmpl
+				body["content"] = tmpl
 			}
 			if len(body) == 0 {
 				return fmt.Errorf("provide --template, --template-file, or --description")
 			}
 
-			var result any
-			if err := client.Patch(ctx(), "/prompts/"+api.PathSegment(args[0]), body, &result); err != nil {
+			var result api.Prompt
+			if err := client.Put(ctx(), "/prompts/"+api.PathSegment(args[0]), body, &result); err != nil {
 				return err
 			}
 			if flagJSON {
 				return output.JSON(result)
 			}
-			output.Successf("Updated prompt %s", output.Bold(args[0]))
+			output.Successf("Updated prompt %s (now v%d)", output.Bold(args[0]), result.Version)
 			return nil
 		},
 	}
@@ -356,8 +359,15 @@ func newPromptsToggleCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// The API sets enabled to the value sent (no value means
+			// disabled), so read the current state and send its opposite.
+			var cur api.Prompt
+			if err := client.Get(ctx(), "/prompts/"+api.PathSegment(args[0]), &cur); err != nil {
+				return err
+			}
 			var result api.Prompt
-			if err := client.Patch(ctx(), "/prompts/"+api.PathSegment(args[0])+"/toggle", nil, &result); err != nil {
+			body := map[string]bool{"enabled": !cur.Enabled}
+			if err := client.Put(ctx(), "/prompts/"+api.PathSegment(args[0])+"/toggle", body, &result); err != nil {
 				return err
 			}
 			if flagJSON {
@@ -387,15 +397,15 @@ func newPromptsOrderCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			body := map[string]int{"order": order}
-			var result any
-			if err := client.Patch(ctx(), "/prompts/"+api.PathSegment(args[0])+"/order", body, &result); err != nil {
+			body := map[string]int{"position": order}
+			var result api.Prompt
+			if err := client.Put(ctx(), "/prompts/"+api.PathSegment(args[0])+"/order", body, &result); err != nil {
 				return err
 			}
 			if flagJSON {
-				return output.JSON(map[string]any{"name": args[0], "order": order})
+				return output.JSON(map[string]any{"name": args[0], "order": result.Order})
 			}
-			output.Successf("Set %s order to %d", output.Bold(args[0]), order)
+			output.Successf("Set %s order to %d", output.Bold(args[0]), result.Order)
 			return nil
 		},
 	}
@@ -412,12 +422,12 @@ func newPromptsContextCmd() *cobra.Command {
 				return err
 			}
 			body := map[string]string{"context": args[1]}
-			var result any
-			if err := client.Patch(ctx(), "/prompts/"+api.PathSegment(args[0])+"/context", body, &result); err != nil {
+			var result api.Prompt
+			if err := client.Put(ctx(), "/prompts/"+api.PathSegment(args[0])+"/context", body, &result); err != nil {
 				return err
 			}
 			if flagJSON {
-				return output.JSON(map[string]any{"name": args[0], "context": args[1]})
+				return output.JSON(map[string]any{"name": args[0], "context": result.Context})
 			}
 			output.Successf("Updated context for %s", output.Bold(args[0]))
 			return nil
@@ -470,7 +480,7 @@ func newPromptsRollbackCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			body := map[string]int{"version": ver}
+			body := map[string]int{"toVersion": ver}
 			var result any
 			if err := client.Post(ctx(), "/prompts/"+api.PathSegment(args[0])+"/rollback", body, &result); err != nil {
 				return err
@@ -501,10 +511,10 @@ func newPromptsTypesCmd() *cobra.Command {
 				return output.JSON(types)
 			}
 			fmt.Printf("\n  %s\n\n", output.Bold("Prompt Types"))
-			headers := []string{"Type", "Count"}
+			headers := []string{"Type", "Description"}
 			var rows [][]string
 			for _, pt := range types {
-				rows = append(rows, []string{pt.Name, fmt.Sprint(pt.Count)})
+				rows = append(rows, []string{pt.Name, pt.Description})
 			}
 			output.Table(headers, rows)
 			fmt.Println()
@@ -571,4 +581,15 @@ func newPromptsImportCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// contextText shows a prompt's context: the text as is when the API holds
+// a string (what "prompts context" sends), else its JSON (the API's own
+// type is a list of {type, val}).
+func contextText(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	return string(raw)
 }
