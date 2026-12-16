@@ -1,5 +1,7 @@
 package api
 
+import "encoding/json"
+
 // HealthResponse from GET /health.
 type HealthResponse struct {
 	Status   string `json:"status"`
@@ -144,30 +146,32 @@ type ConfigResponse struct {
 	ScheduleExpression string `json:"scheduleExpression"`
 }
 
-// Prompt from GET /prompts.
+// Prompt from GET /prompts (reposwarm-api src/services/dynamodb.ts
+// mapPrompt): the template is "content", and context is any JSON the
+// caller stored (the API's type is a list of {type, val}).
 type Prompt struct {
-	Name        string `json:"name"`
-	Type        string `json:"type"`
-	Description string `json:"description"`
-	Template    string `json:"template"`
-	Enabled     bool   `json:"enabled"`
-	Order       int    `json:"order"`
-	Version     int    `json:"version"`
-	Context     string `json:"context,omitempty"`
-	CreatedAt   string `json:"createdAt,omitempty"`
-	UpdatedAt   string `json:"updatedAt,omitempty"`
+	Name        string          `json:"name"`
+	Type        string          `json:"type"`
+	Description string          `json:"description"`
+	Template    string          `json:"content"`
+	Enabled     bool            `json:"enabled"`
+	Order       int             `json:"order"`
+	Version     int             `json:"version"`
+	Context     json.RawMessage `json:"context,omitempty"`
+	CreatedAt   string          `json:"createdAt,omitempty"`
+	UpdatedAt   string          `json:"updatedAt,omitempty"`
 }
 
 // PromptVersion from GET /prompts/:name/versions.
 type PromptVersion struct {
 	Version   int    `json:"version"`
-	Template  string `json:"template"`
+	Template  string `json:"content"`
 	CreatedAt string `json:"createdAt"`
-	Author    string `json:"author,omitempty"`
+	Author    string `json:"createdBy,omitempty"`
 }
 
 // PromptType from GET /prompts/types.
 type PromptType struct {
-	Name  string `json:"name"`
-	Count int    `json:"count"`
+	Name        string `json:"type"`
+	Description string `json:"description"`
 }
