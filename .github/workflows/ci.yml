@@ -47,6 +47,9 @@ jobs:
           GOOS=linux  GOARCH=amd64 go build -ldflags="$LDFLAGS" -o dist/reposwarm-linux-amd64 ./cmd/reposwarm
           ls -lh dist/
 
+      - name: Checksums (same step as the release)
+        run: sh scripts/sha256sums.sh dist
+
   # Single required status check. Passes only when every job above succeeded.
   ci:
     name: CI

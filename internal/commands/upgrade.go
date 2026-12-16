@@ -1,6 +1,8 @@
 package commands
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -92,7 +94,11 @@ func upgradeCLI(currentVersion string, force bool) error {
 		fmt.Printf("  Current version: %s\n", output.Cyan("v"+currentVersion))
 	}
 
-	latestVer, downloadURL, err := getLatestRelease()
+	release, err := fetchLatestRelease()
+	if err != nil {
+		return fmt.Errorf("checking for updates: %w", err)
+	}
+	latestVer, downloadURL, err := release.binaryFor(runtime.GOOS, runtime.GOARCH)
 	if err != nil {
 		return fmt.Errorf("checking for updates: %w", err)
 	}
@@ -120,7 +126,7 @@ func upgradeCLI(currentVersion string, force bool) error {
 	}
 
 	fmt.Printf("  Downloading...")
-	tmpFile, err := downloadBinary(downloadURL)
+	tmpFile, err := downloadVerifiedBinary(release, downloadURL, binaryName(runtime.GOOS, runtime.GOARCH))
 	if err != nil {
 		return fmt.Errorf("download failed: %w", err)
 	}
@@ -347,35 +353,54 @@ type ghRelease struct {
 }
 
 func getLatestRelease() (version, downloadURL string, err error) {
+	release, err := fetchLatestRelease()
+	if err != nil {
+		return "", "", err
+	}
+	return release.binaryFor(runtime.GOOS, runtime.GOARCH)
+}
+
+func fetchLatestRelease() (*ghRelease, error) {
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Get(config.CLIReleasesAPI + "/latest")
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 {
-		return "", "", fmt.Errorf("GitHub API returned %d", resp.StatusCode)
+		return nil, fmt.Errorf("GitHub API returned %d", resp.StatusCode)
 	}
 
 	var release ghRelease
 	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
-		return "", "", err
+		return nil, err
 	}
+	return &release, nil
+}
 
-	version = release.TagName
-	if len(version) > 0 && version[0] == 'v' {
-		version = version[1:]
+func binaryName(goos, goarch string) string {
+	return fmt.Sprintf("reposwarm-%s-%s", goos, goarch)
+}
+
+// binaryFor returns the release version (without "v") and the download URL
+// of the binary for goos/goarch.
+func (r *ghRelease) binaryFor(goos, goarch string) (version, downloadURL string, err error) {
+	version = strings.TrimPrefix(r.TagName, "v")
+	name := binaryName(goos, goarch)
+	if u := r.assetURL(name); u != "" {
+		return version, u, nil
 	}
+	return version, "", fmt.Errorf("no binary found for %s in release assets", name)
+}
 
-	binaryName := fmt.Sprintf("reposwarm-%s-%s", runtime.GOOS, runtime.GOARCH)
-	for _, asset := range release.Assets {
-		if asset.Name == binaryName {
-			return version, asset.BrowserDownloadURL, nil
+func (r *ghRelease) assetURL(name string) string {
+	for _, asset := range r.Assets {
+		if asset.Name == name {
+			return asset.BrowserDownloadURL
 		}
 	}
-
-	return version, "", fmt.Errorf("no binary found for %s in release assets", binaryName)
+	return ""
 }
 
 // getChangelog fetches release notes between the old and new version from GitHub.
@@ -471,32 +496,107 @@ func findSubstring(s, sub string) bool {
 	return false
 }
 
-func downloadBinary(url string) (string, error) {
+// maxBinarySize caps a download; release binaries are ~15 MB.
+const maxBinarySize = 256 << 20
+
+// downloadVerifiedBinary downloads the binary at binURL and checks it against
+// the release's SHA256SUMS asset. It refuses when the release has no
+// SHA256SUMS, when the file has no single line for name, or when the hash
+// differs. It returns the path of a temp file that the caller removes.
+func downloadVerifiedBinary(release *ghRelease, binURL, name string) (string, error) {
+	sumsURL := release.assetURL("SHA256SUMS")
+	if sumsURL == "" {
+		return "", fmt.Errorf("release %s has no SHA256SUMS, so the download cannot be checked; not installing (get a release with SHA256SUMS from %s)", release.TagName, config.CLIReleasesURL)
+	}
 	client := &http.Client{Timeout: 60 * time.Second}
-	resp, err := client.Get(url)
+	sums, err := httpGetLimited(client, sumsURL, 1<<20)
+	if err != nil {
+		return "", fmt.Errorf("downloading SHA256SUMS: %w", err)
+	}
+	want, err := sha256For(sums, name)
+	if err != nil {
+		return "", err
+	}
+
+	resp, err := client.Get(binURL)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("HTTP %d from %s", resp.StatusCode, url)
+		return "", fmt.Errorf("HTTP %d from %s", resp.StatusCode, binURL)
 	}
 
 	tmp, err := os.CreateTemp("", "reposwarm-upgrade-*")
 	if err != nil {
 		return "", err
 	}
-
-	if _, err := io.Copy(tmp, resp.Body); err != nil {
-		tmp.Close()
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, maxBinarySize+1))
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil && n > maxBinarySize {
+		err = fmt.Errorf("binary is larger than %d bytes", maxBinarySize)
+	}
+	if err == nil {
+		if got := hex.EncodeToString(h.Sum(nil)); got != want {
+			err = fmt.Errorf("checksum mismatch for %s: expected %s, got %s; not installing", name, want, got)
+		}
+	}
+	if err != nil {
 		os.Remove(tmp.Name())
 		return "", err
 	}
-	tmp.Close()
-	os.Chmod(tmp.Name(), 0755)
-
+	if err := os.Chmod(tmp.Name(), 0755); err != nil {
+		os.Remove(tmp.Name())
+		return "", err
+	}
 	return tmp.Name(), nil
+}
+
+// sha256For returns the lowercase hex SHA-256 listed for name in a
+// SHA256SUMS file ("<hash>  <name>" or "<hash> *<name>" lines; CRLF and
+// extra blanks are accepted). Missing, malformed or conflicting lines are errors.
+func sha256For(sums []byte, name string) (string, error) {
+	want := ""
+	for _, line := range strings.Split(string(sums), "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 || strings.TrimPrefix(f[1], "*") != name {
+			continue
+		}
+		h := strings.ToLower(f[0])
+		if b, err := hex.DecodeString(h); err != nil || len(b) != sha256.Size {
+			return "", fmt.Errorf("SHA256SUMS has a bad hash for %s; not installing", name)
+		}
+		if want != "" && want != h {
+			return "", fmt.Errorf("SHA256SUMS lists %s twice with different hashes; not installing", name)
+		}
+		want = h
+	}
+	if want == "" {
+		return "", fmt.Errorf("SHA256SUMS has no line for %s; not installing", name)
+	}
+	return want, nil
+}
+
+func httpGetLimited(client *http.Client, url string, limit int64) ([]byte, error) {
+	resp, err := client.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, url)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("%s is larger than %d bytes", url, limit)
+	}
+	return b, nil
 }
 
 // isLocalInstall checks if the current config points to a local installation
