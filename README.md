@@ -2,7 +2,7 @@
 
 CLI for [RepoSwarm](https://github.com/reposwarm/reposwarm) — AI-powered multi-repo architecture discovery.
 
-Written in Go. Single 9MB binary, zero runtime dependencies, 4ms startup.
+Written in Go. Single ~11MB binary, zero runtime dependencies, 4ms startup.
 
 ## Install
 
@@ -12,10 +12,10 @@ curl -fsSL https://raw.githubusercontent.com/reposwarm/reposwarm-cli/main/instal
 
 The installer and `reposwarm upgrade` check the binary against the release's
 `SHA256SUMS` file and refuse to install on a mismatch. Pin a release with
-`curl -fsSL .../install.sh | REPOSWARM_VERSION=1.3.200 sh`; releases before v1.3.192 have no `SHA256SUMS` and
+`curl -fsSL .../install.sh | REPOSWARM_VERSION=<version> sh`; releases before v1.3.192 have no `SHA256SUMS` and
 install only with `REPOSWARM_ALLOW_UNVERIFIED=1` (unchecked).
 
-Or build from source:
+Or build from source (needs Go 1.27 or newer; `go.mod` names the version):
 ```bash
 git clone https://github.com/reposwarm/reposwarm-cli.git
 cd reposwarm-cli
@@ -103,7 +103,7 @@ reposwarm results read my-app     # Read the full report
 ### 🔍 Investigate All Repos
 
 ```bash
-reposwarm investigate --all --parallel 3
+reposwarm investigate --all       # --parallel <n> is accepted and has no effect yet
 reposwarm dashboard               # Live TUI — progress for every repo
 ```
 
@@ -259,7 +259,7 @@ reposwarm config provider setup \
   --non-interactive
 ```
 
-> **How IAM role auth works in Docker:** The worker container runs with `network_mode: host`, sharing the host's network stack. This lets the AWS SDK inside the container transparently access EC2 instance metadata (IMDSv2) or any credentials configured on the host (`~/.aws/`), exactly like it would in ECS Fargate. No credential injection or special configuration needed.
+> **How IAM role auth works in Docker:** The worker container runs with `network_mode: host`, sharing the host's network stack. This lets the AWS SDK inside the container reach EC2 instance metadata (IMDSv2) and so use the instance role, much like a task role in ECS Fargate. No credential injection or special configuration needed. Host networking does not bring in the host's `~/.aws`: that folder reaches the worker only through a read-only mount, made only when the worker's identity needs it and never with `mountAwsDir off` (see [Remote Access via SSH Tunnel](#-remote-access-via-ssh-tunnel)).
 
 #### Using OpenAI, Gemini, or Other Models via LiteLLM
 
@@ -823,7 +823,7 @@ go vet ./...               # Lint
 go build ./cmd/reposwarm   # Build
 ```
 
-CI: GitHub push → Go 1.24 tests → Cross-compile (darwin/linux × arm64/amd64) → GitHub Release
+CI: GitHub push → tests on the Go version from `go.mod` (1.27) → Cross-compile (darwin/linux × arm64/amd64) → GitHub Release
 
 ## Ecosystem
 
