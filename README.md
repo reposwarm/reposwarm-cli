@@ -15,7 +15,7 @@ The installer and `reposwarm upgrade` check the binary against the release's
 `curl -fsSL .../install.sh | REPOSWARM_VERSION=<version> sh`; releases before v1.3.192 have no `SHA256SUMS` and
 install only with `REPOSWARM_ALLOW_UNVERIFIED=1` (unchecked).
 
-Or build from source:
+Or build from source (needs Go 1.27 or newer; `go.mod` names the version):
 ```bash
 git clone https://github.com/reposwarm/reposwarm-cli.git
 cd reposwarm-cli
