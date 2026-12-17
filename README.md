@@ -252,7 +252,7 @@ reposwarm config provider setup \
   --non-interactive
 ```
 
-> **How IAM role auth works in Docker:** The worker container runs with `network_mode: host`, sharing the host's network stack. This lets the AWS SDK inside the container transparently access EC2 instance metadata (IMDSv2) or any credentials configured on the host (`~/.aws/`), exactly like it would in ECS Fargate. No credential injection or special configuration needed.
+> **How IAM role auth works in Docker:** The worker container runs with `network_mode: host`, sharing the host's network stack. This lets the AWS SDK inside the container reach EC2 instance metadata (IMDSv2) and so use the instance role, much like a task role in ECS Fargate. No credential injection or special configuration needed. Host networking does not bring in the host's `~/.aws`: that folder reaches the worker only through a read-only mount, made only when the worker's identity needs it and never with `mountAwsDir off` (see [Remote Access via SSH Tunnel](#-remote-access-via-ssh-tunnel)).
 
 #### Using OpenAI, Gemini, or Other Models via LiteLLM
 
