@@ -2,7 +2,7 @@
 
 CLI for [RepoSwarm](https://github.com/reposwarm/reposwarm) — AI-powered multi-repo architecture discovery.
 
-Written in Go. Single 9MB binary, zero runtime dependencies, 4ms startup.
+Written in Go. Single ~11MB binary, zero runtime dependencies, 4ms startup.
 
 ## Install
 
@@ -12,10 +12,10 @@ curl -fsSL https://raw.githubusercontent.com/reposwarm/reposwarm-cli/main/instal
 
 The installer and `reposwarm upgrade` check the binary against the release's
 `SHA256SUMS` file and refuse to install on a mismatch. Pin a release with
-`curl -fsSL .../install.sh | REPOSWARM_VERSION=1.3.200 sh`; releases before v1.3.192 have no `SHA256SUMS` and
+`curl -fsSL .../install.sh | REPOSWARM_VERSION=<version> sh`; releases before v1.3.192 have no `SHA256SUMS` and
 install only with `REPOSWARM_ALLOW_UNVERIFIED=1` (unchecked).
 
-Or build from source:
+Or build from source (needs Go 1.27 or newer; `go.mod` names the version):
 ```bash
 git clone https://github.com/reposwarm/reposwarm-cli.git
 cd reposwarm-cli
@@ -103,7 +103,7 @@ reposwarm results read my-app     # Read the full report
 ### 🔍 Investigate All Repos
 
 ```bash
-reposwarm investigate --all --parallel 3
+reposwarm investigate --all       # --parallel <n> is accepted and has no effect yet
 reposwarm dashboard               # Live TUI — progress for every repo
 ```
 
@@ -160,7 +160,7 @@ reposwarm logs worker -f
 
 ### 🔧 Fix Missing Environment Variables
 
-When `doctor` tells you env vars are missing:
+When `doctor` tells you env vars are missing on a local install:
 
 ```bash
 # See what's set and what's missing
@@ -176,6 +176,13 @@ reposwarm restart worker --wait
 # Verify it's healthy now
 reposwarm doctor
 ```
+
+This recipe, and the fix loop under "Fix a Stuck Investigation" below, are for a
+local install, where the worker reads `worker.env`. With a remote worker (ECS,
+EKS) the API cannot read the worker's settings: `doctor` and `preflight` judge
+the worker from the API's `/health`, report `Worker env` as `not checked: remote
+worker`, and do not advise `config worker-env set`. Set its variables where the
+worker is deployed.
 
 ### 🔧 Configure LLM Provider
 
@@ -252,7 +259,7 @@ reposwarm config provider setup \
   --non-interactive
 ```
 
-> **How IAM role auth works in Docker:** The worker container runs with `network_mode: host`, sharing the host's network stack. This lets the AWS SDK inside the container transparently access EC2 instance metadata (IMDSv2) or any credentials configured on the host (`~/.aws/`), exactly like it would in ECS Fargate. No credential injection or special configuration needed.
+> **How IAM role auth works in Docker:** The worker container runs with `network_mode: host`, sharing the host's network stack. This lets the AWS SDK inside the container reach EC2 instance metadata (IMDSv2) and so use the instance role, much like a task role in ECS Fargate. No credential injection or special configuration needed. Host networking does not bring in the host's `~/.aws`: that folder reaches the worker only through a read-only mount, made only when the worker's identity needs it and never with `mountAwsDir off` (see [Remote Access via SSH Tunnel](#-remote-access-via-ssh-tunnel)).
 
 #### Using OpenAI, Gemini, or Other Models via LiteLLM
 
@@ -364,10 +371,12 @@ reposwarm changelog --since v1.3.45    # Cumulative changes since a version
 ### ⬆️ Upgrade Components
 
 ```bash
-reposwarm upgrade                      # Upgrade CLI to latest
-reposwarm upgrade api                  # Upgrade API server (git pull + build + restart)
-reposwarm upgrade ui                   # Upgrade UI
-reposwarm upgrade all                  # Upgrade all components
+reposwarm upgrade                      # Local install: upgrade everything. Otherwise: the CLI only
+reposwarm upgrade cli                  # Upgrade the CLI binary from GitHub releases
+reposwarm upgrade api                  # Pull the latest API image and recreate its container
+reposwarm upgrade ui                   # Same for the UI
+reposwarm upgrade worker               # Same for the worker
+reposwarm upgrade all                  # Upgrade the CLI and all Docker services
 ```
 
 ### 🌐 Remote Access via SSH Tunnel
@@ -408,7 +417,7 @@ For remote CLI-only setups: removes the binary and config, warns about the serve
 
 ### 🔧 Fix a Stuck Investigation (End-to-End)
 
-The full fix loop — from broken to running in 6 commands:
+The full fix loop on a local install — from broken to running in 6 commands:
 
 ```bash
 reposwarm doctor                  # → finds: ANTHROPIC_API_KEY NOT SET
@@ -639,18 +648,34 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 | `reposwarm config model show` | Show model across CLI, server, and worker |
 | `reposwarm config model list` | List aliases with resolved IDs per provider |
 | `reposwarm config model pin` | Pin all model aliases to current versions |
+| `reposwarm config git setup` | Interactive git provider setup |
+| `reposwarm config git set <provider>` | Set git provider (`github`, `codecommit`, `gitlab`, `azure`, `bitbucket`) |
+| `reposwarm config git show` | Show git provider config |
+| `reposwarm config arch-hub show` | Show where architecture hub output is stored |
+| `reposwarm config arch-hub local <path>` | Store it in a local directory |
+| `reposwarm config arch-hub github` | Store it in a GitHub repo (`--url`, `--repo`, `--token`) |
 | `reposwarm new --local` | Bootstrap complete local installation |
-| `reposwarm upgrade` | Self-update (`--force` to reinstall) |
+| `reposwarm upgrade` | Local install: same as `upgrade all`. Otherwise: the CLI only |
+| `reposwarm upgrade cli` | Upgrade the CLI binary from GitHub releases (`--force` reinstalls it even when it is up to date) |
+| `reposwarm upgrade api\|ui\|worker` | Local install: pull the latest image and recreate the container. Remote: changes nothing; prints the API's version and says the deployment pipeline manages the services |
+| `reposwarm upgrade all` | CLI + all Docker services (`--force` reinstalls an up-to-date CLI and lets the image pull go on past an image that fails to pull; images are pulled with or without it; `--discard-local-db`) |
+| `reposwarm teardown` | Stop and remove all local Docker containers (`--volumes` also deletes data, `--force`) |
+| `reposwarm uninstall` | Remove RepoSwarm from this machine (`--force`, `--keep-config`) |
+| `reposwarm changelog [version]` | Release notes (`--all`, `--since`) |
+| `reposwarm tunnel` | Show SSH tunnel instructions |
+| `reposwarm show <target>` | Open in the browser: `temporal`, `ui`, `api`, `hub` |
+| `reposwarm url <service>` | Print a URL: `temporal`, `temporal-grpc`, `ui`, `api`, `hub`, `all` |
 
 ### Diagnostics
 
 | Command | Description |
 |---------|-------------|
 | `reposwarm status` | Quick API health + latency |
-| `reposwarm doctor` | Full diagnosis: config, API, Temporal, workers, env, logs, stalls |
+| `reposwarm doctor` | Full diagnosis: config, API, Temporal, workers, env, logs, stalls (`--fix` tries automatic fixes) |
 | `reposwarm preflight [repo]` | Verify system readiness for an investigation |
 | `reposwarm errors` | Errors + stalls + worker failures (`--repo`, `--stall-threshold`) |
 | `reposwarm logs [service]` | View service logs (`-f` follow, `-n` lines) |
+| `reposwarm debug-logs` | Show the latest install/setup log |
 
 ### Workers & Services
 
@@ -660,7 +685,7 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 | `reposwarm workers show <name>` | Worker deep-dive: env, logs, tasks |
 | `reposwarm services` | Process table: PID, status, port, manager |
 | `reposwarm restart [service]` | Restart one or all (`--wait`, `--timeout`) |
-| `reposwarm stop <service>` | Graceful stop |
+| `reposwarm stop [service]` | Graceful stop of one service, or all when none is named |
 | `reposwarm start <service>` | Start service (`--wait` for health check) |
 
 ### Repositories
@@ -680,7 +705,7 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 |---------|-------------|
 | `reposwarm investigate <repo>` | Start investigation (pre-flight auto-runs); `--wait` follows that run by its id, exit 0 only if it completed |
 | | `--force` skip pre-flight, `--replace` terminate existing, `--dry-run` |
-| `reposwarm investigate --all` | All enabled repos (`--parallel`) |
+| `reposwarm investigate --all` | All enabled repos (`--parallel` is accepted and has no effect yet) |
 | `reposwarm wf list` | List recent workflows (`--limit`) |
 | `reposwarm wf status <id>` | Workflow details (`-v` for activities + worker attribution) |
 | `reposwarm wf history <id>` | Temporal event timeline (`--filter`, `--limit`) |
@@ -699,6 +724,7 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 | `reposwarm results list` | Repos with results |
 | `reposwarm results sections <repo>` | Section list |
 | `reposwarm results read <repo> [section]` | Read results (`--raw` for markdown) |
+| `reposwarm results meta <repo> [section]` | Metadata only, no content |
 | `reposwarm results search <query>` | Full-text search (`--repo`, `--section`, `--max`) |
 | `reposwarm results export <repo> -o file.md` | Export to file |
 | `reposwarm results export --all -d ./docs` | Export all |
@@ -722,6 +748,16 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 | `reposwarm prompts show <name>` | View template (`--raw`) |
 | `reposwarm prompts create/update/delete <name>` | Manage prompts |
 | `reposwarm prompts toggle <name>` | Enable/disable |
+| `reposwarm prompts order <name> <position>` | Set execution order (1 or more) |
+| `reposwarm prompts context <name> <text>` | Set prompt context/instructions |
+| `reposwarm prompts versions <name>` | List version history |
+| `reposwarm prompts rollback <name> <version>` | Roll back to a version |
+| `reposwarm prompts types` | List prompt types |
+| `reposwarm prompts export` | Export all prompts as JSON (`-o` file) |
+| `reposwarm prompts import <file>` | Import prompts from a JSON file |
+
+A prompt name that starts with `type_` is refused: the API keeps prompt types
+under those names. `prompts create` without `--order` stores order 999.
 
 ## Global Flags
 
@@ -801,7 +837,7 @@ Set via `reposwarm config set <key> <value>`:
 | `apiToken` | — | Bearer token |
 | `region` | `us-east-1` | AWS region |
 | `defaultModel` | — (worker's own model) | Model sent with each run. Sent only once you choose one (`config model set`, `config set defaultModel`, `config provider setup --model`); until then the worker uses its own `ANTHROPIC_MODEL`. `config set defaultModel ""` goes back to that |
-| `chunkSize` | `10` | Files per investigation chunk |
+| `chunkSize` | `10` | Display only: `config show` prints it, no run uses it. A chunk size is sent only with `investigate --chunk-size`, and the API ignores it on single-repo runs |
 | `installDir` | `~/.reposwarm` | Local installation directory |
 | `temporalPort` | `7233` | Temporal gRPC port |
 | `temporalUiPort` | `8233` | Temporal UI port |
@@ -810,12 +846,11 @@ Set via `reposwarm config set <key> <value>`:
 | `bindAddress` | `127.0.0.1` | Host address the local stack publishes the API and web page on. Only `127.0.0.1`, `::1` or `0.0.0.0` are accepted. With `0.0.0.0` anyone on the network controls the stack through the web page with no login. Postgres, Temporal, Temporal UI and DynamoDB Local always stay on `127.0.0.1`. Apply to an existing install with `reposwarm upgrade all` |
 | `mountAwsDir` | `auto` | `auto` mounts `~/.aws` read-only into the local worker when its identity needs it (it can then read every profile there); `off` never mounts it |
 | `hubUrl` | — | Project hub URL |
-
-| `provider` | LLM provider (`anthropic`, `bedrock`, `litellm`) |
-| `awsRegion` | AWS region for Bedrock |
-| `proxyUrl` | LiteLLM proxy URL |
-| `proxyKey` | LiteLLM proxy API key |
-| `smallModel` | Fast/cheap model for triage tasks |
+| `provider` | — (`anthropic`) | LLM provider (`anthropic`, `bedrock`, `litellm`) |
+| `awsRegion` | — | AWS region for Bedrock |
+| `proxyUrl` | — | LiteLLM proxy URL |
+| `proxyKey` | — | LiteLLM proxy API key |
+| `smallModel` | — | Fast/cheap model for triage tasks |
 
 ## Development
 
@@ -825,7 +860,7 @@ go vet ./...               # Lint
 go build ./cmd/reposwarm   # Build
 ```
 
-CI: GitHub push → Go 1.24 tests → Cross-compile (darwin/linux × arm64/amd64) → GitHub Release
+CI: GitHub push → tests on the Go version from `go.mod` (1.27) → Cross-compile (darwin/linux × arm64/amd64) → GitHub Release
 
 ## Ecosystem
 
