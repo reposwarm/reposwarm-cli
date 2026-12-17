@@ -2,7 +2,7 @@
 
 CLI for [RepoSwarm](https://github.com/reposwarm/reposwarm) — AI-powered multi-repo architecture discovery.
 
-Written in Go. Single 9MB binary, zero runtime dependencies, 4ms startup.
+Written in Go. Single ~11MB binary, zero runtime dependencies, 4ms startup.
 
 ## Install
 
