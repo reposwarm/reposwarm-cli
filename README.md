@@ -160,7 +160,7 @@ reposwarm logs worker -f
 
 ### 🔧 Fix Missing Environment Variables
 
-When `doctor` tells you env vars are missing:
+When `doctor` tells you env vars are missing on a local install:
 
 ```bash
 # See what's set and what's missing
@@ -176,6 +176,13 @@ reposwarm restart worker --wait
 # Verify it's healthy now
 reposwarm doctor
 ```
+
+This recipe, and the fix loop under "Fix a Stuck Investigation" below, are for a
+local install, where the worker reads `worker.env`. With a remote worker (ECS,
+EKS) the API cannot read the worker's settings: `doctor` and `preflight` judge
+the worker from the API's `/health`, report `Worker env` as `not checked: remote
+worker`, and do not advise `config worker-env set`. Set its variables where the
+worker is deployed.
 
 ### 🔧 Configure LLM Provider
 
@@ -408,7 +415,7 @@ For remote CLI-only setups: removes the binary and config, warns about the serve
 
 ### 🔧 Fix a Stuck Investigation (End-to-End)
 
-The full fix loop — from broken to running in 6 commands:
+The full fix loop on a local install — from broken to running in 6 commands:
 
 ```bash
 reposwarm doctor                  # → finds: ANTHROPIC_API_KEY NOT SET
