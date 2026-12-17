@@ -364,10 +364,12 @@ reposwarm changelog --since v1.3.45    # Cumulative changes since a version
 ### ⬆️ Upgrade Components
 
 ```bash
-reposwarm upgrade                      # Upgrade CLI to latest
-reposwarm upgrade api                  # Upgrade API server (git pull + build + restart)
-reposwarm upgrade ui                   # Upgrade UI
-reposwarm upgrade all                  # Upgrade all components
+reposwarm upgrade                      # Local install: upgrade everything. Otherwise: the CLI only
+reposwarm upgrade cli                  # Upgrade the CLI binary from GitHub releases
+reposwarm upgrade api                  # Pull the latest API image and recreate its container
+reposwarm upgrade ui                   # Same for the UI
+reposwarm upgrade worker               # Same for the worker
+reposwarm upgrade all                  # Upgrade the CLI and all Docker services
 ```
 
 ### 🌐 Remote Access via SSH Tunnel
@@ -631,7 +633,10 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 | `reposwarm config model list` | List aliases with resolved IDs per provider |
 | `reposwarm config model pin` | Pin all model aliases to current versions |
 | `reposwarm new --local` | Bootstrap complete local installation |
-| `reposwarm upgrade` | Self-update (`--force` to reinstall) |
+| `reposwarm upgrade` | Local install: same as `upgrade all`. Otherwise: the CLI only |
+| `reposwarm upgrade cli` | Upgrade the CLI binary from GitHub releases |
+| `reposwarm upgrade api\|ui\|worker` | Local install: pull the latest image and recreate the container. Remote: only checks version compatibility |
+| `reposwarm upgrade all` | CLI + all Docker services (`--force` pull even if up to date, `--discard-local-db`) |
 
 ### Diagnostics
 
