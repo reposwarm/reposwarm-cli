@@ -651,7 +651,7 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 | `reposwarm workers show <name>` | Worker deep-dive: env, logs, tasks |
 | `reposwarm services` | Process table: PID, status, port, manager |
 | `reposwarm restart [service]` | Restart one or all (`--wait`, `--timeout`) |
-| `reposwarm stop <service>` | Graceful stop |
+| `reposwarm stop [service]` | Graceful stop of one service, or all when none is named |
 | `reposwarm start <service>` | Start service (`--wait` for health check) |
 
 ### Repositories
