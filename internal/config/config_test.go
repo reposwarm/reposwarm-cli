@@ -132,6 +132,7 @@ func TestRedactURLsIn(t *testing.T) {
 		{"a git://u:p1@h/x and ssh://v:p2@h2/y", "a git://u:xxxxx@h/x and ssh://v:xxxxx@h2/y"},
 		{"https://u:pw@h/x)", "https://u:xxxxx@h/x)"},
 		{"https://h/x no password", "https://h/x no password"},
+		{"clone https://ghp_TOKEN@github.com/x failed", "clone https://xxxxx@github.com/x failed"},
 	}
 	for _, tt := range tests {
 		if got := RedactURLsIn(tt.in); got != tt.want {

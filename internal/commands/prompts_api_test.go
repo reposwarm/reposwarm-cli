@@ -89,6 +89,14 @@ func (s *promptsAPI) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if seg[0] == "ask" && n == 1 && r.Method == http.MethodPost && body["question"] == "boom" {
+		fail(500, "Internal server error")
+		return
+	}
+	if seg[0] == "ask" && n == 1 && r.Method == http.MethodPost { // ask.ts:210 shape: 200, data.success false
+		data(map[string]any{"success": false, "error": "No model configured"})
+		return
+	}
 	if seg[0] != "prompts" {
 		fail(404, "Not found")
 		return

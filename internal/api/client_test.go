@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestGetUnwrapsData(t *testing.T) {
@@ -191,6 +193,12 @@ func TestHTTPErrorShowsAPIReason(t *testing.T) {
 			nil, []string{"it's", "it%27s"}},
 		{"control codes in the reason", "/x", "{\"error\":\"bad\\u001b[31m red\\r\"}", 400,
 			[]string{"API error (400): bad red"}, []string{"\x1b", "\r"}},
+		{"token as URL user name", "/repos", `{"error":"clone https://ghp_SECRET5USERTOKEN@github.com/x failed"}`, 400,
+			[]string{"clone https://xxxxx@github.com/x failed"}, []string{"ghp_SECRET5USERTOKEN"}},
+		{"token as user name in the path", "/repos/" + PathSegment("https://ghp_SECRET5@github.com/x/y"), `{"error":"Repository not found"}`, 404,
+			[]string{"(/repos/https://xxxxx@github.com/x/y)"}, []string{"ghp_SECRET5"}},
+		{"direction overrides dropped", "/x", "{\"error\":\"a\u202eb\u2066c\u2069d\"}", 400,
+			[]string{"API error (400): abcd"}, nil},
 		{"404 plain path stays encoded", "/prompts/" + PathSegment("a/b"), `{"error":"Prompt not found"}`, 404,
 			[]string{"(/prompts/a%2Fb)"}, nil},
 	}
@@ -216,5 +224,29 @@ func TestHTTPErrorShowsAPIReason(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A long API reason is cut, with a marker, on every code; a cut never
+// splits a UTF-8 character.
+func TestHTTPErrorCutsLongReason(t *testing.T) {
+	for _, code := range []int{400, 401, 404, 500} {
+		for _, fill := range []string{"B", "é", "€"} {
+			reason := "x" + strings.Repeat(fill, 1000000/len(fill)) // "x" puts the cut inside a character
+			body, _ := json.Marshal(map[string]string{"error": reason})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(code)
+				_, _ = w.Write(body)
+			}))
+			err := New(server.URL, "tok").Get(context.Background(), "/prompts/p1", nil)
+			server.Close()
+			if err == nil {
+				t.Fatal("no error")
+			}
+			msg := err.Error()
+			if len(msg) > 500 || !strings.Contains(msg, fmt.Sprintf("...(cut: %d bytes in all)", len(reason))) || !utf8.ValidString(msg) {
+				t.Errorf("%d %q: %d bytes: %.120q", code, fill, len(msg), msg)
+			}
+		}
 	}
 }

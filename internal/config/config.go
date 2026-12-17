@@ -392,7 +392,9 @@ func Set(cfg *Config, key, value string) error {
 }
 
 // RedactURL hides a password in a URL (http://user:pass@host becomes
-// http://user:xxxxx@host) so it is safe to print. Other URLs are returned as is.
+// http://user:xxxxx@host) so it is safe to print. A user part with no
+// password is often a token (https://TOKEN@host), so it is hidden whole
+// (https://xxxxx@host). Other URLs are returned as is.
 func RedactURL(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -401,6 +403,11 @@ func RedactURL(raw string) string {
 			return "(url hidden: contains '@')"
 		}
 		return raw
+	}
+	if u.User != nil {
+		if _, hasPassword := u.User.Password(); !hasPassword {
+			u.User = url.User("xxxxx")
+		}
 	}
 	return u.Redacted()
 }

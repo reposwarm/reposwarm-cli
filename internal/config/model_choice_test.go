@@ -168,7 +168,9 @@ func TestRedactURL(t *testing.T) {
 		{"http://u:SECRETURLPW777@127.0.0.1:4000", "http://u:xxxxx@127.0.0.1:4000"},
 		{"https://user:p%40ss@proxy.example.com/v1", "https://user:xxxxx@proxy.example.com/v1"},
 		{"http://localhost:3000/v1", "http://localhost:3000/v1"},
-		{"http://user@host:4000", "http://user@host:4000"},
+		{"http://user@host:4000", "http://xxxxx@host:4000"},
+		{"https://ghp_TOKEN123@github.com/x", "https://xxxxx@github.com/x"},
+		{"https://u:@h/x", "https://u:xxxxx@h/x"},
 		{"", ""},
 		{"http://u:SECRET@[bad", "(url hidden: contains '@')"},
 	}

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/reposwarm/reposwarm-cli/internal/config"
 	"github.com/reposwarm/reposwarm-cli/internal/output"
@@ -79,10 +80,27 @@ func newHTTPError(code int, path string, body []byte) *HTTPError {
 	return e
 }
 
-// safeText is API text made safe to print: no control codes and no URL
-// password.
+// maxAPIText is how much API text an error line shows.
+const maxAPIText = 300
+
+// safeText is API text made safe to print: no control codes, no Unicode
+// direction overrides, no URL userinfo secret, and at most maxAPIText
+// bytes with a visible cut marker.
 func safeText(s string) string {
-	return config.RedactURLsIn(output.SafeText(s))
+	s = config.RedactURLsIn(strings.Map(func(r rune) rune {
+		if (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069) {
+			return -1
+		}
+		return r
+	}, output.SafeText(s)))
+	if len(s) <= maxAPIText {
+		return s
+	}
+	cut := maxAPIText
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return fmt.Sprintf("%s...(cut: %d bytes in all)", s[:cut], len(s))
 }
 
 // shownPath is path as sent, or decoded and redacted when the decoded form

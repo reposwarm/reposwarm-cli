@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 
 	"github.com/reposwarm/reposwarm-cli/internal/api"
 	"github.com/reposwarm/reposwarm-cli/internal/config"
@@ -183,15 +185,20 @@ func printError(err error) {
 }
 
 // jsonAsked reports a --json in args, for a usage error (unknown command
-// or flag) that cobra raises before it parses --json.
+// or flag) that cobra raises before it parses --json. A value is read as
+// pflag reads a bool flag: strconv.ParseBool; the last one wins.
 func jsonAsked(args []string) bool {
+	asked := false
 	for _, a := range args {
 		if a == "--" {
-			return false
+			break
 		}
-		if a == "--json" || a == "--json=true" {
-			return true
+		if a == "--json" {
+			asked = true
+		} else if v, ok := strings.CutPrefix(a, "--json="); ok {
+			b, err := strconv.ParseBool(v)
+			asked = err == nil && b
 		}
 	}
-	return false
+	return asked
 }

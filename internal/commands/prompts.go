@@ -230,7 +230,7 @@ func newPromptsCreateCmd() *cobra.Command {
 				return err
 			}
 			if strings.EqualFold(args[0], "types") {
-				return fmt.Errorf("refused: a prompt named \"types\" cannot be read back (GET /prompts/types is the API's list of prompt types); choose another name")
+				return fmt.Errorf("refused: the versions of a prompt named \"types\" cannot be listed (the API reads GET /prompts/types/versions as the prompt type \"versions\"); choose another name")
 			}
 			tmpl := template
 			if templateFile != "" {

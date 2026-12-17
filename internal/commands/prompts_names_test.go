@@ -65,6 +65,11 @@ func TestPromptNamedTypes(t *testing.T) {
 // command that takes a name refuses it with no request.
 func TestPromptNameTypePrefixRefused(t *testing.T) {
 	s := newPromptsAPI(t)
+	for _, name := range []string{"type_", "type_x", "type_frontend", "type_Back end"} {
+		if _, err := runCmd(t, "prompts", "update", name, "--description", "d"); err == nil || !strings.Contains(err.Error(), `starts with "type_"`) {
+			t.Errorf("update %q: err %v", name, err)
+		}
+	}
 	for _, args := range [][]string{
 		{"show", "type_backend"},
 		{"create", "type_backend", "--template", "x"},
@@ -214,8 +219,19 @@ func TestJSONErrors(t *testing.T) {
 		{[]string{"prompts", "show", "--bogus"}, "unknown flag: --bogus", 0},
 		{[]string{"nosuchcmd"}, "unknown command", 0},
 	}
+	for _, v := range []string{"1", "t", "T", "TRUE", "true", "True"} {
+		tests = append(tests, struct {
+			args   []string
+			reason string
+			status float64
+		}{[]string{"prompts", "show", "--bogus", "--json=" + v}, "unknown flag: --bogus", 0})
+	}
 	for _, tt := range tests {
-		out, errOut, code := run(append(tt.args, "--json")...)
+		args := tt.args
+		if !strings.HasPrefix(args[len(args)-1], "--json=") {
+			args = append(args, "--json")
+		}
+		out, errOut, code := run(args...)
 		if code != 1 || errOut != "" {
 			t.Errorf("%v --json: exit %d, stderr %q", tt.args, code, errOut)
 		}
@@ -232,9 +248,25 @@ func TestJSONErrors(t *testing.T) {
 		if st, _ := m["status"].(float64); st != tt.status {
 			t.Errorf("%v --json: status %v, want %v", tt.args, m["status"], tt.status)
 		}
+		if strings.HasPrefix(tt.args[len(tt.args)-1], "--json=") {
+			continue
+		}
 		out, errOut, code = run(tt.args...)
 		if code != 1 || out != "" || !strings.Contains(errOut, tt.reason) {
 			t.Errorf("%v: exit %d, stdout %q, stderr %q", tt.args, code, out, errOut)
+		}
+	}
+	// A false value, or a --json after "--" (an argument, not the flag),
+	// keeps the text line.
+	for _, args := range [][]string{
+		{"prompts", "show", "--bogus", "--json=0"},
+		{"prompts", "show", "--bogus", "--json=false"},
+		{"prompts", "show", "--bogus", "--json", "--json=false"},
+		{"prompts", "show", "--bogus", "--", "--json"},
+	} {
+		out, errOut, code := run(args...)
+		if code != 1 || out != "" || !strings.Contains(errOut, "unknown flag: --bogus") {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q", args, code, out, errOut)
 		}
 	}
 	// ask prints its own JSON error object; it now also exits 1, with no
@@ -251,11 +283,20 @@ func TestJSONErrors(t *testing.T) {
 	}
 	// (PATH has no "ask" program, so plain ask asks the API.)
 	extraEnv = []string{"PATH=" + t.TempDir()}
-	for _, args := range [][]string{{"ask", "--arch", "q", "--json"}, {"ask", "q", "--json"}} {
+	// The stub's POST /ask answers 200 {"success":false}; /ask/arch is a 404.
+	for _, c := range []struct {
+		args   []string
+		reason string
+	}{
+		{[]string{"ask", "--arch", "q", "--json"}, "ask failed"},
+		{[]string{"ask", "q", "--json"}, "No model configured"},
+		{[]string{"ask", "boom", "--json"}, "ask failed"},
+	} {
+		args := c.args
 		out, errOut, code := run(args...)
 		var m map[string]any
 		dec := json.NewDecoder(strings.NewReader(out))
-		if err := dec.Decode(&m); err != nil || dec.More() || m["success"] != false || code != 1 || !strings.Contains(errOut, "ask failed") {
+		if err := dec.Decode(&m); err != nil || dec.More() || m["success"] != false || code != 1 || !strings.Contains(errOut, c.reason) {
 			t.Errorf("%v: exit %d, stdout %q, stderr %q", args, code, out, errOut)
 		}
 	}
