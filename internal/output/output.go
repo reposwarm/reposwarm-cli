@@ -23,8 +23,13 @@ var (
 	Error   = color.New(color.FgRed, color.Bold).SprintFunc()
 )
 
+// JSONWritten is set once JSON or JSONLine has printed to stdout, so a
+// failing --json command does not print a second document after its own.
+var JSONWritten bool
+
 // JSON prints data as indented JSON to stdout.
 func JSON(data any) error {
+	JSONWritten = true
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	return enc.Encode(data)
@@ -33,6 +38,7 @@ func JSON(data any) error {
 // JSONLine prints data as one compact JSON object on its own line (JSON
 // Lines), for streams such as --json --wait.
 func JSONLine(data any) error {
+	JSONWritten = true
 	return json.NewEncoder(os.Stdout).Encode(data)
 }
 

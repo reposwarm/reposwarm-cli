@@ -3,8 +3,11 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 
 	"github.com/reposwarm/reposwarm-cli/internal/api"
 	"github.com/reposwarm/reposwarm-cli/internal/config"
@@ -152,14 +155,50 @@ func ctx() context.Context {
 func Execute(version string) {
 	root := NewRootCmd(version)
 	if err := root.Execute(); err != nil {
-		msg := err.Error()
-		// Friendly arg errors (from friendlyExactArgs etc.) start with 💡
-		// Print them directly to stderr without an extra ERROR prefix
-		if len(msg) > 0 && msg[0] == 0xF0 { // UTF-8 start of emoji
-			fmt.Fprintln(os.Stderr, msg)
-		} else {
-			output.F.Error(msg)
-		}
+		printError(err)
 		os.Exit(1)
 	}
+}
+
+// printError reports a failed command. With --json it prints one object,
+// {"success": false, "error": ..., "status": <HTTP code when the API
+// answered>}, on stdout like the commands' own JSON error answers, unless
+// the command already printed its own JSON there.
+func printError(err error) {
+	msg := err.Error()
+	if (flagJSON || jsonAsked(os.Args[1:])) && !output.JSONWritten {
+		out := map[string]any{"success": false, "error": msg}
+		var he *api.HTTPError
+		if errors.As(err, &he) {
+			out["status"] = he.StatusCode
+		}
+		_ = output.JSONLine(out)
+		return
+	}
+	// Friendly arg errors (from friendlyExactArgs etc.) start with 💡
+	// Print them directly to stderr without an extra ERROR prefix
+	if len(msg) > 0 && msg[0] == 0xF0 { // UTF-8 start of emoji
+		fmt.Fprintln(os.Stderr, msg)
+	} else {
+		output.F.Error(msg)
+	}
+}
+
+// jsonAsked reports a --json in args, for a usage error (unknown command
+// or flag) that cobra raises before it parses --json. A value is read as
+// pflag reads a bool flag: strconv.ParseBool; the last one wins.
+func jsonAsked(args []string) bool {
+	asked := false
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == "--json" {
+			asked = true
+		} else if v, ok := strings.CutPrefix(a, "--json="); ok {
+			b, err := strconv.ParseBool(v)
+			asked = err == nil && b
+		}
+	}
+	return asked
 }

@@ -108,7 +108,7 @@ Examples:
 				client, err := getClient()
 				if err != nil {
 					if flagJSON {
-						return output.JSON(map[string]any{
+						_ = output.JSON(map[string]any{
 							"success": false,
 							"error":   "cannot connect to API or askbox server",
 							"hint":    "use --local to run askbox via Docker",
@@ -269,7 +269,7 @@ func tryAskboxServer(baseURL, question, repos, adapter, model string) error {
 				errMsg = *job.Error
 			}
 			if flagJSON {
-				return output.JSON(map[string]any{
+				_ = output.JSON(map[string]any{
 					"success": false,
 					"jobId":   jobID,
 					"error":   errMsg,
@@ -297,7 +297,7 @@ func runDockerAsk(question, hubURL, repos, adapter, model string) error {
 	}
 	if hubURL == "" {
 		if flagJSON {
-			return output.JSON(map[string]any{
+			_ = output.JSON(map[string]any{
 				"success": false,
 				"error":   "arch-hub URL required",
 				"hint":    "use --hub-url or: reposwarm config set archHubUrl <git-url>",
@@ -309,7 +309,7 @@ func runDockerAsk(question, hubURL, repos, adapter, model string) error {
 	// Check Docker is available
 	if _, err := exec.LookPath("docker"); err != nil {
 		if flagJSON {
-			return output.JSON(map[string]any{"success": false, "error": "docker not found in PATH"})
+			_ = output.JSON(map[string]any{"success": false, "error": "docker not found in PATH"})
 		}
 		return fmt.Errorf("docker not found — install Docker to use --local")
 	}
@@ -367,7 +367,7 @@ func runDockerAsk(question, hubURL, repos, adapter, model string) error {
 
 	if err := cmd.Start(); err != nil {
 		if flagJSON {
-			return output.JSON(map[string]any{"success": false, "error": fmt.Sprintf("docker run failed: %v", err)})
+			_ = output.JSON(map[string]any{"success": false, "error": fmt.Sprintf("docker run failed: %v", err)})
 		}
 		return fmt.Errorf("docker run failed: %w", err)
 	}
@@ -403,7 +403,7 @@ func runDockerAsk(question, hubURL, repos, adapter, model string) error {
 
 	if err := cmd.Wait(); err != nil {
 		if flagJSON {
-			return output.JSON(map[string]any{"success": false, "error": fmt.Sprintf("askbox failed: %v", err)})
+			_ = output.JSON(map[string]any{"success": false, "error": fmt.Sprintf("askbox failed: %v", err)})
 		}
 		_ = lastLine
 		return fmt.Errorf("askbox failed: %w", err)
@@ -412,7 +412,7 @@ func runDockerAsk(question, hubURL, repos, adapter, model string) error {
 	result := strings.TrimSpace(answer.String())
 	if result == "" {
 		if flagJSON {
-			return output.JSON(map[string]any{"success": false, "error": "askbox returned empty answer"})
+			_ = output.JSON(map[string]any{"success": false, "error": "askbox returned empty answer"})
 		}
 		return fmt.Errorf("askbox returned empty answer")
 	}
@@ -454,14 +454,14 @@ func runSimpleAsk(client *api.Client, question string) error {
 	err := client.Post(ctx(), "/ask", map[string]string{"question": question}, &resp)
 	if err != nil {
 		if flagJSON {
-			return output.JSON(map[string]any{"success": false, "error": err.Error()})
+			_ = output.JSON(map[string]any{"success": false, "error": err.Error()})
 		}
 		return fmt.Errorf("ask failed: %w", err)
 	}
 
 	if !resp.Success {
 		if flagJSON {
-			return output.JSON(map[string]any{
+			_ = output.JSON(map[string]any{
 				"success": false,
 				"error":   resp.Error,
 				"hint":    resp.Hint,
@@ -524,14 +524,14 @@ func runArchAsk(client *api.Client, question, repos, adapter string, noWait bool
 	err := client.Post(ctx(), "/ask/arch", body, &submitResp)
 	if err != nil {
 		if flagJSON {
-			return output.JSON(map[string]any{"success": false, "error": err.Error()})
+			_ = output.JSON(map[string]any{"success": false, "error": err.Error()})
 		}
 		return fmt.Errorf("ask failed: %w", err)
 	}
 
 	if !submitResp.Success {
 		if flagJSON {
-			return output.JSON(map[string]any{"success": false, "error": submitResp.Error})
+			_ = output.JSON(map[string]any{"success": false, "error": submitResp.Error})
 		}
 		return fmt.Errorf("ask failed: %s", submitResp.Error)
 	}
@@ -579,7 +579,7 @@ func runArchAsk(client *api.Client, question, repos, adapter string, noWait bool
 		err := client.Get(ctx(), "/ask/arch/"+api.PathSegment(askID), &pollResp)
 		if err != nil {
 			if flagJSON {
-				return output.JSON(map[string]any{
+				_ = output.JSON(map[string]any{
 					"success": false,
 					"askId":   askID,
 					"error":   err.Error(),
@@ -608,7 +608,7 @@ func runArchAsk(client *api.Client, question, repos, adapter string, noWait bool
 
 		case "failed":
 			if flagJSON {
-				return output.JSON(map[string]any{
+				_ = output.JSON(map[string]any{
 					"success": false,
 					"askId":   askID,
 					"status":  "failed",

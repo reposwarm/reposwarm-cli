@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/reposwarm/reposwarm-cli/internal/config"
 	"github.com/reposwarm/reposwarm-cli/internal/output"
@@ -51,20 +54,65 @@ func (e *HTTPError) Error() string { return e.msg }
 
 func newHTTPError(code int, path string, body []byte) *HTTPError {
 	e := &HTTPError{StatusCode: code, Body: body}
+	text := ""
+	var apiErr apiResponse
+	if json.Unmarshal(body, &apiErr) == nil && apiErr.Error != "" {
+		text = safeText(apiErr.Error)
+	}
 	switch code {
 	case 401:
-		e.msg = "authentication failed (401): run 'reposwarm config init' to update your token"
-	case 404:
-		e.msg = fmt.Sprintf("not found (404): %s", output.SafeText(path))
-	default:
-		text := string(body)
-		var apiErr apiResponse
-		if json.Unmarshal(body, &apiErr) == nil && apiErr.Error != "" {
-			text = apiErr.Error
+		if text != "" {
+			text += ": "
 		}
-		e.msg = fmt.Sprintf("API error (%d): %s", code, output.SafeText(text))
+		e.msg = "authentication failed (401): " + text + "run 'reposwarm config init' to update your token"
+	case 404:
+		e.msg = "not found (404): " + shownPath(path)
+		// The API's own reason ("Prompt not found"), unless it only repeats the status.
+		if text != "" && !strings.EqualFold(text, "not found") {
+			e.msg = fmt.Sprintf("not found (404): %s (%s)", text, shownPath(path))
+		}
+	default:
+		if text == "" {
+			text = safeText(string(body))
+		}
+		e.msg = fmt.Sprintf("API error (%d): %s", code, text)
 	}
 	return e
+}
+
+// maxAPIText is how much API text an error line shows.
+const maxAPIText = 300
+
+// safeText is API text made safe to print: no control codes, no Unicode
+// direction overrides, no URL userinfo secret, and at most maxAPIText
+// bytes with a visible cut marker.
+func safeText(s string) string {
+	s = config.RedactURLsIn(strings.Map(func(r rune) rune {
+		if (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069) {
+			return -1
+		}
+		return r
+	}, output.SafeText(s)))
+	if len(s) <= maxAPIText {
+		return s
+	}
+	cut := maxAPIText
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return fmt.Sprintf("%s...(cut: %d bytes in all)", s[:cut], len(s))
+}
+
+// shownPath is path as sent, or decoded and redacted when the decoded form
+// holds a URL password (a name such as "https://u:pw@host/x" is sent with
+// only its slashes encoded).
+func shownPath(path string) string {
+	if dec, err := url.PathUnescape(path); err == nil {
+		if red := safeText(dec); red != output.SafeText(dec) {
+			return red
+		}
+	}
+	return output.SafeText(path)
 }
 
 // Get performs a GET request and unmarshals the response data.

@@ -118,3 +118,21 @@ func TestForAgentFlagSuppressesHint(t *testing.T) {
 	// Restore
 	InitFormatter(true)
 }
+
+// Both JSON writers mark that JSON was written, so a failing command does
+// not print a second document after its own.
+func TestJSONWritersMarkWritten(t *testing.T) {
+	old := os.Stdout
+	devnull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { os.Stdout = old; devnull.Close(); JSONWritten = false }()
+	os.Stdout = devnull
+	for name, write := range map[string]func(any) error{"JSON": JSON, "JSONLine": JSONLine} {
+		JSONWritten = false
+		if err := write(map[string]int{"a": 1}); err != nil || !JSONWritten {
+			t.Errorf("%s: err %v, JSONWritten %v", name, err, JSONWritten)
+		}
+	}
+}

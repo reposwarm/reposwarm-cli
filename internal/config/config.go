@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -391,7 +392,9 @@ func Set(cfg *Config, key, value string) error {
 }
 
 // RedactURL hides a password in a URL (http://user:pass@host becomes
-// http://user:xxxxx@host) so it is safe to print. Other URLs are returned as is.
+// http://user:xxxxx@host) so it is safe to print. A user part with no
+// password is often a token (https://TOKEN@host), so it is hidden whole
+// (https://xxxxx@host). Other URLs are returned as is.
 func RedactURL(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -401,7 +404,31 @@ func RedactURL(raw string) string {
 		}
 		return raw
 	}
+	if u.User != nil {
+		if _, hasPassword := u.User.Password(); !hasPassword {
+			u.User = url.User("xxxxx")
+		}
+	}
 	return u.Redacted()
+}
+
+// urlInText finds scheme://... runs in free text, up to white space: a
+// password may hold ' " < > (Go regexp: linear time).
+var urlInText = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://\S+`)
+
+// RedactURLsIn applies RedactURL to every URL inside text, such as an API
+// error message, so a password in one is not printed. A run with an '@'
+// that does not parse as userinfo (a password holding '/', '?' or '#') is
+// hidden whole.
+// shortcut: a password holding a space is cut at the space; the part
+// after it stays visible.
+func RedactURLsIn(text string) string {
+	return urlInText.ReplaceAllStringFunc(text, func(m string) string {
+		if u, err := url.Parse(m); err == nil && u.User == nil && strings.Contains(m, "@") {
+			return "(url hidden: contains '@')"
+		}
+		return RedactURL(m)
+	})
 }
 
 // MaskedToken returns a token with most characters replaced by *.

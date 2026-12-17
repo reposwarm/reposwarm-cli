@@ -89,6 +89,14 @@ func (s *promptsAPI) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if seg[0] == "ask" && n == 1 && r.Method == http.MethodPost && body["question"] == "boom" {
+		fail(500, "Internal server error")
+		return
+	}
+	if seg[0] == "ask" && n == 1 && r.Method == http.MethodPost { // ask.ts:210 shape: 200, data.success false
+		data(map[string]any{"success": false, "error": "No model configured"})
+		return
+	}
 	if seg[0] != "prompts" {
 		fail(404, "Not found")
 		return
@@ -96,8 +104,10 @@ func (s *promptsAPI) serve(w http.ResponseWriter, r *http.Request) {
 	// route is the Express pattern matched: "GET ", "PUT /:", "PUT /:/order", "GET /types".
 	route := r.Method + " "
 	switch {
-	case n == 2 && seg[1] == "types":
+	case n == 2 && strings.EqualFold(seg[1], "types") && r.Method == http.MethodGet: // Express ignores case
 		route += "/types"
+	case n == 3 && strings.EqualFold(seg[1], "types") && r.Method == http.MethodGet: // prompts.ts:12 comes before /:name/versions
+		route += "/types/:"
 	case n == 2:
 		route += "/:"
 	case n == 3:
@@ -116,6 +126,8 @@ func (s *promptsAPI) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		data(out)
+	case route == "GET /types/:":
+		fail(404, "Type not found")
 	case route == "GET /types": // prompts.ts:7
 		data([]any{map[string]any{"type": "detection", "description": "found by files", "additionalPrompts": []any{}, "detectionPatterns": map[string]any{}}})
 	case route == "POST " && n == 1: // prompts.ts:48
@@ -125,9 +137,15 @@ func (s *promptsAPI) serve(w http.ResponseWriter, r *http.Request) {
 			fail(400, "name and content are required")
 			return
 		}
-		p := map[string]any{"name": name, "content": content, "description": body["description"], "order": body["order"], "type": body["type"], "version": 1, "enabled": true}
+		order, ok := body["order"]
+		if !ok {
+			order = 999 // order ?? 999
+		}
+		p := map[string]any{"name": name, "content": content, "description": body["description"], "order": order, "type": body["type"], "version": 1, "enabled": true}
 		s.prompts[name] = p
 		send(201, map[string]any{"data": p})
+	case route == "GET /:" && seg[1] == "boom": // a store failure
+		fail(500, "Internal server error")
 	case route == "GET /:": // prompts.ts:59
 		if p == nil {
 			fail(404, "Prompt not found")

@@ -181,8 +181,8 @@ func newPromptsShowCmd() *cobra.Command {
 				return err
 			}
 
-			var prompt api.Prompt
-			if err := client.Get(ctx(), "/prompts/"+api.PathSegment(args[0]), &prompt); err != nil {
+			prompt, err := readPrompt(client, args[0])
+			if err != nil {
 				return err
 			}
 
@@ -226,6 +226,12 @@ func newPromptsCreateCmd() *cobra.Command {
 				return err
 			}
 
+			if _, err := promptPath(args[0], ""); err != nil {
+				return err
+			}
+			if strings.EqualFold(args[0], "types") {
+				return fmt.Errorf("refused: the versions of a prompt named \"types\" cannot be listed (the API reads GET /prompts/types/versions as the prompt type \"versions\"); choose another name")
+			}
 			tmpl := template
 			if templateFile != "" {
 				data, err := os.ReadFile(templateFile)
@@ -240,7 +246,14 @@ func newPromptsCreateCmd() *cobra.Command {
 
 			body := map[string]any{
 				"name": args[0], "type": promptType,
-				"description": description, "content": tmpl, "order": order,
+				"description": description, "content": tmpl,
+			}
+			// With no order sent the API stores 999; "prompts order" takes 1 and up.
+			if cmd.Flags().Changed("order") {
+				if order < 1 {
+					return fmt.Errorf("--order must be 1 or more, got %d", order)
+				}
+				body["order"] = order
 			}
 
 			var result any
@@ -260,7 +273,7 @@ func newPromptsCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&description, "description", "", "Description")
 	cmd.Flags().StringVar(&template, "template", "", "Template content (inline)")
 	cmd.Flags().StringVar(&templateFile, "template-file", "", "Template markdown file")
-	cmd.Flags().IntVar(&order, "order", 0, "Execution order")
+	cmd.Flags().IntVar(&order, "order", 0, "Execution order, 1 or more (not given: the API's default, 999)")
 	return cmd
 }
 
@@ -297,7 +310,11 @@ func newPromptsUpdateCmd() *cobra.Command {
 			}
 
 			var result api.Prompt
-			if err := client.Put(ctx(), "/prompts/"+api.PathSegment(args[0]), body, &result); err != nil {
+			path, err := promptPath(args[0], "")
+			if err != nil {
+				return err
+			}
+			if err := client.Put(ctx(), path, body, &result); err != nil {
 				return err
 			}
 			if flagJSON {
@@ -335,7 +352,11 @@ func newPromptsDeleteCmd() *cobra.Command {
 				return err
 			}
 			var result any
-			if err := client.Delete(ctx(), "/prompts/"+api.PathSegment(args[0]), &result); err != nil {
+			path, err := promptPath(args[0], "")
+			if err != nil {
+				return err
+			}
+			if err := client.Delete(ctx(), path, &result); err != nil {
 				return err
 			}
 			if flagJSON {
@@ -361,13 +382,17 @@ func newPromptsToggleCmd() *cobra.Command {
 			}
 			// The API sets enabled to the value sent (no value means
 			// disabled), so read the current state and send its opposite.
-			var cur api.Prompt
-			if err := client.Get(ctx(), "/prompts/"+api.PathSegment(args[0]), &cur); err != nil {
+			path, err := promptPath(args[0], "/toggle")
+			if err != nil {
+				return err
+			}
+			cur, err := readPrompt(client, args[0])
+			if err != nil {
 				return err
 			}
 			var result api.Prompt
 			body := map[string]bool{"enabled": !cur.Enabled}
-			if err := client.Put(ctx(), "/prompts/"+api.PathSegment(args[0])+"/toggle", body, &result); err != nil {
+			if err := client.Put(ctx(), path, body, &result); err != nil {
 				return err
 			}
 			if flagJSON {
@@ -399,7 +424,11 @@ func newPromptsOrderCmd() *cobra.Command {
 			}
 			body := map[string]int{"position": order}
 			var result api.Prompt
-			if err := client.Put(ctx(), "/prompts/"+api.PathSegment(args[0])+"/order", body, &result); err != nil {
+			path, err := promptPath(args[0], "/order")
+			if err != nil {
+				return err
+			}
+			if err := client.Put(ctx(), path, body, &result); err != nil {
 				return err
 			}
 			if flagJSON {
@@ -423,7 +452,11 @@ func newPromptsContextCmd() *cobra.Command {
 			}
 			body := map[string]string{"context": args[1]}
 			var result api.Prompt
-			if err := client.Put(ctx(), "/prompts/"+api.PathSegment(args[0])+"/context", body, &result); err != nil {
+			path, err := promptPath(args[0], "/context")
+			if err != nil {
+				return err
+			}
+			if err := client.Put(ctx(), path, body, &result); err != nil {
 				return err
 			}
 			if flagJSON {
@@ -446,7 +479,11 @@ func newPromptsVersionsCmd() *cobra.Command {
 				return err
 			}
 			var versions []api.PromptVersion
-			if err := client.Get(ctx(), "/prompts/"+api.PathSegment(args[0])+"/versions", &versions); err != nil {
+			path, err := promptPath(args[0], "/versions")
+			if err != nil {
+				return err
+			}
+			if err := client.Get(ctx(), path, &versions); err != nil {
 				return err
 			}
 			if flagJSON {
@@ -482,7 +519,11 @@ func newPromptsRollbackCmd() *cobra.Command {
 			}
 			body := map[string]int{"toVersion": ver}
 			var result any
-			if err := client.Post(ctx(), "/prompts/"+api.PathSegment(args[0])+"/rollback", body, &result); err != nil {
+			path, err := promptPath(args[0], "/rollback")
+			if err != nil {
+				return err
+			}
+			if err := client.Post(ctx(), path, body, &result); err != nil {
 				return err
 			}
 			if flagJSON {
@@ -592,4 +633,43 @@ func contextText(raw json.RawMessage) string {
 		return s
 	}
 	return string(raw)
+}
+
+// promptPath is the API path for prompt name plus suffix ("", "/toggle",
+// ...). It refuses names the API would read as something else: rows are
+// keyed "_prompt_<name>" and prompt types "_prompt_type_<type>", so a name
+// starting "type_" is a prompt type's row; and GET /prompts/types/versions
+// is the prompt type "versions", not the versions of a prompt "types"
+// (Express matches routes ignoring case, so "Types" too).
+func promptPath(name, suffix string) (string, error) {
+	if strings.HasPrefix(name, "type_") {
+		return "", fmt.Errorf("refused: prompt name %q starts with \"type_\"; the API keeps the prompt type %q under that name", name, strings.TrimPrefix(name, "type_"))
+	}
+	if strings.EqualFold(name, "types") && suffix == "/versions" {
+		return "", fmt.Errorf("refused: the API reads GET /prompts/types/versions as the prompt type \"versions\"; versions of a prompt named \"types\" cannot be listed")
+	}
+	return "/prompts/" + api.PathSegment(name) + suffix, nil
+}
+
+// readPrompt gets one prompt. GET /prompts/types (any case) is the API's
+// list of prompt types, so a prompt named so is found in the full list.
+func readPrompt(client *api.Client, name string) (api.Prompt, error) {
+	var p api.Prompt
+	path, err := promptPath(name, "")
+	if err != nil {
+		return p, err
+	}
+	if !strings.EqualFold(name, "types") {
+		return p, client.Get(ctx(), path, &p)
+	}
+	var all []api.Prompt
+	if err := client.Get(ctx(), "/prompts", &all); err != nil {
+		return p, err
+	}
+	for _, q := range all {
+		if q.Name == name {
+			return q, nil
+		}
+	}
+	return p, fmt.Errorf("not found: no prompt named %q", name)
 }
