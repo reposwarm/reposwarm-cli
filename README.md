@@ -720,6 +720,16 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 | `reposwarm prompts show <name>` | View template (`--raw`) |
 | `reposwarm prompts create/update/delete <name>` | Manage prompts |
 | `reposwarm prompts toggle <name>` | Enable/disable |
+| `reposwarm prompts order <name> <position>` | Set execution order (1 or more) |
+| `reposwarm prompts context <name> <text>` | Set prompt context/instructions |
+| `reposwarm prompts versions <name>` | List version history |
+| `reposwarm prompts rollback <name> <version>` | Roll back to a version |
+| `reposwarm prompts types` | List prompt types |
+| `reposwarm prompts export` | Export all prompts as JSON (`-o` file) |
+| `reposwarm prompts import <file>` | Import prompts from a JSON file |
+
+A prompt name that starts with `type_` is refused: the API keeps prompt types
+under those names. `prompts create` without `--order` stores order 999.
 
 ## Global Flags
 
