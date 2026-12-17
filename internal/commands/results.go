@@ -17,7 +17,8 @@ func newResultsCmd() *cobra.Command {
 		Aliases: []string{"res"},
 		Short:   "Browse architecture investigation results (→ use 'ask results' instead)",
 		PersistentPreRun: func(cmd *cobra.Command, args []string) {
-			if !flagJSON && !flagAgent {
+			// cmd.HasSubCommands: the group itself (help or a mistyped word)
+			if !flagJSON && !flagAgent && !cmd.HasSubCommands() {
 				fmt.Fprintf(os.Stderr, "💡 Results commands are moving to the standalone `ask` CLI.\n")
 				fmt.Fprintf(os.Stderr, "   Install: curl -fsSL https://raw.githubusercontent.com/reposwarm/ask-cli/main/install.sh | sh\n")
 				fmt.Fprintf(os.Stderr, "   Usage:   ask results %s\n\n", cmd.Name())

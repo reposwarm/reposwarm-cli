@@ -113,7 +113,9 @@ Get started:
 	// AI Assistant
 	root.AddCommand(newAskCmd())
 
-
+	// Cobra adds "completion" at Execute; add it now so the rule covers it.
+	root.InitDefaultCompletionCmd()
+	requireKnownSubcommands(root)
 
 	return root
 }

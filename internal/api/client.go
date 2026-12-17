@@ -103,6 +103,10 @@ func safeText(s string) string {
 	return fmt.Sprintf("%s...(cut: %d bytes in all)", s[:cut], len(s))
 }
 
+// SafeText is text from outside (API answers, a typed word) made safe to
+// echo in an error line; see safeText.
+func SafeText(s string) string { return safeText(s) }
+
 // shownPath is path as sent, or decoded and redacted when the decoded form
 // holds a URL password (a name such as "https://u:pw@host/x" is sent with
 // only its slashes encoded).

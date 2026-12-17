@@ -575,6 +575,11 @@ API answered), prints nothing on stderr, and exits 1. If the command had
 already printed its own JSON (a `--wait` stream, `ask`, `services start`),
 no second object is added and the error line goes to stderr as before.
 
+A mistyped subcommand under any command group (`reposwarm config server-show`,
+`reposwarm workflows lst`) is an error: it names the word and the group,
+suggests a close subcommand, and exits 1 (one JSON object under `--json`).
+A group with no word, and `--help` anywhere, still print help and exit 0.
+
 ```bash
 # Check system health programmatically
 reposwarm doctor --json | jq '.checks[] | select(.status=="fail")'
