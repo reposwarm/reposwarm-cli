@@ -371,10 +371,12 @@ reposwarm changelog --since v1.3.45    # Cumulative changes since a version
 ### ⬆️ Upgrade Components
 
 ```bash
-reposwarm upgrade                      # Upgrade CLI to latest
-reposwarm upgrade api                  # Upgrade API server (git pull + build + restart)
-reposwarm upgrade ui                   # Upgrade UI
-reposwarm upgrade all                  # Upgrade all components
+reposwarm upgrade                      # Local install: upgrade everything. Otherwise: the CLI only
+reposwarm upgrade cli                  # Upgrade the CLI binary from GitHub releases
+reposwarm upgrade api                  # Pull the latest API image and recreate its container
+reposwarm upgrade ui                   # Same for the UI
+reposwarm upgrade worker               # Same for the worker
+reposwarm upgrade all                  # Upgrade the CLI and all Docker services
 ```
 
 ### 🌐 Remote Access via SSH Tunnel
@@ -637,18 +639,34 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 | `reposwarm config model show` | Show model across CLI, server, and worker |
 | `reposwarm config model list` | List aliases with resolved IDs per provider |
 | `reposwarm config model pin` | Pin all model aliases to current versions |
+| `reposwarm config git setup` | Interactive git provider setup |
+| `reposwarm config git set <provider>` | Set git provider (`github`, `codecommit`, `gitlab`, `azure`, `bitbucket`) |
+| `reposwarm config git show` | Show git provider config |
+| `reposwarm config arch-hub show` | Show where architecture hub output is stored |
+| `reposwarm config arch-hub local <path>` | Store it in a local directory |
+| `reposwarm config arch-hub github` | Store it in a GitHub repo (`--url`, `--repo`, `--token`) |
 | `reposwarm new --local` | Bootstrap complete local installation |
-| `reposwarm upgrade` | Self-update (`--force` to reinstall) |
+| `reposwarm upgrade` | Local install: same as `upgrade all`. Otherwise: the CLI only |
+| `reposwarm upgrade cli` | Upgrade the CLI binary from GitHub releases (`--force` reinstalls it even when it is up to date) |
+| `reposwarm upgrade api\|ui\|worker` | Local install: pull the latest image and recreate the container. Remote: changes nothing; prints the API's version and says the deployment pipeline manages the services |
+| `reposwarm upgrade all` | CLI + all Docker services (`--force` reinstalls an up-to-date CLI and lets the image pull go on past an image that fails to pull; images are pulled with or without it; `--discard-local-db`) |
+| `reposwarm teardown` | Stop and remove all local Docker containers (`--volumes` also deletes data, `--force`) |
+| `reposwarm uninstall` | Remove RepoSwarm from this machine (`--force`, `--keep-config`) |
+| `reposwarm changelog [version]` | Release notes (`--all`, `--since`) |
+| `reposwarm tunnel` | Show SSH tunnel instructions |
+| `reposwarm show <target>` | Open in the browser: `temporal`, `ui`, `api`, `hub` |
+| `reposwarm url <service>` | Print a URL: `temporal`, `temporal-grpc`, `ui`, `api`, `hub`, `all` |
 
 ### Diagnostics
 
 | Command | Description |
 |---------|-------------|
 | `reposwarm status` | Quick API health + latency |
-| `reposwarm doctor` | Full diagnosis: config, API, Temporal, workers, env, logs, stalls |
+| `reposwarm doctor` | Full diagnosis: config, API, Temporal, workers, env, logs, stalls (`--fix` tries automatic fixes) |
 | `reposwarm preflight [repo]` | Verify system readiness for an investigation |
 | `reposwarm errors` | Errors + stalls + worker failures (`--repo`, `--stall-threshold`) |
 | `reposwarm logs [service]` | View service logs (`-f` follow, `-n` lines) |
+| `reposwarm debug-logs` | Show the latest install/setup log |
 
 ### Workers & Services
 
@@ -658,7 +676,7 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 | `reposwarm workers show <name>` | Worker deep-dive: env, logs, tasks |
 | `reposwarm services` | Process table: PID, status, port, manager |
 | `reposwarm restart [service]` | Restart one or all (`--wait`, `--timeout`) |
-| `reposwarm stop <service>` | Graceful stop |
+| `reposwarm stop [service]` | Graceful stop of one service, or all when none is named |
 | `reposwarm start <service>` | Start service (`--wait` for health check) |
 
 ### Repositories
@@ -678,7 +696,7 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 |---------|-------------|
 | `reposwarm investigate <repo>` | Start investigation (pre-flight auto-runs); `--wait` follows that run by its id, exit 0 only if it completed |
 | | `--force` skip pre-flight, `--replace` terminate existing, `--dry-run` |
-| `reposwarm investigate --all` | All enabled repos (`--parallel`) |
+| `reposwarm investigate --all` | All enabled repos (`--parallel` is accepted and has no effect yet) |
 | `reposwarm wf list` | List recent workflows (`--limit`) |
 | `reposwarm wf status <id>` | Workflow details (`-v` for activities + worker attribution) |
 | `reposwarm wf history <id>` | Temporal event timeline (`--filter`, `--limit`) |
@@ -697,6 +715,7 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 | `reposwarm results list` | Repos with results |
 | `reposwarm results sections <repo>` | Section list |
 | `reposwarm results read <repo> [section]` | Read results (`--raw` for markdown) |
+| `reposwarm results meta <repo> [section]` | Metadata only, no content |
 | `reposwarm results search <query>` | Full-text search (`--repo`, `--section`, `--max`) |
 | `reposwarm results export <repo> -o file.md` | Export to file |
 | `reposwarm results export --all -d ./docs` | Export all |
