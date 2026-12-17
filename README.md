@@ -632,21 +632,34 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 | `reposwarm config model show` | Show model across CLI, server, and worker |
 | `reposwarm config model list` | List aliases with resolved IDs per provider |
 | `reposwarm config model pin` | Pin all model aliases to current versions |
+| `reposwarm config git setup` | Interactive git provider setup |
+| `reposwarm config git set <provider>` | Set git provider (`github`, `codecommit`, `gitlab`, `azure`, `bitbucket`) |
+| `reposwarm config git show` | Show git provider config |
+| `reposwarm config arch-hub show` | Show where architecture hub output is stored |
+| `reposwarm config arch-hub local <path>` | Store it in a local directory |
+| `reposwarm config arch-hub github` | Store it in a GitHub repo (`--url`, `--repo`, `--token`) |
 | `reposwarm new --local` | Bootstrap complete local installation |
 | `reposwarm upgrade` | Local install: same as `upgrade all`. Otherwise: the CLI only |
 | `reposwarm upgrade cli` | Upgrade the CLI binary from GitHub releases |
 | `reposwarm upgrade api\|ui\|worker` | Local install: pull the latest image and recreate the container. Remote: only checks version compatibility |
 | `reposwarm upgrade all` | CLI + all Docker services (`--force` pull even if up to date, `--discard-local-db`) |
+| `reposwarm teardown` | Stop and remove all local Docker containers (`--volumes` also deletes data, `--force`) |
+| `reposwarm uninstall` | Remove RepoSwarm from this machine (`--force`, `--keep-config`) |
+| `reposwarm changelog [version]` | Release notes (`--all`, `--since`) |
+| `reposwarm tunnel` | Show SSH tunnel instructions |
+| `reposwarm show <target>` | Open in the browser: `temporal`, `ui`, `api`, `hub` |
+| `reposwarm url <service>` | Print a URL: `temporal`, `temporal-grpc`, `ui`, `api`, `hub`, `all` |
 
 ### Diagnostics
 
 | Command | Description |
 |---------|-------------|
 | `reposwarm status` | Quick API health + latency |
-| `reposwarm doctor` | Full diagnosis: config, API, Temporal, workers, env, logs, stalls |
+| `reposwarm doctor` | Full diagnosis: config, API, Temporal, workers, env, logs, stalls (`--fix` tries automatic fixes) |
 | `reposwarm preflight [repo]` | Verify system readiness for an investigation |
 | `reposwarm errors` | Errors + stalls + worker failures (`--repo`, `--stall-threshold`) |
 | `reposwarm logs [service]` | View service logs (`-f` follow, `-n` lines) |
+| `reposwarm debug-logs` | Show the latest install/setup log |
 
 ### Workers & Services
 
@@ -695,6 +708,7 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 | `reposwarm results list` | Repos with results |
 | `reposwarm results sections <repo>` | Section list |
 | `reposwarm results read <repo> [section]` | Read results (`--raw` for markdown) |
+| `reposwarm results meta <repo> [section]` | Metadata only, no content |
 | `reposwarm results search <query>` | Full-text search (`--repo`, `--section`, `--max`) |
 | `reposwarm results export <repo> -o file.md` | Export to file |
 | `reposwarm results export --all -d ./docs` | Export all |
