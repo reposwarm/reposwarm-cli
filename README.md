@@ -801,12 +801,11 @@ Set via `reposwarm config set <key> <value>`:
 | `bindAddress` | `127.0.0.1` | Host address the local stack publishes the API and web page on. Only `127.0.0.1`, `::1` or `0.0.0.0` are accepted. With `0.0.0.0` anyone on the network controls the stack through the web page with no login. Postgres, Temporal, Temporal UI and DynamoDB Local always stay on `127.0.0.1`. Apply to an existing install with `reposwarm upgrade all` |
 | `mountAwsDir` | `auto` | `auto` mounts `~/.aws` read-only into the local worker when its identity needs it (it can then read every profile there); `off` never mounts it |
 | `hubUrl` | — | Project hub URL |
-
-| `provider` | LLM provider (`anthropic`, `bedrock`, `litellm`) |
-| `awsRegion` | AWS region for Bedrock |
-| `proxyUrl` | LiteLLM proxy URL |
-| `proxyKey` | LiteLLM proxy API key |
-| `smallModel` | Fast/cheap model for triage tasks |
+| `provider` | — (`anthropic`) | LLM provider (`anthropic`, `bedrock`, `litellm`) |
+| `awsRegion` | — | AWS region for Bedrock |
+| `proxyUrl` | — | LiteLLM proxy URL |
+| `proxyKey` | — | LiteLLM proxy API key |
+| `smallModel` | — | Fast/cheap model for triage tasks |
 
 ## Development
 
