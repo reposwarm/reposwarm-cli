@@ -641,7 +641,7 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 | `reposwarm new --local` | Bootstrap complete local installation |
 | `reposwarm upgrade` | Local install: same as `upgrade all`. Otherwise: the CLI only |
 | `reposwarm upgrade cli` | Upgrade the CLI binary from GitHub releases (`--force` reinstalls it even when it is up to date) |
-| `reposwarm upgrade api\|ui\|worker` | Local install: pull the latest image and recreate the container. Remote: only checks version compatibility |
+| `reposwarm upgrade api\|ui\|worker` | Local install: pull the latest image and recreate the container. Remote: changes nothing; prints the API's version and says the deployment pipeline manages the services |
 | `reposwarm upgrade all` | CLI + all Docker services (`--force` reinstalls an up-to-date CLI and lets the image pull go on past an image that fails to pull; images are pulled with or without it; `--discard-local-db`) |
 | `reposwarm teardown` | Stop and remove all local Docker containers (`--volumes` also deletes data, `--force`) |
 | `reposwarm uninstall` | Remove RepoSwarm from this machine (`--force`, `--keep-config`) |
