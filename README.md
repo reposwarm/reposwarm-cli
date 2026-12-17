@@ -103,7 +103,7 @@ reposwarm results read my-app     # Read the full report
 ### 🔍 Investigate All Repos
 
 ```bash
-reposwarm investigate --all --parallel 3
+reposwarm investigate --all       # --parallel <n> is accepted and has no effect yet
 reposwarm dashboard               # Live TUI — progress for every repo
 ```
 
