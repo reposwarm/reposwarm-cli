@@ -36,10 +36,17 @@ func TestPromptNamedTypes(t *testing.T) {
 	}
 	wantBody(t, body, `{"enabled":false}`)
 
+	s.prompts["Types"] = map[string]any{"name": "Types", "content": "Types body", "type": "base", "version": 1, "enabled": true}
+	out, err = runCmd(t, "prompts", "show", "Types", "--json")
+	if err != nil || jsonOut(t, out)["content"] != "Types body" {
+		t.Errorf("show Types: %v %s", err, out)
+	}
 	s.sent = nil
 	for _, args := range [][]string{
 		{"prompts", "versions", "types"},
+		{"prompts", "versions", "Types"},
 		{"prompts", "create", "types", "--template", "x"},
+		{"prompts", "create", "TYPES", "--template", "x"},
 	} {
 		if _, err := runCmd(t, args...); err == nil || !strings.Contains(err.Error(), "refused") {
 			t.Errorf("%v: err %v", args, err)
@@ -204,6 +211,8 @@ func TestJSONErrors(t *testing.T) {
 		{[]string{"prompts", "versions", "types"}, "refused", 0},
 		{[]string{"config", "server-set", "tokenLimit", "x"}, "whole number", 0},
 		{[]string{"prompts", "show"}, "reposwarm prompts show <name>", 0},
+		{[]string{"prompts", "show", "--bogus"}, "unknown flag: --bogus", 0},
+		{[]string{"nosuchcmd"}, "unknown command", 0},
 	}
 	for _, tt := range tests {
 		out, errOut, code := run(append(tt.args, "--json")...)
@@ -230,6 +239,16 @@ func TestJSONErrors(t *testing.T) {
 	}
 	// ask prints its own JSON error object; it now also exits 1, with no
 	// second object.
+	// investigate prints its own pre-flight JSON (the stub has no /health)
+	// and exits 1.
+	for _, args := range [][]string{{"investigate", "my-repo", "--json"}} {
+		out, _, code := run(args...)
+		var m map[string]any
+		dec := json.NewDecoder(strings.NewReader(out))
+		if err := dec.Decode(&m); err != nil || dec.More() || m["error"] != "pre-flight failed" || code != 1 {
+			t.Errorf("%v: exit %d, stdout %q", args, code, out)
+		}
+	}
 	// (PATH has no "ask" program, so plain ask asks the API.)
 	extraEnv = []string{"PATH=" + t.TempDir()}
 	for _, args := range [][]string{{"ask", "--arch", "q", "--json"}, {"ask", "q", "--json"}} {

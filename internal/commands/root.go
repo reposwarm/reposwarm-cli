@@ -164,7 +164,7 @@ func Execute(version string) {
 // the command already printed its own JSON there.
 func printError(err error) {
 	msg := err.Error()
-	if flagJSON && !output.JSONWritten {
+	if (flagJSON || jsonAsked(os.Args[1:])) && !output.JSONWritten {
 		out := map[string]any{"success": false, "error": msg}
 		var he *api.HTTPError
 		if errors.As(err, &he) {
@@ -180,4 +180,18 @@ func printError(err error) {
 	} else {
 		output.F.Error(msg)
 	}
+}
+
+// jsonAsked reports a --json in args, for a usage error (unknown command
+// or flag) that cobra raises before it parses --json.
+func jsonAsked(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if a == "--json" || a == "--json=true" {
+			return true
+		}
+	}
+	return false
 }

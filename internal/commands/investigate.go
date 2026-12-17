@@ -95,11 +95,12 @@ Warnings go to stderr.`,
 					}
 					if failed > 0 {
 						if flagJSON {
-							return output.JSON(map[string]any{
+							_ = output.JSON(map[string]any{
 								"error":   "pre-flight failed",
 								"checks":  checks,
 								"hint":    "Use --force to skip pre-flight checks",
 							})
+							return fmt.Errorf("pre-flight failed (%d issues)", failed)
 						}
 						output.F.Println()
 						output.F.Error("Cannot start investigation: pre-flight checks failed")
@@ -223,10 +224,11 @@ Warnings go to stderr.`,
 					}
 					if failed > 0 {
 						if flagJSON {
-							return output.JSON(map[string]any{
+							_ = output.JSON(map[string]any{
 								"error":  "pre-flight failed",
 								"checks": checks,
 							})
+							return fmt.Errorf("pre-flight failed (%d issues)", failed)
 						}
 						output.F.Error("Cannot start: pre-flight checks failed")
 						for _, c := range checks {

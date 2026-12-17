@@ -187,6 +187,10 @@ func TestHTTPErrorShowsAPIReason(t *testing.T) {
 			[]string{"https://u:xxxxx@h/"}, []string{"pw-SECRET"}},
 		{"404 path holds a URL password", "/repos/" + PathSegment("https://u:pw-SECRET@github.com/x/y"), `{"error":"Repository not found"}`, 404,
 			[]string{"Repository not found (/repos/https://u:xxxxx@github.com/x/y)"}, []string{"pw-SECRET"}},
+		{"404 path holds a password with a quote", "/repos/" + PathSegment("https://u:it's@h/x"), `{"error":"Repository not found"}`, 404,
+			nil, []string{"it's", "it%27s"}},
+		{"control codes in the reason", "/x", "{\"error\":\"bad\\u001b[31m red\\r\"}", 400,
+			[]string{"API error (400): bad red"}, []string{"\x1b", "\r"}},
 		{"404 plain path stays encoded", "/prompts/" + PathSegment("a/b"), `{"error":"Prompt not found"}`, 404,
 			[]string{"(/prompts/a%2Fb)"}, nil},
 	}

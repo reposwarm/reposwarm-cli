@@ -96,9 +96,9 @@ func (s *promptsAPI) serve(w http.ResponseWriter, r *http.Request) {
 	// route is the Express pattern matched: "GET ", "PUT /:", "PUT /:/order", "GET /types".
 	route := r.Method + " "
 	switch {
-	case n == 2 && seg[1] == "types" && r.Method == http.MethodGet:
+	case n == 2 && strings.EqualFold(seg[1], "types") && r.Method == http.MethodGet: // Express ignores case
 		route += "/types"
-	case n == 3 && seg[1] == "types" && r.Method == http.MethodGet: // prompts.ts:12 comes before /:name/versions
+	case n == 3 && strings.EqualFold(seg[1], "types") && r.Method == http.MethodGet: // prompts.ts:12 comes before /:name/versions
 		route += "/types/:"
 	case n == 2:
 		route += "/:"

@@ -229,7 +229,7 @@ func newPromptsCreateCmd() *cobra.Command {
 			if _, err := promptPath(args[0], ""); err != nil {
 				return err
 			}
-			if args[0] == "types" {
+			if strings.EqualFold(args[0], "types") {
 				return fmt.Errorf("refused: a prompt named \"types\" cannot be read back (GET /prompts/types is the API's list of prompt types); choose another name")
 			}
 			tmpl := template
@@ -639,26 +639,27 @@ func contextText(raw json.RawMessage) string {
 // ...). It refuses names the API would read as something else: rows are
 // keyed "_prompt_<name>" and prompt types "_prompt_type_<type>", so a name
 // starting "type_" is a prompt type's row; and GET /prompts/types/versions
-// is the prompt type "versions", not the versions of a prompt "types".
+// is the prompt type "versions", not the versions of a prompt "types"
+// (Express matches routes ignoring case, so "Types" too).
 func promptPath(name, suffix string) (string, error) {
 	if strings.HasPrefix(name, "type_") {
 		return "", fmt.Errorf("refused: prompt name %q starts with \"type_\"; the API keeps the prompt type %q under that name", name, strings.TrimPrefix(name, "type_"))
 	}
-	if name == "types" && suffix == "/versions" {
+	if strings.EqualFold(name, "types") && suffix == "/versions" {
 		return "", fmt.Errorf("refused: the API reads GET /prompts/types/versions as the prompt type \"versions\"; versions of a prompt named \"types\" cannot be listed")
 	}
 	return "/prompts/" + api.PathSegment(name) + suffix, nil
 }
 
-// readPrompt gets one prompt. GET /prompts/types is the API's list of
-// prompt types, so a prompt named "types" is found in the full list.
+// readPrompt gets one prompt. GET /prompts/types (any case) is the API's
+// list of prompt types, so a prompt named so is found in the full list.
 func readPrompt(client *api.Client, name string) (api.Prompt, error) {
 	var p api.Prompt
 	path, err := promptPath(name, "")
 	if err != nil {
 		return p, err
 	}
-	if name != "types" {
+	if !strings.EqualFold(name, "types") {
 		return p, client.Get(ctx(), path, &p)
 	}
 	var all []api.Prompt

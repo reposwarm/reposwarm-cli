@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -129,12 +130,23 @@ func TestRedactURLsIn(t *testing.T) {
 		{"no url here", "no url here"},
 		{"clone https://u:pw@github.com/x failed", "clone https://u:xxxxx@github.com/x failed"},
 		{"a git://u:p1@h/x and ssh://v:p2@h2/y", "a git://u:xxxxx@h/x and ssh://v:xxxxx@h2/y"},
-		{`"https://u:pw@h/"`, `"https://u:xxxxx@h/"`},
+		{"https://u:pw@h/x)", "https://u:xxxxx@h/x)"},
 		{"https://h/x no password", "https://h/x no password"},
 	}
 	for _, tt := range tests {
 		if got := RedactURLsIn(tt.in); got != tt.want {
 			t.Errorf("RedactURLsIn(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+// A password holding a quote, '<', '/', '?' or '#' is not printed.
+func TestRedactURLsInOddPasswords(t *testing.T) {
+	for _, pw := range []string{"it's", "12'34", "p<w", `p"w`, "123/w", "12?34", "12#34", "a>b"} {
+		in := "clone failed: https://u:" + pw + "@github.com/x (exit 128)"
+		got := RedactURLsIn(in)
+		if strings.Contains(got, pw) || !strings.HasPrefix(got, "clone failed: ") || !strings.HasSuffix(got, " (exit 128)") {
+			t.Errorf("RedactURLsIn(%q) = %q", in, got)
 		}
 	}
 }
