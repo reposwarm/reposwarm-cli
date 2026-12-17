@@ -2,7 +2,7 @@
 
 CLI for [RepoSwarm](https://github.com/reposwarm/reposwarm) — AI-powered multi-repo architecture discovery.
 
-Written in Go. Single 9MB binary, zero runtime dependencies, 4ms startup.
+Written in Go. Single ~11MB binary, zero runtime dependencies, 4ms startup.
 
 ## Install
 
@@ -12,10 +12,10 @@ curl -fsSL https://raw.githubusercontent.com/reposwarm/reposwarm-cli/main/instal
 
 The installer and `reposwarm upgrade` check the binary against the release's
 `SHA256SUMS` file and refuse to install on a mismatch. Pin a release with
-`curl -fsSL .../install.sh | REPOSWARM_VERSION=1.3.200 sh`; releases before v1.3.192 have no `SHA256SUMS` and
+`curl -fsSL .../install.sh | REPOSWARM_VERSION=<version> sh`; releases before v1.3.192 have no `SHA256SUMS` and
 install only with `REPOSWARM_ALLOW_UNVERIFIED=1` (unchecked).
 
-Or build from source:
+Or build from source (needs Go 1.27 or newer; `go.mod` names the version):
 ```bash
 git clone https://github.com/reposwarm/reposwarm-cli.git
 cd reposwarm-cli
@@ -103,7 +103,7 @@ reposwarm results read my-app     # Read the full report
 ### 🔍 Investigate All Repos
 
 ```bash
-reposwarm investigate --all --parallel 3
+reposwarm investigate --all       # --parallel <n> is accepted and has no effect yet
 reposwarm dashboard               # Live TUI — progress for every repo
 ```
 
@@ -160,7 +160,7 @@ reposwarm logs worker -f
 
 ### 🔧 Fix Missing Environment Variables
 
-When `doctor` tells you env vars are missing:
+When `doctor` tells you env vars are missing on a local install:
 
 ```bash
 # See what's set and what's missing
@@ -176,6 +176,13 @@ reposwarm restart worker --wait
 # Verify it's healthy now
 reposwarm doctor
 ```
+
+This recipe, and the fix loop under "Fix a Stuck Investigation" below, are for a
+local install, where the worker reads `worker.env`. With a remote worker (ECS,
+EKS) the API cannot read the worker's settings: `doctor` and `preflight` judge
+the worker from the API's `/health`, report `Worker env` as `not checked: remote
+worker`, and do not advise `config worker-env set`. Set its variables where the
+worker is deployed.
 
 ### 🔧 Configure LLM Provider
 
@@ -252,7 +259,7 @@ reposwarm config provider setup \
   --non-interactive
 ```
 
-> **How IAM role auth works in Docker:** The worker container runs with `network_mode: host`, sharing the host's network stack. This lets the AWS SDK inside the container transparently access EC2 instance metadata (IMDSv2) or any credentials configured on the host (`~/.aws/`), exactly like it would in ECS Fargate. No credential injection or special configuration needed.
+> **How IAM role auth works in Docker:** The worker container runs with `network_mode: host`, sharing the host's network stack. This lets the AWS SDK inside the container reach EC2 instance metadata (IMDSv2) and so use the instance role, much like a task role in ECS Fargate. No credential injection or special configuration needed. Host networking does not bring in the host's `~/.aws`: that folder reaches the worker only through a read-only mount, made only when the worker's identity needs it and never with `mountAwsDir off` (see [Remote Access via SSH Tunnel](#-remote-access-via-ssh-tunnel)).
 
 #### Using OpenAI, Gemini, or Other Models via LiteLLM
 
@@ -408,7 +415,7 @@ For remote CLI-only setups: removes the binary and config, warns about the serve
 
 ### 🔧 Fix a Stuck Investigation (End-to-End)
 
-The full fix loop — from broken to running in 6 commands:
+The full fix loop on a local install — from broken to running in 6 commands:
 
 ```bash
 reposwarm doctor                  # → finds: ANTHROPIC_API_KEY NOT SET
@@ -713,6 +720,16 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 | `reposwarm prompts show <name>` | View template (`--raw`) |
 | `reposwarm prompts create/update/delete <name>` | Manage prompts |
 | `reposwarm prompts toggle <name>` | Enable/disable |
+| `reposwarm prompts order <name> <position>` | Set execution order (1 or more) |
+| `reposwarm prompts context <name> <text>` | Set prompt context/instructions |
+| `reposwarm prompts versions <name>` | List version history |
+| `reposwarm prompts rollback <name> <version>` | Roll back to a version |
+| `reposwarm prompts types` | List prompt types |
+| `reposwarm prompts export` | Export all prompts as JSON (`-o` file) |
+| `reposwarm prompts import <file>` | Import prompts from a JSON file |
+
+A prompt name that starts with `type_` is refused: the API keeps prompt types
+under those names. `prompts create` without `--order` stores order 999.
 
 ## Global Flags
 
@@ -815,7 +832,7 @@ go vet ./...               # Lint
 go build ./cmd/reposwarm   # Build
 ```
 
-CI: GitHub push → Go 1.24 tests → Cross-compile (darwin/linux × arm64/amd64) → GitHub Release
+CI: GitHub push → tests on the Go version from `go.mod` (1.27) → Cross-compile (darwin/linux × arm64/amd64) → GitHub Release
 
 ## Ecosystem
 
