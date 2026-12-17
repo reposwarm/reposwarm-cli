@@ -573,7 +573,10 @@ when the run completed, else `written`. Warnings go to stderr.
 on a 409, the running one the API names); `wf progress --repo <name> --wait`
 follows the run it finds for that repo. Both exit 0 only when that run
 completed: non-zero when it failed, was terminated or canceled, timed out, or
-could not be read for about a minute.
+could not be read for about a minute. One case differs: when
+`wf progress --repo <name> --json --wait` finds no run for the repo, it prints
+one JSON document, `{"error": "no_workflow", "repo": "<name>"}` (no `event`
+field), and exits 0.
 
 A command that fails under `--json` prints one object on stdout,
 `{"success": false, "error": "...", "status": 404}` (`status` only when the
