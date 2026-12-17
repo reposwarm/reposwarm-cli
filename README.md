@@ -12,7 +12,7 @@ curl -fsSL https://raw.githubusercontent.com/reposwarm/reposwarm-cli/main/instal
 
 The installer and `reposwarm upgrade` check the binary against the release's
 `SHA256SUMS` file and refuse to install on a mismatch. Pin a release with
-`curl -fsSL .../install.sh | REPOSWARM_VERSION=1.3.200 sh`; releases before v1.3.192 have no `SHA256SUMS` and
+`curl -fsSL .../install.sh | REPOSWARM_VERSION=<version> sh`; releases before v1.3.192 have no `SHA256SUMS` and
 install only with `REPOSWARM_ALLOW_UNVERIFIED=1` (unchecked).
 
 Or build from source:
