@@ -792,7 +792,7 @@ Set via `reposwarm config set <key> <value>`:
 | `apiToken` | — | Bearer token |
 | `region` | `us-east-1` | AWS region |
 | `defaultModel` | — (worker's own model) | Model sent with each run. Sent only once you choose one (`config model set`, `config set defaultModel`, `config provider setup --model`); until then the worker uses its own `ANTHROPIC_MODEL`. `config set defaultModel ""` goes back to that |
-| `chunkSize` | `10` | Files per investigation chunk |
+| `chunkSize` | `10` | Display only: `config show` prints it, no run uses it. A chunk size is sent only with `investigate --chunk-size`, and the API ignores it on single-repo runs |
 | `installDir` | `~/.reposwarm` | Local installation directory |
 | `temporalPort` | `7233` | Temporal gRPC port |
 | `temporalUiPort` | `8233` | Temporal UI port |
