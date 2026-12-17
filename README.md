@@ -578,7 +578,7 @@ could not be read for about a minute.
 A command that fails under `--json` prints one object on stdout,
 `{"success": false, "error": "...", "status": 404}` (`status` only when the
 API answered), prints nothing on stderr, and exits 1. If the command had
-already printed its own JSON (a `--wait` stream, `ask`, `services start`),
+already printed its own JSON (a `--wait` stream, `ask`, `start`),
 no second object is added and the error line goes to stderr as before.
 
 A mistyped subcommand under any command group (`reposwarm config server-show`,
