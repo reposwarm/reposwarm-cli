@@ -671,7 +671,7 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 |---------|-------------|
 | `reposwarm investigate <repo>` | Start investigation (pre-flight auto-runs); `--wait` follows that run by its id, exit 0 only if it completed |
 | | `--force` skip pre-flight, `--replace` terminate existing, `--dry-run` |
-| `reposwarm investigate --all` | All enabled repos (`--parallel`) |
+| `reposwarm investigate --all` | All enabled repos (`--parallel` is accepted and has no effect yet) |
 | `reposwarm wf list` | List recent workflows (`--limit`) |
 | `reposwarm wf status <id>` | Workflow details (`-v` for activities + worker attribution) |
 | `reposwarm wf history <id>` | Temporal event timeline (`--filter`, `--limit`) |
