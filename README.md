@@ -569,6 +569,12 @@ returned (or, on a 409, the running one the API names) and exits 0 only when
 that run completed: non-zero when it failed, was terminated or canceled, timed
 out, or could not be read for about a minute.
 
+A command that fails under `--json` prints one object on stdout,
+`{"success": false, "error": "...", "status": 404}` (`status` only when the
+API answered), prints nothing on stderr, and exits 1. If the command had
+already printed its own JSON (a `--wait` stream, `ask`, `services start`),
+no second object is added and the error line goes to stderr as before.
+
 ```bash
 # Check system health programmatically
 reposwarm doctor --json | jq '.checks[] | select(.status=="fail")'

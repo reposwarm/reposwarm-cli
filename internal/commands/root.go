@@ -3,6 +3,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
@@ -152,14 +153,31 @@ func ctx() context.Context {
 func Execute(version string) {
 	root := NewRootCmd(version)
 	if err := root.Execute(); err != nil {
-		msg := err.Error()
-		// Friendly arg errors (from friendlyExactArgs etc.) start with 💡
-		// Print them directly to stderr without an extra ERROR prefix
-		if len(msg) > 0 && msg[0] == 0xF0 { // UTF-8 start of emoji
-			fmt.Fprintln(os.Stderr, msg)
-		} else {
-			output.F.Error(msg)
-		}
+		printError(err)
 		os.Exit(1)
+	}
+}
+
+// printError reports a failed command. With --json it prints one object,
+// {"success": false, "error": ..., "status": <HTTP code when the API
+// answered>}, on stdout like the commands' own JSON error answers, unless
+// the command already printed its own JSON there.
+func printError(err error) {
+	msg := err.Error()
+	if flagJSON && !output.JSONWritten {
+		out := map[string]any{"success": false, "error": msg}
+		var he *api.HTTPError
+		if errors.As(err, &he) {
+			out["status"] = he.StatusCode
+		}
+		_ = output.JSONLine(out)
+		return
+	}
+	// Friendly arg errors (from friendlyExactArgs etc.) start with 💡
+	// Print them directly to stderr without an extra ERROR prefix
+	if len(msg) > 0 && msg[0] == 0xF0 { // UTF-8 start of emoji
+		fmt.Fprintln(os.Stderr, msg)
+	} else {
+		output.F.Error(msg)
 	}
 }

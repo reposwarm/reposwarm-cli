@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -402,6 +403,15 @@ func RedactURL(raw string) string {
 		return raw
 	}
 	return u.Redacted()
+}
+
+// urlInText finds scheme://... runs in free text (Go regexp: linear time).
+var urlInText = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+`)
+
+// RedactURLsIn applies RedactURL to every URL inside text, such as an API
+// error message, so a password in one is not printed.
+func RedactURLsIn(text string) string {
+	return urlInText.ReplaceAllStringFunc(text, RedactURL)
 }
 
 // MaskedToken returns a token with most characters replaced by *.

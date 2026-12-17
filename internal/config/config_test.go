@@ -123,3 +123,18 @@ func TestValidKeys(t *testing.T) {
 		t.Error("ValidKeys should not be empty")
 	}
 }
+
+func TestRedactURLsIn(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{"no url here", "no url here"},
+		{"clone https://u:pw@github.com/x failed", "clone https://u:xxxxx@github.com/x failed"},
+		{"a git://u:p1@h/x and ssh://v:p2@h2/y", "a git://u:xxxxx@h/x and ssh://v:xxxxx@h2/y"},
+		{`"https://u:pw@h/"`, `"https://u:xxxxx@h/"`},
+		{"https://h/x no password", "https://h/x no password"},
+	}
+	for _, tt := range tests {
+		if got := RedactURLsIn(tt.in); got != tt.want {
+			t.Errorf("RedactURLsIn(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}

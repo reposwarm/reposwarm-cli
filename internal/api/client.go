@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/reposwarm/reposwarm-cli/internal/config"
@@ -51,20 +53,48 @@ func (e *HTTPError) Error() string { return e.msg }
 
 func newHTTPError(code int, path string, body []byte) *HTTPError {
 	e := &HTTPError{StatusCode: code, Body: body}
+	text := ""
+	var apiErr apiResponse
+	if json.Unmarshal(body, &apiErr) == nil && apiErr.Error != "" {
+		text = safeText(apiErr.Error)
+	}
 	switch code {
 	case 401:
-		e.msg = "authentication failed (401): run 'reposwarm config init' to update your token"
-	case 404:
-		e.msg = fmt.Sprintf("not found (404): %s", output.SafeText(path))
-	default:
-		text := string(body)
-		var apiErr apiResponse
-		if json.Unmarshal(body, &apiErr) == nil && apiErr.Error != "" {
-			text = apiErr.Error
+		if text != "" {
+			text += ": "
 		}
-		e.msg = fmt.Sprintf("API error (%d): %s", code, output.SafeText(text))
+		e.msg = "authentication failed (401): " + text + "run 'reposwarm config init' to update your token"
+	case 404:
+		e.msg = "not found (404): " + shownPath(path)
+		// The API's own reason ("Prompt not found"), unless it only repeats the status.
+		if text != "" && !strings.EqualFold(text, "not found") {
+			e.msg = fmt.Sprintf("not found (404): %s (%s)", text, shownPath(path))
+		}
+	default:
+		if text == "" {
+			text = safeText(string(body))
+		}
+		e.msg = fmt.Sprintf("API error (%d): %s", code, text)
 	}
 	return e
+}
+
+// safeText is API text made safe to print: no control codes and no URL
+// password.
+func safeText(s string) string {
+	return config.RedactURLsIn(output.SafeText(s))
+}
+
+// shownPath is path as sent, or decoded and redacted when the decoded form
+// holds a URL password (a name such as "https://u:pw@host/x" is sent with
+// only its slashes encoded).
+func shownPath(path string) string {
+	if dec, err := url.PathUnescape(path); err == nil {
+		if red := safeText(dec); red != output.SafeText(dec) {
+			return red
+		}
+	}
+	return output.SafeText(path)
 }
 
 // Get performs a GET request and unmarshals the response data.
