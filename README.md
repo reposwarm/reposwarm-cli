@@ -560,14 +560,20 @@ reposwarm url all
 
 Every command supports `--json` for structured output and `--for-agent` for plain text:
 
-`--json` prints one JSON document. The one stream is `investigate --json --wait`
-(single repo or `--all`): it prints [JSON Lines](https://jsonlines.org/), one
-compact object per line, with an `event` field (`step_complete`, `workflow_done`,
-`workflow_lost`; with `--all` also `start_failed` and a last `all_done`).
-Warnings go to stderr. `--wait` follows the run by the workflow id the start
-returned (or, on a 409, the running one the API names) and exits 0 only when
-that run completed: non-zero when it failed, was terminated or canceled, timed
-out, or could not be read for about a minute.
+`--json` prints one JSON document. Two commands stream instead:
+`investigate --json --wait` (single repo or `--all`) and
+`wf progress --repo <name> --json --wait`. They print
+[JSON Lines](https://jsonlines.org/), one compact object per line, with an
+`event` field (`step_complete`, `workflow_done`, `workflow_lost`; with
+`investigate --all` also `start_failed` and a last `all_done`). In
+`workflow_done`, `written` is the sections this run wrote, `kept` the ones an
+earlier run wrote and this one reused, and `completed` is `written` + `kept`
+when the run completed, else `written`. Warnings go to stderr.
+`investigate --wait` follows the run by the workflow id the start returned (or,
+on a 409, the running one the API names); `wf progress --repo <name> --wait`
+follows the run it finds for that repo. Both exit 0 only when that run
+completed: non-zero when it failed, was terminated or canceled, timed out, or
+could not be read for about a minute.
 
 A command that fails under `--json` prints one object on stdout,
 `{"success": false, "error": "...", "status": 404}` (`status` only when the
