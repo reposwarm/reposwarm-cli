@@ -816,7 +816,7 @@ go vet ./...               # Lint
 go build ./cmd/reposwarm   # Build
 ```
 
-CI: GitHub push → Go 1.24 tests → Cross-compile (darwin/linux × arm64/amd64) → GitHub Release
+CI: GitHub push → tests on the Go version from `go.mod` (1.27) → Cross-compile (darwin/linux × arm64/amd64) → GitHub Release
 
 ## Ecosystem
 
