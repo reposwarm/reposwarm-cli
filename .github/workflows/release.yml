@@ -16,7 +16,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Full history and tags: the changelog step runs git log from the
+      # previous release's tag.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-go@v5
         with:
@@ -48,8 +52,10 @@ jobs:
       - name: Generate changelog
         id: changelog
         run: |
-          PREV_TAG=$(gh release list --limit 2 --json tagName -q '.[1].tagName' 2>/dev/null || echo "")
           VERSION="${{ steps.version.outputs.version }}"
+          # The newest release is the previous one: this version's release is
+          # made in the next step. On a re-run it exists already, so skip it.
+          PREV_TAG=$(gh release list --limit 2 --json tagName -q "map(.tagName | select(. != \"v${VERSION}\")) | .[0] // \"\"" 2>/dev/null || echo "")
           if [ -n "$PREV_TAG" ]; then
             CHANGES=$(git log ${PREV_TAG}..HEAD --pretty=format:"• %s" --no-merges | head -30)
           else

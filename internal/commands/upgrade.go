@@ -560,7 +560,7 @@ func getChangelog(oldVersion, newVersion string) ([]string, error) {
 			continue
 		}
 		// Include bullet points
-		if len(trimmed) > 0 && (trimmed[0] == '-' || trimmed[0] == '*' || (len(trimmed) >= 3 && trimmed[:3] == "• ")) {
+		if len(trimmed) > 0 && (trimmed[0] == '-' || trimmed[0] == '*' || strings.HasPrefix(trimmed, "•")) {
 			changes = append(changes, trimmed)
 		}
 	}
