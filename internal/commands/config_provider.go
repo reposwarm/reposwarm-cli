@@ -560,7 +560,11 @@ func newProviderSetCmd() *cobra.Command {
 				cfg.ProviderConfig.AWSRegion = setRegion
 			}
 			if setAuthMethod != "" {
-				cfg.ProviderConfig.BedrockAuth = config.BedrockAuthMethod(setAuthMethod)
+				auth, err := config.ParseBedrockAuth(setAuthMethod)
+				if err != nil {
+					return err
+				}
+				cfg.ProviderConfig.BedrockAuth = auth
 			}
 
 			// Re-resolve default model for new provider
@@ -740,7 +744,7 @@ func newProviderSetCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&checkFlag, "check", false, "Run inference health check after switching")
 	cmd.Flags().StringVar(&setRegion, "region", "", "AWS region (for bedrock)")
-	cmd.Flags().StringVar(&setAuthMethod, "auth-method", "", "Auth method: iam-role, long-term-keys, profile, sso, api-key")
+	cmd.Flags().StringVar(&setAuthMethod, "auth-method", "", "Auth method: iam-role, access-keys, profile, sso, api-keys")
 	cmd.Flags().StringVar(&setAuthMethod, "auth", "", "Auth method (alias for --auth-method)")
 	cmd.Flags().MarkHidden("auth") // Hide from main help to avoid clutter; still works
 	cmd.Flags().StringVar(&setModel, "model", "", "Model alias or full ID")
