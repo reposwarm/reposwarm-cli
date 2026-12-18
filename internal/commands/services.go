@@ -409,13 +409,15 @@ Examples:
 						if err := client.Post(ctx(), "/services/"+svc+"/stop", nil, &resp); err == nil {
 							status, _ := resp["status"].(string)
 							result["status"] = status
+							if status == "stopped" {
+								stoppedCount++
+							}
 
 							if flagJSON {
 								results = append(results, result)
 							} else {
 								if status == "stopped" {
 									output.Successf("%s stopped", svc)
-									stoppedCount++
 								} else if status == "not_found" {
 									output.F.Info(fmt.Sprintf("%s is not running", svc))
 								} else {
