@@ -28,13 +28,16 @@ const (
 )
 
 // ParseBedrockAuth checks an auth method a user typed. It gives the method
-// to store, or an error for a name that is not one. The old name
-// "long-term-keys" is stored as "access-keys", the name the worker env
-// table (providers.json) knows.
+// to store, or an error for a name that is not one. The two old names the
+// help once gave are stored under the names the worker env table
+// (providers.json) knows: "long-term-keys" as "access-keys", "api-key" as
+// "api-keys".
 func ParseBedrockAuth(value string) (BedrockAuthMethod, error) {
 	switch method := BedrockAuthMethod(value); method {
 	case BedrockAuthLongTermKeys:
 		return BedrockAuthAccessKeys, nil
+	case "api-key":
+		return BedrockAuthAPIKeys, nil
 	case BedrockAuthIAMRole, BedrockAuthAccessKeys, BedrockAuthProfile, BedrockAuthSSO, BedrockAuthAPIKeys:
 		return method, nil
 	}
