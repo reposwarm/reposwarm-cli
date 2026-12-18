@@ -21,7 +21,7 @@ func TestProviderSetChecksAuthMethod(t *testing.T) {
 		{"sso", "sso"},
 		{"api-keys", "api-keys"},
 		{"long-term-keys", "access-keys"}, // old name for access-keys
-		{"api-key", ""},                   // the old help text named this one
+		{"api-key", "api-keys"},           // the old help text named this one
 		{"nonsense", ""},
 	}
 	for _, tc := range tests {
