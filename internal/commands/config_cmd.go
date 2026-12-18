@@ -227,7 +227,9 @@ func newConfigSetCmd() *cobra.Command {
 		Short: "Set a configuration value",
 		Args:  friendlyExactArgs(2, "reposwarm config set <key> <value>\n\nExample:\n  reposwarm config set apiUrl http://localhost:3000"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := config.Load()
+			// The file as it is on disk: REPOSWARM_API_URL and
+			// REPOSWARM_API_TOKEN are for one run and must not be saved.
+			cfg, err := config.LoadFile()
 			if err != nil {
 				return err
 			}

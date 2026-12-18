@@ -232,7 +232,20 @@ func ConfigPath() (string, error) {
 
 // Load reads config from disk, falling back to defaults.
 // Environment variables REPOSWARM_API_URL and REPOSWARM_API_TOKEN override file values.
+// The result is for use in this run. To change the file, use LoadFile.
 func Load() (*Config, error) {
+	cfg, err := LoadFile()
+	if err != nil {
+		return nil, err
+	}
+	applyEnvOverrides(cfg)
+	return cfg, nil
+}
+
+// LoadFile reads config from disk, falling back to defaults, without the
+// environment overrides. Use it to change a key and Save: an override is
+// for one run and must not end up in the file.
+func LoadFile() (*Config, error) {
 	cfg := DefaultConfig()
 
 	path, err := ConfigPath()
@@ -243,7 +256,6 @@ func Load() (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			applyEnvOverrides(cfg)
 			return cfg, nil
 		}
 		return nil, fmt.Errorf("reading config: %w", err)
@@ -253,7 +265,6 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
 
-	applyEnvOverrides(cfg)
 	return cfg, nil
 }
 
