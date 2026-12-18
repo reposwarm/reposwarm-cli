@@ -3,6 +3,7 @@ package commands
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -55,6 +56,12 @@ func watchSingle(client *api.Client, workflowID string, interval int) error {
 			if errors.Is(err, api.ErrRefused) {
 				return err
 			}
+			// The API does not know this id, so it never will: stop.
+			// Any other failure (an outage, a 500) may pass: keep polling.
+			var he *api.HTTPError
+			if errors.As(err, &he) && he.StatusCode == http.StatusNotFound {
+				return err
+			}
 			F.Error(fmt.Sprintf("Poll failed: %s", err))
 			time.Sleep(time.Duration(interval) * time.Second)
 			continue
@@ -66,8 +73,7 @@ func watchSingle(client *api.Client, workflowID string, interval int) error {
 			lastStatus = wf.Status
 		}
 
-		lower := strings.ToLower(wf.Status)
-		if lower == "completed" || lower == "failed" || lower == "terminated" || lower == "timed_out" || lower == "cancelled" {
+		if runFinished(wf.Status) {
 			F.Println()
 			F.Success(fmt.Sprintf("Workflow finished: %s", wf.Status))
 			return nil
