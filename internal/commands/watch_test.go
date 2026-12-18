@@ -67,8 +67,8 @@ func TestWatchSingleStopsOnUnknownID(t *testing.T) {
 	}
 }
 
-// Continued_as_new is the same run under a new run id, and a 500 can pass:
-// the watch goes on through both and ends when the run completes.
+// Continued_as_new is the same run under a new run id, and a 500 or a 401
+// can pass: the watch goes on through them and ends when the run completes.
 func TestWatchSingleKeepsWatching(t *testing.T) {
 	polls, err, ended := watchOne(t, func(poll int) (int, map[string]any) {
 		switch poll {
@@ -76,10 +76,12 @@ func TestWatchSingleKeepsWatching(t *testing.T) {
 			return runWithStatus("Continued_as_new")
 		case 2:
 			return 500, map[string]any{"error": "boom"}
+		case 3:
+			return 401, map[string]any{"error": "unauthorized"}
 		}
 		return runWithStatus("Completed")
 	})
-	if !ended || err != nil || polls != 3 {
-		t.Fatalf("ended %v after %d polls, error %v; want the end at poll 3", ended, polls, err)
+	if !ended || err != nil || polls != 4 {
+		t.Fatalf("ended %v after %d polls, error %v; want the end at poll 4", ended, polls, err)
 	}
 }

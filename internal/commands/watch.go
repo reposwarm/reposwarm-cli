@@ -56,7 +56,8 @@ func watchSingle(client *api.Client, workflowID string, interval int) error {
 			if errors.Is(err, api.ErrRefused) {
 				return err
 			}
-			// The API does not know this id, so it never will: stop.
+			// A 404: the API does not know this id (or this path), and
+			// polling again will not change that: stop.
 			// Any other failure (an outage, a 500) may pass: keep polling.
 			var he *api.HTTPError
 			if errors.As(err, &he) && he.StatusCode == http.StatusNotFound {
