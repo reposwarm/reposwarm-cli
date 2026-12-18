@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/reposwarm/reposwarm-cli/internal/bootstrap"
@@ -82,6 +83,8 @@ If no service is specified, shows logs from all services.`,
 			}
 
 			// Non-follow: single fetch
+			readCount := 0
+			var lastErr error
 			for _, svc := range services {
 				var resp struct {
 					Service string   `json:"service"`
@@ -94,8 +97,10 @@ If no service is specified, shows logs from all services.`,
 					if !flagJSON {
 						output.F.Warning(fmt.Sprintf("Error reading %s logs: %v", svc, err))
 					}
+					lastErr = err
 					continue
 				}
+				readCount++
 
 				if flagJSON {
 					output.JSON(resp)
@@ -113,6 +118,11 @@ If no service is specified, shows logs from all services.`,
 				output.F.Println()
 			}
 
+			// Some services may be down while others answer; that is not a
+			// failure. Not one answer is.
+			if readCount == 0 {
+				return fmt.Errorf("no logs could be read (%s): %w", strings.Join(services, ", "), lastErr)
+			}
 			return nil
 		},
 	}

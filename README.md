@@ -590,7 +590,7 @@ field), and exits 0.
 A command that fails under `--json` prints one object on stdout,
 `{"success": false, "error": "...", "status": 404}` (`status` only when the
 API answered), prints nothing on stderr, and exits 1. If the command had
-already printed its own JSON (a `--wait` stream, `ask`, `start`),
+already printed its own JSON (a `--wait` stream, `ask`, `start`, a failed `status`),
 no second object is added and the error line goes to stderr as before.
 
 A mistyped subcommand under any command group (`reposwarm config server-show`,
