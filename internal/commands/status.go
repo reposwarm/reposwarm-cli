@@ -25,14 +25,15 @@ func newStatusCmd() *cobra.Command {
 			latency := time.Since(start)
 
 			if err != nil {
+				// Scripts read "connected" from this object, so keep printing
+				// it; the returned error then makes the exit code 1.
 				if flagJSON {
-					return output.JSON(map[string]any{
+					_ = output.JSON(map[string]any{
 						"connected": false,
 						"error":     err.Error(),
 					})
 				}
-				output.F.Error(fmt.Sprintf("Connection failed: %s", err))
-				return nil
+				return err
 			}
 
 			cfg, _ := config.Load()
