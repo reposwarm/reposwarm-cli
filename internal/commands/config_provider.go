@@ -63,7 +63,7 @@ Examples:
   reposwarm config provider setup --provider bedrock --region us-east-1 --model opus --pin
   reposwarm config provider setup --provider litellm --proxy-url https://my-proxy.example.com --model sonnet`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := config.Load()
+			cfg, err := config.LoadFile() // saved below: no env overrides
 			if err != nil {
 				return err
 			}
@@ -547,7 +547,7 @@ func newProviderSetCmd() *cobra.Command {
 				return fmt.Errorf("unknown provider: %s (valid: %s)", provider, strings.Join(config.ValidProviders(), ", "))
 			}
 
-			cfg, err := config.Load()
+			cfg, err := config.LoadFile() // saved below: no env overrides
 			if err != nil {
 				return err
 			}

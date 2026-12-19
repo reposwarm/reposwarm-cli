@@ -39,7 +39,7 @@ Examples:
   reposwarm config model set sonnet --sync`,
 		Args: friendlyExactArgs(1, "reposwarm config model set <alias|model-id>\n\nAliases: sonnet, opus, haiku, fable, sonnet-4.6, opus-4.6\n\nExample:\n  reposwarm config model set opus"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := config.Load()
+			cfg, err := config.LoadFile() // saved below: no env overrides
 			if err != nil {
 				return err
 			}
@@ -282,7 +282,7 @@ change behavior. Pinning locks each alias to a specific version.
 This is especially important for Bedrock, where model IDs include
 version suffixes.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := config.Load()
+			cfg, err := config.LoadFile() // saved below: no env overrides
 			if err != nil {
 				return err
 			}
