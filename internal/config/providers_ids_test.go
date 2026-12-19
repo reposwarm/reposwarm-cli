@@ -9,7 +9,7 @@ import (
 )
 
 // embeddedProvidersSHA256 pins the embedded providers.json to reposwarm-api's
-// src/providers.json (main 1b26df0). The two files are byte-identical.
+// src/providers.json (main d414faf). The two files are byte-identical.
 //
 // To refresh after the API bundle changes:
 //
