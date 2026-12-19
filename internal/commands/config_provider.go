@@ -567,6 +567,13 @@ func newProviderSetCmd() *cobra.Command {
 				cfg.ProviderConfig.BedrockAuth = auth
 			}
 
+			// Pins hold the old provider's model IDs. They are dropped below;
+			// after a switch they must not pick the model either.
+			pins := cfg.ProviderConfig.ModelPins
+			if config.Provider(provider) != oldProvider {
+				pins = nil
+			}
+
 			// Re-resolve default model for new provider
 			if setModel != "" {
 				// User explicitly set a model — resolve it
@@ -574,7 +581,7 @@ func newProviderSetCmd() *cobra.Command {
 				if err != nil {
 					return fmt.Errorf("%w (aliases: %s)", err, aliasList())
 				}
-				cfg.DefaultModel = config.ResolveModel(input, config.Provider(provider), cfg.ProviderConfig.ModelPins)
+				cfg.DefaultModel = config.ResolveModel(input, config.Provider(provider), pins)
 				cfg.ModelChosen = true
 				if reason := config.RetiredModelReason(cfg.DefaultModel); reason != "" {
 					return fmt.Errorf("model %s (aliases: %s)", reason, aliasList())
@@ -584,11 +591,11 @@ func newProviderSetCmd() *cobra.Command {
 					switch oldProvider {
 					case config.ProviderBedrock:
 						if cfg.DefaultModel == a.Bedrock {
-							cfg.DefaultModel = config.ResolveModel(a.Alias, config.Provider(provider), cfg.ProviderConfig.ModelPins)
+							cfg.DefaultModel = config.ResolveModel(a.Alias, config.Provider(provider), pins)
 						}
 					default:
 						if cfg.DefaultModel == a.Anthropic {
-							cfg.DefaultModel = config.ResolveModel(a.Alias, config.Provider(provider), cfg.ProviderConfig.ModelPins)
+							cfg.DefaultModel = config.ResolveModel(a.Alias, config.Provider(provider), pins)
 						}
 					}
 				}
