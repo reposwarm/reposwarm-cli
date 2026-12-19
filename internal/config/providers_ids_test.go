@@ -9,7 +9,7 @@ import (
 )
 
 // embeddedProvidersSHA256 pins the embedded providers.json to reposwarm-api's
-// src/providers.json (main 1b26df0). The two files are byte-identical.
+// src/providers.json (main d414faf). The two files are byte-identical.
 //
 // To refresh after the API bundle changes:
 //
@@ -18,7 +18,7 @@ import (
 //	sha256sum internal/config/providers.json   # paste the hash below
 //
 // then update knownGoodModels to match the new table.
-const embeddedProvidersSHA256 = "21a0ff83a481187391da380de5996ee8830a31587de23aaecbe961f0f99c5610"
+const embeddedProvidersSHA256 = "0c0ddc302cfedf7b26643be3536b52f02b333874c6035b2cc25a885aabff9810"
 
 // knownGoodModels is the agreed model table, per provider: alias -> ID. Every
 // ID is accepted by the worker's validator (reposwarm/reposwarm src/model_ids.py).
