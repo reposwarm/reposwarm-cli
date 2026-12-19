@@ -39,7 +39,7 @@ func newConfigGitSetupCmd() *cobra.Command {
 		Use:   "setup",
 		Short: "Interactive git provider setup",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := config.Load()
+			cfg, err := config.LoadFile() // saved below: no env overrides
 			if err != nil {
 				return fmt.Errorf("loading config: %w", err)
 			}
@@ -183,7 +183,7 @@ func newConfigGitSetCmd() *cobra.Command {
 		Short: "Set git provider (github, codecommit, gitlab, azure, bitbucket)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := config.Load()
+			cfg, err := config.LoadFile() // saved below: no env overrides
 			if err != nil {
 				return fmt.Errorf("loading config: %w", err)
 			}
