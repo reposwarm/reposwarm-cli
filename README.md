@@ -802,7 +802,7 @@ Set via `config git set <provider>` — determines which credentials are require
 | `GITLAB_TOKEN` | GitLab | Personal/project access token |
 | `GITLAB_URL` | GitLab | Instance URL (optional, default: gitlab.com) |
 | `AZURE_DEVOPS_PAT` | Azure DevOps | Personal access token |
-| `AZURE_DEVOPS_ORG` | Azure DevOps | Organization URL |
+| `AZURE_DEVOPS_ORG` | Azure DevOps | Organization name (for example `myorg`) |
 | `BITBUCKET_USERNAME` | Bitbucket | Bitbucket username |
 | `BITBUCKET_APP_PASSWORD` | Bitbucket | App password |
 | `AWS_REGION` | CodeCommit | AWS region (uses IAM for auth) |
@@ -872,7 +872,7 @@ CI: GitHub push → tests on the Go version from `go.mod` (1.27) → Cross-compi
 | **reposwarm-cli** (this repo) | — (binary install) |
 | [reposwarm-askbox](https://github.com/reposwarm/reposwarm-askbox) | `ghcr.io/reposwarm/askbox:latest` |
 
-All Docker images are multi-arch (`linux/amd64` + `linux/arm64`), published automatically on every push to `main`.
+All Docker images are multi-arch (`linux/amd64` + `linux/arm64`), published automatically on every push to `main` that changes code (a change to docs alone publishes nothing).
 
 ## License
 
