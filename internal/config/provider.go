@@ -28,12 +28,13 @@ const (
 )
 
 // ParseBedrockAuth checks an auth method a user typed. It gives the method
-// to store, or an error for a name that is not one. The two old names the
-// help once gave are stored under the names the worker env table
+// to store, or an error for a name that is not one. Letter case and outer
+// blanks do not count: "IAM-ROLE" is stored as "iam-role". The two old names
+// the help once gave are stored under the names the worker env table
 // (providers.json) knows: "long-term-keys" as "access-keys", "api-key" as
 // "api-keys".
 func ParseBedrockAuth(value string) (BedrockAuthMethod, error) {
-	switch method := BedrockAuthMethod(value); method {
+	switch method := BedrockAuthMethod(strings.ToLower(strings.TrimSpace(value))); method {
 	case BedrockAuthLongTermKeys:
 		return BedrockAuthAccessKeys, nil
 	case "api-key":
