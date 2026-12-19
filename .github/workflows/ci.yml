@@ -26,7 +26,7 @@ jobs:
 
       # The real-boto3 rows in internal/bootstrap fail (not skip) on Actions
       # without this. Versions match the worker's uv.lock.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
