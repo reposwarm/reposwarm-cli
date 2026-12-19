@@ -37,3 +37,20 @@ func TestProviderSetIgnoresPinsOfTheOldProvider(t *testing.T) {
 		})
 	}
 }
+
+// With the same provider the pins are still the right ones: `provider set`
+// resolves through them as before.
+func TestProviderSetKeepsPinsOfTheSameProvider(t *testing.T) {
+	newRecordingServer(t, 200, map[string]any{
+		"providerConfig": map[string]any{
+			"provider":  "bedrock",
+			"modelPins": map[string]string{"sonnet": "my-pinned-id"},
+		},
+	})
+	if _, err := runCmd(t, "config", "provider", "set", "bedrock", "--model", "sonnet"); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadTestConfig(t).DefaultModel; got != "my-pinned-id" {
+		t.Errorf("saved defaultModel = %q, want the pinned ID", got)
+	}
+}
