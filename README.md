@@ -802,7 +802,7 @@ Set via `config git set <provider>` — determines which credentials are require
 | `GITLAB_TOKEN` | GitLab | Personal/project access token |
 | `GITLAB_URL` | GitLab | Instance URL (optional, default: gitlab.com) |
 | `AZURE_DEVOPS_PAT` | Azure DevOps | Personal access token |
-| `AZURE_DEVOPS_ORG` | Azure DevOps | Organization URL |
+| `AZURE_DEVOPS_ORG` | Azure DevOps | Organization name (for example `myorg`) |
 | `BITBUCKET_USERNAME` | Bitbucket | Bitbucket username |
 | `BITBUCKET_APP_PASSWORD` | Bitbucket | App password |
 | `AWS_REGION` | CodeCommit | AWS region (uses IAM for auth) |
