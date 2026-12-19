@@ -23,6 +23,13 @@ func TestProviderSetupChecksAuthMethod(t *testing.T) {
 		{"api-keys", "api-keys"},
 		{"long-term-keys", "access-keys"}, // old name for access-keys
 		{"api-key", "api-keys"},           // old help word of `provider set`
+		// Any letter case and outer blanks are taken; the stored name is
+		// always the lower-case one.
+		{"IAM-ROLE", "iam-role"},
+		{" iam-role ", "iam-role"},
+		{"Access-Keys", "access-keys"},
+		{"API-KEY", "api-keys"},
+		{"LONG-TERM-KEYS", "access-keys"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.value, func(t *testing.T) {
@@ -44,28 +51,32 @@ func TestProviderSetupChecksAuthMethod(t *testing.T) {
 // A name that is no auth method is refused before anything is sent to the
 // worker or saved.
 func TestProviderSetupRefusesUnknownAuthMethod(t *testing.T) {
-	rs := newRecordingServer(t, 200, nil)
-	path := filepath.Join(os.Getenv("HOME"), ".reposwarm", "config.json")
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	for _, value := range []string{"nonsense", "IAM ROLE"} {
+		t.Run(value, func(t *testing.T) {
+			rs := newRecordingServer(t, 200, nil)
+			path := filepath.Join(os.Getenv("HOME"), ".reposwarm", "config.json")
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	_, err = runCmd(t, "config", "provider", "setup", "--non-interactive",
-		"--provider", "bedrock", "--auth-method", "nonsense")
+			_, err = runCmd(t, "config", "provider", "setup", "--non-interactive",
+				"--provider", "bedrock", "--auth-method", value)
 
-	if err == nil || !strings.Contains(err.Error(), "nonsense") {
-		t.Errorf("error = %v, want one that names \"nonsense\"", err)
-	}
-	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(after) != string(before) {
-		t.Errorf("the config file changed:\n%s", after)
-	}
-	if len(rs.puts) != 0 {
-		t.Errorf("worker env was written: %v", rs.puts)
+			if err == nil || !strings.Contains(err.Error(), value) {
+				t.Errorf("error = %v, want one that names %q", err, value)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(after) != string(before) {
+				t.Errorf("the config file changed:\n%s", after)
+			}
+			if len(rs.puts) != 0 {
+				t.Errorf("worker env was written: %v", rs.puts)
+			}
+		})
 	}
 }
 
@@ -79,6 +90,8 @@ func TestProviderSetupSendsKeysForOldAuthNames(t *testing.T) {
 		{"api-key", []string{"--auth-method", "api-key", "--bedrock-key", "bk"},
 			[]string{"AWS_BEARER_TOKEN_BEDROCK"}},
 		{"long-term-keys", []string{"--auth-method", "long-term-keys", "--aws-key", "AKIAX", "--aws-secret", "s"},
+			[]string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}},
+		{"ACCESS-KEYS", []string{"--auth-method", "ACCESS-KEYS", "--aws-key", "AKIAX", "--aws-secret", "s"},
 			[]string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}},
 	}
 	for _, tc := range tests {
