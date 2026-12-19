@@ -75,6 +75,15 @@ Examples:
 			proxyKey := proxyKeyFlag
 			pin := pinFlag
 			authMethod := authMethodFlag
+			if authMethod != "" {
+				// Check the name before any prompt, send or save, and use the
+				// stored name ("api-key" is "api-keys") from here on.
+				parsed, err := config.ParseBedrockAuth(authMethod)
+				if err != nil {
+					return err
+				}
+				authMethod = string(parsed)
+			}
 			awsProfile := awsProfileFlag
 			awsKey := awsKeyFlag
 			awsSecret := awsSecretFlag
@@ -487,7 +496,7 @@ Examples:
 	cmd.Flags().StringVar(&proxyKeyFlag, "proxy-key", "", "LiteLLM proxy API key")
 	cmd.Flags().BoolVar(&pinFlag, "pin", false, "Pin model versions")
 	cmd.Flags().BoolVar(&nonInterFlag, "non-interactive", false, "Skip prompts")
-	cmd.Flags().StringVar(&authMethodFlag, "auth-method", "", "Bedrock auth method (iam-role|access-keys|profile|api-keys)")
+	cmd.Flags().StringVar(&authMethodFlag, "auth-method", "", "Bedrock auth method (iam-role|access-keys|profile|sso|api-keys)")
 	cmd.Flags().StringVar(&authMethodFlag, "auth", "", "Bedrock auth method (alias for --auth-method)")
 	cmd.Flags().MarkHidden("auth")
 	cmd.Flags().StringVar(&awsProfileFlag, "aws-profile", "", "AWS profile name (for profile auth)")

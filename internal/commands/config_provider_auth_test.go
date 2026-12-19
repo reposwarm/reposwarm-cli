@@ -22,7 +22,15 @@ func TestProviderSetChecksAuthMethod(t *testing.T) {
 		{"api-keys", "api-keys"},
 		{"long-term-keys", "access-keys"}, // old name for access-keys
 		{"api-key", "api-keys"},           // the old help text named this one
+		// Any letter case and outer blanks are taken; the stored name is
+		// always the lower-case one.
+		{"IAM-ROLE", "iam-role"},
+		{" iam-role ", "iam-role"},
+		{"Access-Keys", "access-keys"},
+		{"API-KEY", "api-keys"},
+		{"LONG-TERM-KEYS", "access-keys"},
 		{"nonsense", ""},
+		{"IAM ROLE", ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.value, func(t *testing.T) {
