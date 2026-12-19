@@ -39,7 +39,12 @@ func resolveInstallDir(cfg *config.Config) (string, error) {
 		}
 		if bootstrap.IsLocalInstall(candidate) || bootstrap.IsDockerInstall(candidate) {
 			cfg.InstallDir = candidate
-			_ = config.Save(cfg)
+			// cfg may hold env overrides, which are for this run only:
+			// save the new dir in a copy read from the file.
+			if fileCfg, err := config.LoadFile(); err == nil {
+				fileCfg.InstallDir = candidate
+				_ = config.Save(fileCfg)
+			}
 			return candidate, nil
 		}
 	}
