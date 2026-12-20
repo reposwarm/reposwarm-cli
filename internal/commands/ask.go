@@ -66,23 +66,6 @@ Examples:
 		RunE: func(cmd *cobra.Command, args []string) error {
 			question := strings.Join(args, " ")
 
-			// Check if standalone ask CLI is installed — prefer it for all queries
-			// (only for non-arch queries; arch mode uses internal implementation)
-			if !archFlag {
-				askPath, askErr := exec.LookPath("ask")
-				if askErr == nil {
-					// ask CLI found — forward to it
-					if !flagJSON && !flagAgent {
-						fmt.Fprintf(os.Stderr, "💡 Forwarding to ask CLI — you can use it directly next time: ask %q\n\n", question)
-					}
-					askCmd := exec.Command(askPath, question)
-					askCmd.Stdout = os.Stdout
-					askCmd.Stderr = os.Stderr
-					askCmd.Stdin = os.Stdin
-					return askCmd.Run()
-				}
-			}
-
 			if archFlag {
 				// Deprecation notice
 				if !flagJSON && !flagAgent {
@@ -123,6 +106,17 @@ Examples:
 			if err != nil {
 				// API unreachable and no ask CLI — offer to install
 				if !flagJSON && !flagAgent {
+					// No API to ask. An installed ask CLI can still answer a
+					// person; it knows nothing of --json or --for-agent.
+					if askPath, lookErr := exec.LookPath("ask"); lookErr == nil {
+						fmt.Fprintf(os.Stderr, "💡 Forwarding to ask CLI — you can use it directly next time: ask %q\n\n", question)
+						askCmd := exec.Command(askPath, question)
+						askCmd.Stdout = os.Stdout
+						askCmd.Stderr = os.Stderr
+						askCmd.Stdin = os.Stdin
+						return askCmd.Run()
+					}
+
 					fmt.Fprintf(os.Stderr, "❌ Cannot connect to API server.\n\n")
 					fmt.Fprintf(os.Stderr, "💡 Install the standalone ask CLI for architecture queries:\n")
 					fmt.Fprintf(os.Stderr, "   curl -fsSL https://raw.githubusercontent.com/reposwarm/ask-cli/main/install.sh | sh\n")
