@@ -76,3 +76,67 @@ func TestAskDoesNotInstallWithoutATerminal(t *testing.T) {
 		})
 	}
 }
+
+// atATerminal makes the command believe a person is typing on stdin.
+func atATerminal(t *testing.T) {
+	t.Helper()
+	old := stdinIsTerminal
+	stdinIsTerminal = func() bool { return true }
+	t.Cleanup(func() { stdinIsTerminal = old })
+}
+
+// At a terminal the installer runs on a typed yes and on nothing else.
+func TestAskInstallsOnlyOnATypedYes(t *testing.T) {
+	tests := []struct {
+		name    string
+		typed   string
+		wantRun bool
+	}{
+		{"y", "y\n", true},
+		{"yes, any case", "  YES \n", true},
+		{"only Enter", "\n", false},
+		{"n", "n\n", false},
+		{"Ctrl-D", "", false},
+		{"a y with no Enter before the end of input", "y", false},
+		{"another word", "yep\n", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			marker := stubInstaller(t)
+			atATerminal(t)
+			stdinFrom(t, tc.typed)
+
+			_, err := runCmd(t, "ask", "how do I add a repo")
+
+			if got := installerRan(t, marker); got != tc.wantRun {
+				t.Errorf("installer ran = %v, want %v", got, tc.wantRun)
+			}
+			if !tc.wantRun && err == nil {
+				t.Error("want the API config error (exit 1), got success")
+			}
+			if tc.wantRun && err != nil {
+				t.Errorf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+// --json and --for-agent never ask, terminal or not.
+func TestAskDoesNotInstallForMachineOutput(t *testing.T) {
+	for _, flag := range []string{"--json", "--for-agent"} {
+		t.Run(flag, func(t *testing.T) {
+			marker := stubInstaller(t)
+			atATerminal(t)
+			stdinFrom(t, "y\n")
+
+			_, err := runCmd(t, "ask", flag, "how do I add a repo")
+
+			if installerRan(t, marker) {
+				t.Error("the installer ran")
+			}
+			if err == nil {
+				t.Error("want the API config error (exit 1), got success")
+			}
+		})
+	}
+}
