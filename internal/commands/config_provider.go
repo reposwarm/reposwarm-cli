@@ -596,18 +596,7 @@ func newProviderSetCmd() *cobra.Command {
 					return fmt.Errorf("model %s (aliases: %s)", reason, aliasList())
 				}
 			} else {
-				for _, a := range config.KnownAliases() {
-					switch oldProvider {
-					case config.ProviderBedrock:
-						if cfg.DefaultModel == a.Bedrock {
-							cfg.DefaultModel = config.ResolveModel(a.Alias, config.Provider(provider), pins)
-						}
-					default:
-						if cfg.DefaultModel == a.Anthropic {
-							cfg.DefaultModel = config.ResolveModel(a.Alias, config.Provider(provider), pins)
-						}
-					}
-				}
+				cfg.DefaultModel = config.ModelForProvider(cfg.DefaultModel, oldProvider, config.Provider(provider), pins)
 			}
 
 			// Handle --pin

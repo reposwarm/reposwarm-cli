@@ -736,7 +736,7 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 
 | Command | Description |
 |---------|-------------|
-| `reposwarm ask <question>` | Quick Q&A about RepoSwarm usage |
+| `reposwarm ask <question>` | Quick Q&A about RepoSwarm usage, answered by the API. With no API configured, a plain question (no `--json`, no `--for-agent`) is handed to the standalone `ask` CLI when one is installed |
 | `reposwarm ask --arch <question>` | Architecture analysis via askbox agent |
 | | `--repos` scope to repos, `--adapter` choose agent, `--no-wait` async |
 
@@ -846,7 +846,7 @@ Set via `reposwarm config set <key> <value>`:
 | `bindAddress` | `127.0.0.1` | Host address the local stack publishes the API and web page on. Only `127.0.0.1`, `::1` or `0.0.0.0` are accepted. With `0.0.0.0` anyone on the network controls the stack through the web page with no login. Postgres, Temporal, Temporal UI and DynamoDB Local always stay on `127.0.0.1`. Apply to an existing install with `reposwarm upgrade all` |
 | `mountAwsDir` | `auto` | `auto` mounts `~/.aws` read-only into the local worker when its identity needs it (it can then read every profile there); `off` never mounts it |
 | `hubUrl` | — | Project hub URL |
-| `provider` | — (`anthropic`) | LLM provider (`anthropic`, `bedrock`, `litellm`) |
+| `provider` | — (`anthropic`) | LLM provider (`anthropic`, `bedrock`, `litellm`). A change of provider also rewrites a saved model ID that is one of the old provider's built-in ones for the new provider and drops the model pins, as `config provider set` does; it does not update the worker |
 | `awsRegion` | — | AWS region for Bedrock |
 | `proxyUrl` | — | LiteLLM proxy URL |
 | `proxyKey` | — | LiteLLM proxy API key |
