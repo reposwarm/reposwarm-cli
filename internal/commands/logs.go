@@ -5,10 +5,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/reposwarm/reposwarm-cli/internal/api"
 	"github.com/reposwarm/reposwarm-cli/internal/bootstrap"
 	"github.com/reposwarm/reposwarm-cli/internal/config"
 	"github.com/reposwarm/reposwarm-cli/internal/output"
@@ -59,27 +61,10 @@ If no service is specified, shows logs from all services.`,
 
 			if tail {
 				// Follow mode: poll every 2s
-				for {
-					for _, svc := range services {
-						var resp struct {
-							Service string   `json:"service"`
-							Lines   []string `json:"lines"`
-							Total   int      `json:"total"`
-						}
-						path := fmt.Sprintf("/services/%s/logs?lines=%d", svc, lines)
-						if err := client.Get(ctx(), path, &resp); err != nil {
-							continue
-						}
-						for _, l := range resp.Lines {
-							if len(services) > 1 {
-								fmt.Printf("[%s] %s\n", output.Cyan(svc), l)
-							} else {
-								fmt.Println(l)
-							}
-						}
-					}
+				return followLogs(client, services, lines, func() bool {
 					time.Sleep(2 * time.Second)
-				}
+					return true
+				})
 			}
 
 			// Non-follow: single fetch
@@ -133,6 +118,90 @@ If no service is specified, shows logs from all services.`,
 	cmd.Flags().MarkHidden("lines")
 	cmd.Flags().StringVar(&since, "since", "", "Show logs since timestamp (e.g., 30m, 1h) for Docker installs")
 	return cmd
+}
+
+// followLogs prints the services' logs round after round, for as long as
+// wait says to go on. Each round prints only the lines that are new since
+// the round before. When the first round can read no service it returns
+// the error: there is nothing to follow.
+func followLogs(client *api.Client, services []string, lines int, wait func() bool) error {
+	shown := map[string]logTail{} // per service: the tail last printed
+	for first := true; ; first = false {
+		readCount := 0
+		var lastErr error
+		for _, svc := range services {
+			var resp struct {
+				Service string   `json:"service"`
+				Lines   []string `json:"lines"`
+				Total   int      `json:"total"`
+			}
+			path := fmt.Sprintf("/services/%s/logs?lines=%d", svc, lines)
+			if err := client.Get(ctx(), path, &resp); err != nil {
+				lastErr = err
+				continue
+			}
+			readCount++
+			tail := logTail{lines: resp.Lines, total: resp.Total}
+			for _, l := range newLogLines(shown[svc], tail) {
+				if len(services) > 1 {
+					fmt.Printf("[%s] %s\n", output.Cyan(svc), l)
+				} else {
+					fmt.Println(l)
+				}
+			}
+			shown[svc] = tail
+		}
+		if first && readCount == 0 {
+			return fmt.Errorf("no logs could be read (%s): %w", strings.Join(services, ", "), lastErr)
+		}
+		if !wait() {
+			return nil
+		}
+	}
+}
+
+// logTail is one answer of the logs API: the last lines of a log file and
+// the line count of the whole file.
+type logTail struct {
+	lines []string
+	total int
+}
+
+// newLogLines returns the lines of cur that were not printed with prev, the
+// tail of the same log one round earlier.
+//
+// The line counts say how many lines were added; the lines before those
+// must be the ones already printed. From the first line that differs (a
+// line that was caught half-written, another file) everything is printed.
+func newLogLines(prev, cur logTail) []string {
+	if cur.total < len(cur.lines) {
+		// No usable line count: go by the content alone.
+		return cur.lines[overlap(prev.lines, cur.lines):]
+	}
+	kept := len(cur.lines) - (cur.total - prev.total)
+	if kept < 0 || kept > len(cur.lines) || kept > len(prev.lines) {
+		return cur.lines // more new lines than the tail holds, or a new file
+	}
+	printed := prev.lines[len(prev.lines)-kept:]
+	for i := range kept {
+		if cur.lines[i] != printed[i] {
+			return cur.lines[i:]
+		}
+	}
+	return cur.lines[kept:]
+}
+
+// overlap returns how many lines at the start of cur are the end of prev.
+//
+// shortcut: without a line count, a repeat of the very same lines cannot be
+// told from no new lines; the RepoSwarm API always sends the count.
+func overlap(prev, cur []string) int {
+	for n := min(len(prev), len(cur)); n > 0; n-- {
+		if slices.Equal(prev[len(prev)-n:], cur[:n]) {
+			return n
+		}
+	}
+	return 0
 }
 
 func showDockerLogs(installDir string, args []string, lines int, tail bool, since string) error {
