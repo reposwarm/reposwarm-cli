@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/reposwarm/reposwarm-cli/internal/api"
 	"github.com/reposwarm/reposwarm-cli/internal/bootstrap"
 	"github.com/reposwarm/reposwarm-cli/internal/config"
 	"github.com/reposwarm/reposwarm-cli/internal/output"
@@ -59,27 +60,10 @@ If no service is specified, shows logs from all services.`,
 
 			if tail {
 				// Follow mode: poll every 2s
-				for {
-					for _, svc := range services {
-						var resp struct {
-							Service string   `json:"service"`
-							Lines   []string `json:"lines"`
-							Total   int      `json:"total"`
-						}
-						path := fmt.Sprintf("/services/%s/logs?lines=%d", svc, lines)
-						if err := client.Get(ctx(), path, &resp); err != nil {
-							continue
-						}
-						for _, l := range resp.Lines {
-							if len(services) > 1 {
-								fmt.Printf("[%s] %s\n", output.Cyan(svc), l)
-							} else {
-								fmt.Println(l)
-							}
-						}
-					}
+				return followLogs(client, services, lines, func() bool {
 					time.Sleep(2 * time.Second)
-				}
+					return true
+				})
 			}
 
 			// Non-follow: single fetch
@@ -133,6 +117,34 @@ If no service is specified, shows logs from all services.`,
 	cmd.Flags().MarkHidden("lines")
 	cmd.Flags().StringVar(&since, "since", "", "Show logs since timestamp (e.g., 30m, 1h) for Docker installs")
 	return cmd
+}
+
+// followLogs prints the services' logs round after round, for as long as
+// wait says to go on.
+func followLogs(client *api.Client, services []string, lines int, wait func() bool) error {
+	for {
+		for _, svc := range services {
+			var resp struct {
+				Service string   `json:"service"`
+				Lines   []string `json:"lines"`
+				Total   int      `json:"total"`
+			}
+			path := fmt.Sprintf("/services/%s/logs?lines=%d", svc, lines)
+			if err := client.Get(ctx(), path, &resp); err != nil {
+				continue
+			}
+			for _, l := range resp.Lines {
+				if len(services) > 1 {
+					fmt.Printf("[%s] %s\n", output.Cyan(svc), l)
+				} else {
+					fmt.Println(l)
+				}
+			}
+		}
+		if !wait() {
+			return nil
+		}
+	}
 }
 
 func showDockerLogs(installDir string, args []string, lines int, tail bool, since string) error {
