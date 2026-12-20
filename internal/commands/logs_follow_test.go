@@ -167,6 +167,30 @@ func TestLogsFollowPrintsEachLineOnce(t *testing.T) {
 			"tick\ntick\ntick\n",
 		},
 		{
+			"a file cut down to its own first line",
+			[]logRound{
+				{lines: []string{"a", "b", "c"}, total: 3},
+				{lines: []string{"a"}, total: 1},
+			},
+			"a\nb\nc\na\n",
+		},
+		{
+			"a tail that grew though the count did not",
+			[]logRound{
+				{lines: []string{"a"}, total: 5},
+				{lines: []string{"a", "b", "c"}, total: 5},
+			},
+			"a\na\nb\nc\n",
+		},
+		{
+			"no line count and repeated lines: the longest overlap",
+			[]logRound{
+				{lines: []string{"t", "t"}},
+				{lines: []string{"t", "t", "c"}},
+			},
+			"t\nt\nc\n",
+		},
+		{
 			"a poll that fails in the middle is skipped",
 			[]logRound{
 				{lines: []string{"a"}, total: 1},
