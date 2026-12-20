@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -142,6 +143,25 @@ func ResolveModel(alias string, provider Provider, pins map[string]string) strin
 
 	// Not an alias — return as-is
 	return alias
+}
+
+// ModelForProvider returns model as the provider `to` names it, when model
+// is the ID a known alias has on the provider `from`. Any other model (a
+// custom ID, an ARN) is returned as it is.
+func ModelForProvider(model string, from, to Provider, pins map[string]string) string {
+	// By name: when two aliases share an ID, the same one wins every time.
+	aliases := KnownAliases()
+	slices.SortFunc(aliases, func(a, b ModelAlias) int { return strings.Compare(a.Alias, b.Alias) })
+	for _, a := range aliases {
+		id := a.Anthropic
+		if from == ProviderBedrock {
+			id = a.Bedrock
+		}
+		if model == id {
+			return ResolveModel(a.Alias, to, pins)
+		}
+	}
+	return model
 }
 
 // DefaultSmallModel returns the default small/fast model from the bundle.

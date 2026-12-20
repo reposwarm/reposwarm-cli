@@ -54,3 +54,70 @@ func TestProviderSetKeepsPinsOfTheSameProvider(t *testing.T) {
 		t.Errorf("saved defaultModel = %q, want the pinned ID", got)
 	}
 }
+
+// `config set provider` is a provider switch too: the saved model and pins
+// are the old provider's IDs and must not be left behind.
+func TestConfigSetProviderSwitchesModelAndDropsPins(t *testing.T) {
+	tests := []struct {
+		name      string
+		from, to  string
+		wantModel string
+	}{
+		{"anthropic to bedrock", "anthropic", "bedrock", "us.anthropic.claude-sonnet-5-5"},
+		{"bedrock to anthropic", "bedrock", "anthropic", "claude-sonnet-5-5"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			newRecordingServer(t, 200, nil)
+			steps := [][]string{
+				{"config", "provider", "set", tc.from},
+				{"config", "model", "set", "sonnet"},
+				{"config", "model", "pin"},
+				{"config", "set", "provider", tc.to},
+			}
+			for _, step := range steps {
+				if _, err := runCmd(t, step...); err != nil {
+					t.Fatalf("%v: %v", step, err)
+				}
+			}
+
+			cfg := loadTestConfig(t)
+			if cfg.DefaultModel != tc.wantModel {
+				t.Errorf("saved defaultModel = %q, want %q", cfg.DefaultModel, tc.wantModel)
+			}
+			if len(cfg.ProviderConfig.ModelPins) != 0 {
+				t.Errorf("saved pins = %v, want none", cfg.ProviderConfig.ModelPins)
+			}
+
+			// The later quick-switch must keep the right ID.
+			if _, err := runCmd(t, "config", "provider", "set", tc.to); err != nil {
+				t.Fatal(err)
+			}
+			if got := loadTestConfig(t).DefaultModel; got != tc.wantModel {
+				t.Errorf("after provider set: defaultModel = %q, want %q", got, tc.wantModel)
+			}
+		})
+	}
+}
+
+// Setting the provider it already has is no switch: model and pins stay.
+func TestConfigSetSameProviderKeepsModelAndPins(t *testing.T) {
+	newRecordingServer(t, 200, map[string]any{
+		"defaultModel": "my-pinned-id",
+		"modelChosen":  true,
+		"providerConfig": map[string]any{
+			"provider":  "bedrock",
+			"modelPins": map[string]string{"sonnet": "my-pinned-id"},
+		},
+	})
+	if _, err := runCmd(t, "config", "set", "provider", "bedrock"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := loadTestConfig(t)
+	if cfg.DefaultModel != "my-pinned-id" {
+		t.Errorf("saved defaultModel = %q, want it unchanged", cfg.DefaultModel)
+	}
+	if cfg.ProviderConfig.ModelPins["sonnet"] != "my-pinned-id" {
+		t.Errorf("saved pins = %v, want them unchanged", cfg.ProviderConfig.ModelPins)
+	}
+}
