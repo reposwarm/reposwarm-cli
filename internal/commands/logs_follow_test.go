@@ -118,6 +118,55 @@ func TestLogsFollowPrintsEachLineOnce(t *testing.T) {
 			"first\n",
 		},
 		{
+			"a line caught half-written is printed again when it is whole",
+			[]logRound{
+				{lines: []string{"a", "half"}, total: 2},
+				{lines: []string{"a", "half-done", "next"}, total: 3},
+			},
+			"a\nhalf\nhalf-done\nnext\n",
+		},
+		{
+			"a new file with as many lines: the whole tail",
+			[]logRound{
+				{lines: []string{"a", "b", "c"}, total: 3},
+				{lines: []string{"x", "y", "z"}, total: 3},
+			},
+			"a\nb\nc\nx\ny\nz\n",
+		},
+		{
+			"a new file with more lines: the whole tail",
+			[]logRound{
+				{lines: []string{"a", "b", "c"}, total: 3},
+				{lines: []string{"v", "w", "x", "y", "z"}, total: 5},
+			},
+			"a\nb\nc\nv\nw\nx\ny\nz\n",
+		},
+		{
+			"an API that sends no line count: new lines by content",
+			[]logRound{
+				{lines: []string{"a", "b"}},
+				{lines: []string{"a", "b"}},
+				{lines: []string{"b", "c", "d"}},
+			},
+			"a\nb\nc\nd\n",
+		},
+		{
+			"a line count smaller than the tail is not trusted",
+			[]logRound{
+				{lines: []string{"a", "b", "c"}, total: 1},
+				{lines: []string{"a", "b", "c", "d", "e"}, total: 1},
+			},
+			"a\nb\nc\nd\ne\n",
+		},
+		{
+			"the same line written again is printed again",
+			[]logRound{
+				{lines: []string{"tick", "tick"}, total: 2},
+				{lines: []string{"tick", "tick", "tick"}, total: 3},
+			},
+			"tick\ntick\ntick\n",
+		},
+		{
 			"a poll that fails in the middle is skipped",
 			[]logRound{
 				{lines: []string{"a"}, total: 1},
