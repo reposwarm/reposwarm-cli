@@ -736,7 +736,7 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 
 | Command | Description |
 |---------|-------------|
-| `reposwarm ask <question>` | Quick Q&A about RepoSwarm usage |
+| `reposwarm ask <question>` | Quick Q&A about RepoSwarm usage, answered by the API. With no API configured, a plain question (no `--json`, no `--for-agent`) is handed to the standalone `ask` CLI when one is installed |
 | `reposwarm ask --arch <question>` | Architecture analysis via askbox agent |
 | | `--repos` scope to repos, `--adapter` choose agent, `--no-wait` async |
 
