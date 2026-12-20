@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mattn/go-isatty"
 	"github.com/reposwarm/reposwarm-cli/internal/api"
 	"github.com/reposwarm/reposwarm-cli/internal/config"
 	"github.com/reposwarm/reposwarm-cli/internal/output"
@@ -129,11 +130,7 @@ Examples:
 					fmt.Fprintf(os.Stderr, "   ask setup    # Configure provider & start askbox\n")
 					fmt.Fprintf(os.Stderr, "   ask %q\n", question)
 
-					reader := bufio.NewReader(os.Stdin)
-					fmt.Fprintf(os.Stderr, "\n Install ask CLI now? [Y/n]: ")
-					answer, _ := reader.ReadString('\n')
-					answer = strings.TrimSpace(strings.ToLower(answer))
-					if answer == "" || answer == "y" || answer == "yes" {
+					if installConfirmed() {
 						installCmd := exec.Command("sh", "-c", "curl -fsSL https://raw.githubusercontent.com/reposwarm/ask-cli/main/install.sh | sh")
 						installCmd.Stdout = os.Stdout
 						installCmd.Stderr = os.Stderr
@@ -435,6 +432,28 @@ func runDockerAsk(question, hubURL, repos, adapter, model string) error {
 	fmt.Println(result)
 
 	return nil
+}
+
+// stdinIsTerminal reports whether a person can type an answer.
+// /dev/null is a character device too, so the file mode is not enough.
+var stdinIsTerminal = func() bool {
+	return isatty.IsTerminal(os.Stdin.Fd())
+}
+
+// installConfirmed asks before the ask CLI installer is downloaded and run.
+// Only a typed yes on a terminal counts: a script, an empty line and the
+// end of input are all a no.
+func installConfirmed() bool {
+	if !stdinIsTerminal() {
+		return false
+	}
+	fmt.Fprintf(os.Stderr, "\n Install ask CLI now? [y/N]: ")
+	answer, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil {
+		return false
+	}
+	answer = strings.TrimSpace(strings.ToLower(answer))
+	return answer == "y" || answer == "yes"
 }
 
 func runSimpleAsk(client *api.Client, question string) error {
