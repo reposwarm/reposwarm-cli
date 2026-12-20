@@ -144,6 +144,22 @@ func ResolveModel(alias string, provider Provider, pins map[string]string) strin
 	return alias
 }
 
+// ModelForProvider returns model as the provider `to` names it, when model
+// is the ID a known alias has on the provider `from`. Any other model (a
+// custom ID, an ARN) is returned as it is.
+func ModelForProvider(model string, from, to Provider, pins map[string]string) string {
+	for _, a := range KnownAliases() {
+		id := a.Anthropic
+		if from == ProviderBedrock {
+			id = a.Bedrock
+		}
+		if model == id {
+			return ResolveModel(a.Alias, to, pins)
+		}
+	}
+	return model
+}
+
 // DefaultSmallModel returns the default small/fast model from the bundle.
 func DefaultSmallModel(provider Provider) string {
 	b, err := GetProviderBundle(provider)
