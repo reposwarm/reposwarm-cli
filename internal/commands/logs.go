@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -124,7 +125,7 @@ If no service is specified, shows logs from all services.`,
 // the round before. When the first round can read no service it returns
 // the error: there is nothing to follow.
 func followLogs(client *api.Client, services []string, lines int, wait func() bool) error {
-	shown := map[string]int{} // per service: the file's line count when last printed
+	shown := map[string]logTail{} // per service: the tail last printed
 	for first := true; ; first = false {
 		readCount := 0
 		var lastErr error
@@ -140,14 +141,15 @@ func followLogs(client *api.Client, services []string, lines int, wait func() bo
 				continue
 			}
 			readCount++
-			for _, l := range newLogLines(resp.Lines, resp.Total, shown[svc]) {
+			tail := logTail{lines: resp.Lines, total: resp.Total}
+			for _, l := range newLogLines(shown[svc], tail) {
 				if len(services) > 1 {
 					fmt.Printf("[%s] %s\n", output.Cyan(svc), l)
 				} else {
 					fmt.Println(l)
 				}
 			}
-			shown[svc] = resp.Total
+			shown[svc] = tail
 		}
 		if first && readCount == 0 {
 			return fmt.Errorf("no logs could be read (%s): %w", strings.Join(services, ", "), lastErr)
@@ -158,19 +160,48 @@ func followLogs(client *api.Client, services []string, lines int, wait func() bo
 	}
 }
 
-// newLogLines returns the lines of tail that were not printed yet. tail is
-// the end of a log file that has total lines now and had shown lines when
-// it was last printed. A file that got shorter is a new file: all of tail.
+// logTail is one answer of the logs API: the last lines of a log file and
+// the line count of the whole file.
+type logTail struct {
+	lines []string
+	total int
+}
+
+// newLogLines returns the lines of cur that were not printed with prev, the
+// tail of the same log one round earlier.
 //
-// shortcut: a file replaced by a longer one between two rounds looks like
-// growth, so only its last lines are printed; upgrade when the API sends a
-// file identity or an offset.
-func newLogLines(tail []string, total, shown int) []string {
-	added := total - shown
-	if added < 0 || added > len(tail) {
-		return tail
+// The line counts say how many lines were added; the lines before those
+// must be the ones already printed. From the first line that differs (a
+// line that was caught half-written, another file) everything is printed.
+func newLogLines(prev, cur logTail) []string {
+	if cur.total < len(cur.lines) {
+		// No usable line count: go by the content alone.
+		return cur.lines[overlap(prev.lines, cur.lines):]
 	}
-	return tail[len(tail)-added:]
+	kept := len(cur.lines) - (cur.total - prev.total)
+	if kept < 0 || kept > len(cur.lines) || kept > len(prev.lines) {
+		return cur.lines // more new lines than the tail holds, or a new file
+	}
+	printed := prev.lines[len(prev.lines)-kept:]
+	for i := range kept {
+		if cur.lines[i] != printed[i] {
+			return cur.lines[i:]
+		}
+	}
+	return cur.lines[kept:]
+}
+
+// overlap returns how many lines at the start of cur are the end of prev.
+//
+// shortcut: without a line count, a repeat of the very same lines cannot be
+// told from no new lines; the RepoSwarm API always sends the count.
+func overlap(prev, cur []string) int {
+	for n := min(len(prev), len(cur)); n > 0; n-- {
+		if slices.Equal(prev[len(prev)-n:], cur[:n]) {
+			return n
+		}
+	}
+	return 0
 }
 
 func showDockerLogs(installDir string, args []string, lines int, tail bool, since string) error {
