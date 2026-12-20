@@ -87,3 +87,49 @@ func TestChangelogSucceedsWhenTheReleaseCanBeRead(t *testing.T) {
 		t.Errorf("got %v, want version and changes only", got)
 	}
 }
+
+// Every way a release can fail to be read is a failure, not only a 404.
+func TestChangelogFailsOnAnyUnreadableAnswer(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"rate limit", 403, `{"message":"rate limit"}`},
+		{"server error", 500, "boom"},
+		{"an answer that is not JSON", 200, "<html>"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			githubAnswers(t, tc.status, tc.body)
+
+			out, err := runCmd(t, "changelog", "9.9.9", "--json")
+
+			if err == nil {
+				t.Error("want an error, got success")
+			}
+			var got map[string]any
+			if jsonErr := json.Unmarshal([]byte(out), &got); jsonErr != nil || got["success"] != false {
+				t.Errorf("want one JSON object with success false, got: %s", out)
+			}
+		})
+	}
+}
+
+// What stays on stdout when it fails: the link for a person, nothing for
+// an agent (its error line goes to stderr, as for any failed command).
+func TestChangelogFailureStdout(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	githubAnswers(t, 404, `{"message":"Not Found"}`)
+
+	out, _ := runCmd(t, "changelog", "9.9.9")
+	if !strings.Contains(out, "View online: ") || !strings.Contains(out, "/tag/v9.9.9") {
+		t.Errorf("text mode: want the View online link, got: %q", out)
+	}
+
+	out, _ = runCmd(t, "changelog", "9.9.9", "--for-agent")
+	if out != "" {
+		t.Errorf("--for-agent: want nothing on stdout, got: %q", out)
+	}
+}
