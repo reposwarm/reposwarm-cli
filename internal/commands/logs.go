@@ -120,9 +120,14 @@ If no service is specified, shows logs from all services.`,
 }
 
 // followLogs prints the services' logs round after round, for as long as
-// wait says to go on.
+// wait says to go on. Each round prints only the lines that are new since
+// the round before. When the first round can read no service it returns
+// the error: there is nothing to follow.
 func followLogs(client *api.Client, services []string, lines int, wait func() bool) error {
-	for {
+	shown := map[string]int{} // per service: the file's line count when last printed
+	for first := true; ; first = false {
+		readCount := 0
+		var lastErr error
 		for _, svc := range services {
 			var resp struct {
 				Service string   `json:"service"`
@@ -131,20 +136,41 @@ func followLogs(client *api.Client, services []string, lines int, wait func() bo
 			}
 			path := fmt.Sprintf("/services/%s/logs?lines=%d", svc, lines)
 			if err := client.Get(ctx(), path, &resp); err != nil {
+				lastErr = err
 				continue
 			}
-			for _, l := range resp.Lines {
+			readCount++
+			for _, l := range newLogLines(resp.Lines, resp.Total, shown[svc]) {
 				if len(services) > 1 {
 					fmt.Printf("[%s] %s\n", output.Cyan(svc), l)
 				} else {
 					fmt.Println(l)
 				}
 			}
+			shown[svc] = resp.Total
+		}
+		if first && readCount == 0 {
+			return fmt.Errorf("no logs could be read (%s): %w", strings.Join(services, ", "), lastErr)
 		}
 		if !wait() {
 			return nil
 		}
 	}
+}
+
+// newLogLines returns the lines of tail that were not printed yet. tail is
+// the end of a log file that has total lines now and had shown lines when
+// it was last printed. A file that got shorter is a new file: all of tail.
+//
+// shortcut: a file replaced by a longer one between two rounds looks like
+// growth, so only its last lines are printed; upgrade when the API sends a
+// file identity or an offset.
+func newLogLines(tail []string, total, shown int) []string {
+	added := total - shown
+	if added < 0 || added > len(tail) {
+		return tail
+	}
+	return tail[len(tail)-added:]
 }
 
 func showDockerLogs(installDir string, args []string, lines int, tail bool, since string) error {
