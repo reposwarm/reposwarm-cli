@@ -66,22 +66,27 @@ Examples:
 			}
 
 			changes, err := getChangelog("0.0.0", targetVersion)
+			if err != nil {
+				// A failed command: exit 1 in every output mode.
+				if flagJSON {
+					_ = output.JSON(map[string]any{
+						"success": false,
+						"version": targetVersion,
+						"changes": []string{},
+						"error":   err.Error(),
+					})
+				} else if !flagAgent {
+					fmt.Printf("  View online: %s/tag/v%s\n\n", config.CLIReleasesURL, targetVersion)
+				}
+				return fmt.Errorf("fetching changelog for v%s: %w", targetVersion, err)
+			}
 
 			if flagJSON {
-				result := map[string]any{"version": targetVersion, "changes": changes}
-				if err != nil {
-					result["error"] = err.Error()
-					result["changes"] = []string{}
-				}
-				return output.JSON(result)
+				return output.JSON(map[string]any{"version": targetVersion, "changes": changes})
 			}
 
 			// --for-agent: plain text, no decorations
 			if flagAgent {
-				if err != nil {
-					fmt.Printf("changelog v%s: error fetching (%v)\n", targetVersion, err)
-					return nil
-				}
 				for _, line := range changes {
 					fmt.Println(line)
 				}
@@ -90,13 +95,6 @@ Examples:
 
 			output.F.Section(fmt.Sprintf("Changelog — %s (v%s)", label, targetVersion))
 			fmt.Println()
-
-			if err != nil {
-				output.F.Warning(fmt.Sprintf("Could not fetch changelog: %v", err))
-				fmt.Println()
-				fmt.Printf("  View online: %s/tag/v%s\n\n", config.CLIReleasesURL, targetVersion)
-				return nil
-			}
 
 			if len(changes) == 0 {
 				output.F.Info("No changelog entries found for this version")
