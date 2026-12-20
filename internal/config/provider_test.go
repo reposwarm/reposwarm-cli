@@ -1,6 +1,11 @@
 package config
 
-import "testing"
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestResolveModelAliases(t *testing.T) {
 	tests := []struct {
@@ -453,5 +458,36 @@ func TestModelForProvider(t *testing.T) {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// A provider table of the user's own may give two aliases the same model
+// ID. The answer must not depend on the order a map happens to be read in.
+func TestModelForProviderIsStableWhenAliasesShareAnID(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Cleanup(ResetProvidersCache)
+
+	pf, err := loadEmbeddedProviders()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, id := range map[string]string{"anthropic": "claude-sonnet-5-5", "litellm": "proxy/sonnet-latest"} {
+		pf.Providers[name].Models["latest"] = id // "sonnet" has the Anthropic ID too
+	}
+	data, _ := json.Marshal(pf)
+	if err := os.MkdirAll(filepath.Join(home, ".reposwarm"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".reposwarm", "providers.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := range 200 {
+		ResetProvidersCache()
+		got := ModelForProvider("claude-sonnet-5-5", ProviderAnthropic, ProviderLiteLLM, nil)
+		if got != "proxy/sonnet-latest" { // "latest" sorts before "sonnet"
+			t.Fatalf("run %d: got %q, want proxy/sonnet-latest every time", i, got)
+		}
 	}
 }
