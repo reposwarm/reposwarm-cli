@@ -450,6 +450,7 @@ func installConfirmed() bool {
 	fmt.Fprintf(os.Stderr, "\n Install ask CLI now? [y/N]: ")
 	answer, err := bufio.NewReader(os.Stdin).ReadString('\n')
 	if err != nil {
+		fmt.Fprintln(os.Stderr) // Ctrl-D: end the prompt's line
 		return false
 	}
 	answer = strings.TrimSpace(strings.ToLower(answer))
