@@ -425,3 +425,33 @@ func TestWorkerEnvVarsWithAuth(t *testing.T) {
 		})
 	}
 }
+
+func TestModelForProvider(t *testing.T) {
+	ResetProvidersCache()
+	t.Cleanup(ResetProvidersCache)
+	t.Setenv("HOME", t.TempDir()) // built-in provider table, no API
+
+	tests := []struct {
+		name     string
+		model    string
+		from, to Provider
+		pins     map[string]string
+		want     string
+	}{
+		{"alias ID, anthropic to bedrock", "claude-opus-5-5", ProviderAnthropic, ProviderBedrock, nil, "us.anthropic.claude-opus-5-5"},
+		{"alias ID, bedrock to anthropic", "us.anthropic.claude-opus-5-5", ProviderBedrock, ProviderAnthropic, nil, "claude-opus-5-5"},
+		{"alias ID, litellm to bedrock", "claude-haiku-5-5", ProviderLiteLLM, ProviderBedrock, nil, "us.anthropic.claude-haiku-5-5"},
+		{"the other provider's ID is not rewritten", "us.anthropic.claude-opus-5-5", ProviderAnthropic, ProviderBedrock, nil, "us.anthropic.claude-opus-5-5"},
+		{"custom ID", "my-own-model", ProviderAnthropic, ProviderBedrock, nil, "my-own-model"},
+		{"ARN", "arn:aws:bedrock:us-east-1:1:inference-profile/x", ProviderBedrock, ProviderAnthropic, nil, "arn:aws:bedrock:us-east-1:1:inference-profile/x"},
+		{"no model", "", ProviderAnthropic, ProviderBedrock, nil, ""},
+		{"a pin wins", "us.anthropic.claude-opus-5-5", ProviderBedrock, ProviderBedrock, map[string]string{"opus": "pinned"}, "pinned"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ModelForProvider(tc.model, tc.from, tc.to, tc.pins); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
