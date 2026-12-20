@@ -1,6 +1,11 @@
 package config
 
-import "testing"
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestResolveModelAliases(t *testing.T) {
 	tests := []struct {
@@ -423,5 +428,66 @@ func TestWorkerEnvVarsWithAuth(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestModelForProvider(t *testing.T) {
+	ResetProvidersCache()
+	t.Cleanup(ResetProvidersCache)
+	t.Setenv("HOME", t.TempDir()) // built-in provider table, no API
+
+	tests := []struct {
+		name     string
+		model    string
+		from, to Provider
+		pins     map[string]string
+		want     string
+	}{
+		{"alias ID, anthropic to bedrock", "claude-opus-5-5", ProviderAnthropic, ProviderBedrock, nil, "us.anthropic.claude-opus-5-5"},
+		{"alias ID, bedrock to anthropic", "us.anthropic.claude-opus-5-5", ProviderBedrock, ProviderAnthropic, nil, "claude-opus-5-5"},
+		{"alias ID, litellm to bedrock", "claude-haiku-5-5", ProviderLiteLLM, ProviderBedrock, nil, "us.anthropic.claude-haiku-5-5"},
+		{"the other provider's ID is not rewritten", "us.anthropic.claude-opus-5-5", ProviderAnthropic, ProviderBedrock, nil, "us.anthropic.claude-opus-5-5"},
+		{"custom ID", "my-own-model", ProviderAnthropic, ProviderBedrock, nil, "my-own-model"},
+		{"ARN", "arn:aws:bedrock:us-east-1:1:inference-profile/x", ProviderBedrock, ProviderAnthropic, nil, "arn:aws:bedrock:us-east-1:1:inference-profile/x"},
+		{"no model", "", ProviderAnthropic, ProviderBedrock, nil, ""},
+		{"a pin wins", "us.anthropic.claude-opus-5-5", ProviderBedrock, ProviderBedrock, map[string]string{"opus": "pinned"}, "pinned"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ModelForProvider(tc.model, tc.from, tc.to, tc.pins); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A provider table of the user's own may give two aliases the same model
+// ID. The answer must not depend on the order a map happens to be read in.
+func TestModelForProviderIsStableWhenAliasesShareAnID(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Cleanup(ResetProvidersCache)
+
+	pf, err := loadEmbeddedProviders()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, id := range map[string]string{"anthropic": "claude-sonnet-5-5", "litellm": "proxy/sonnet-latest"} {
+		pf.Providers[name].Models["latest"] = id // "sonnet" has the Anthropic ID too
+	}
+	data, _ := json.Marshal(pf)
+	if err := os.MkdirAll(filepath.Join(home, ".reposwarm"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".reposwarm", "providers.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := range 200 {
+		ResetProvidersCache()
+		got := ModelForProvider("claude-sonnet-5-5", ProviderAnthropic, ProviderLiteLLM, nil)
+		if got != "proxy/sonnet-latest" { // "latest" sorts before "sonnet"
+			t.Fatalf("run %d: got %q, want proxy/sonnet-latest every time", i, got)
+		}
 	}
 }
