@@ -46,7 +46,7 @@ func sayAnthropicKeyNeeded() {
 	switch saved := savedProviderConfig(); {
 	case saved.ProxyKey == "":
 	case saved.ProxyKey == saved.APIKey:
-		why = " The key saved for Anthropic is also saved as the LiteLLM proxy key, so it is not used. If you set the same key, the next switch to Anthropic removes it again."
+		why = " The key saved for Anthropic is also saved as the LiteLLM proxy key, so it is not used. In a Docker install the next switch to Anthropic removes it again if you set the same key."
 	default:
 		why = " The LiteLLM proxy key is not used for Anthropic."
 	}
