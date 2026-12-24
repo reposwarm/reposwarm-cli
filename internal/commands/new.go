@@ -174,6 +174,10 @@ Examples:
 				cliCfg.APIToken = result.Token
 				_ = config.Save(cliCfg)
 
+				if err := ensureWorkerEnv(dir); err != nil {
+					output.F.Warning(fmt.Sprintf("Could not create worker.env: %v", err))
+				}
+
 				// ── Post-setup: Provider configuration ──
 				fmt.Println()
 				output.F.Section("Provider Configuration")
@@ -734,6 +738,20 @@ func saidYes(reader *bufio.Reader, question string) bool {
 	}
 	answer = strings.ToLower(strings.TrimSpace(answer))
 	return answer == "" || answer == "y" || answer == "yes"
+}
+
+// ensureWorkerEnv creates an empty worker.env when there is none. 'config
+// worker-env set' writes to that file only when it exists.
+func ensureWorkerEnv(installDir string) error {
+	path := filepath.Join(installDir, bootstrap.ComposeSubDir, "worker.env")
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if os.IsExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return f.Close()
 }
 
 // printProviderWithoutTerminal says what became of the provider when nobody
