@@ -223,16 +223,46 @@ func TestNewLocalLeavesAWorkerEnv(t *testing.T) {
 	}
 }
 
-// A worker.env that is already there keeps every byte.
+// A worker.env that is already there keeps every byte and its mode.
 func TestNewLocalLeavesAnExistingWorkerEnvAlone(t *testing.T) {
 	const before = "# mine\nGITHUB_TOKEN=ghp_FAKE\n\nB=2\nA=1"
-	dir, _ := freshNewLocal(t, "", false, before)
-	got, err := os.ReadFile(filepath.Join(dir, bootstrap.ComposeSubDir, "worker.env"))
+	dir, out := freshNewLocal(t, "", false, before)
+	if !strings.Contains(out, "Configure provider now?") {
+		t.Fatalf("the set-up did not run:\n%s", out)
+	}
+	path := filepath.Join(dir, bootstrap.ComposeSubDir, "worker.env")
+	got, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(got) != before {
 		t.Errorf("worker.env = %q, want it unchanged", got)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o640 {
+		t.Errorf("worker.env mode = %o, want 640 as before", info.Mode().Perm())
+	}
+}
+
+// worker.env can be a link to a file that is not there yet.
+func TestEnsureWorkerEnvCreatesTheTargetOfALink(t *testing.T) {
+	dir := t.TempDir()
+	composeDir := filepath.Join(dir, bootstrap.ComposeSubDir)
+	if err := os.MkdirAll(composeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "secrets.env")
+	if err := os.Symlink(target, filepath.Join(composeDir, "worker.env")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureWorkerEnv(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -263,14 +293,22 @@ func TestNewLocalRestartsTheWorkerOnlyOnAYes(t *testing.T) {
 }
 
 // freshNewLocal runs `new --local` with nothing saved and no AWS keys in the
-// shell, and returns the install directory and the output. A workerEnv other than "" is
-// there before the run.
+// shell, and returns the install directory and the output. A workerEnv other
+// than "" is there before the run, with mode 0640.
 func freshNewLocal(t *testing.T, typed string, terminal bool, workerEnv string) (dir, out string) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("ANTHROPIC_API_KEY", "")
 	t.Setenv("REPOSWARM_API_TOKEN", "")
-	fakeHTTP(t, func(*http.Request) int { return 200 })
+	asked := map[string]bool{}
+	fakeHTTP(t, func(r *http.Request) int {
+		first := !asked[r.URL.String()]
+		asked[r.URL.String()] = true
+		if first && workerEnv != "" {
+			return 503 // nothing runs yet, or `new` would stop at the old install
+		}
+		return 200
+	})
 	stubDocker(t)
 	for _, key := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE"} {
 		t.Setenv(key, "")
@@ -285,7 +323,7 @@ func freshNewLocal(t *testing.T, typed string, terminal bool, workerEnv string) 
 		if err := os.MkdirAll(composeDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(composeDir, "worker.env"), []byte(workerEnv), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(composeDir, "worker.env"), []byte(workerEnv), 0o640); err != nil {
 			t.Fatal(err)
 		}
 	}
