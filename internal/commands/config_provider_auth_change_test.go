@@ -485,6 +485,37 @@ func TestAKeptProfileBehindTheAPI(t *testing.T) {
 	})
 }
 
+// A name with a comment behind it is not one the CLI can read.
+func TestAProfileWithACommentIsNotSaved(t *testing.T) {
+	const line = `"team" # note`
+	path := dockerInstallWithEnv(t, map[string]any{"provider": "bedrock", "bedrockAuth": "profile", "awsProfile": "corp"}, "AWS_PROFILE="+line+"\n")
+	withCat(t)
+	checkProfileStays(t, func() map[string]string { return readEnvLines(path) }, line, "corp", afterKeptProfile...)
+}
+
+// The config can hold a name that never reached the worker. It is replaced by
+// the worker's, so the output names it.
+func TestTheProfileThatLeavesTheConfigIsNamed(t *testing.T) {
+	dockerInstallWithEnv(t, map[string]any{"provider": "bedrock", "bedrockAuth": "profile", "awsProfile": "newprof"}, "AWS_PROFILE=team\n")
+	out, err := runCmd(t, setBedrock()...)
+	if err != nil || !strings.Contains(out, "newprof") {
+		t.Errorf("does not name newprof (%v):\n%s", err, out)
+	}
+}
+
+func TestModelPinSendsTheProfileOnlyToAWorkerWithoutOne(t *testing.T) {
+	saved := map[string]any{"provider": "bedrock", "bedrockAuth": "profile", "awsProfile": "corp"}
+	for env, want := range map[string]string{"": "corp", "AWS_PROFILE=team\n": "team"} {
+		stored := envStoreAPI(t, saved, env, 0)
+		if _, err := runCmd(t, "config", "model", "pin"); err != nil {
+			t.Fatal(err)
+		}
+		if got := stored()["AWS_PROFILE"]; got != want {
+			t.Errorf("worker with %q: AWS_PROFILE = %q, want %q", env, got, want)
+		}
+	}
+}
+
 func TestHalfAPairIsNamedWithoutAMethodToo(t *testing.T) {
 	dockerInstallWithEnv(t, map[string]any{"provider": "bedrock", "bedrockAuth": "access-keys"}, oldPair)
 	out, err := runCmd(t, setupBedrock("--aws-key", "AKNEW")...)
