@@ -303,12 +303,39 @@ func RunsFromSource(installDir, service string) bool {
 	return err == nil && !slices.Contains(inDocker, service)
 }
 
+// inDocker tells whether a restart of the service is for docker compose.
+func inDocker(installDir, service string) bool {
+	return IsDockerInstall(installDir) && !RunsFromSource(installDir, service)
+}
+
+// CheckPortsForRestart returns an error when a restart of all services would
+// stop the API or the UI and then find its port taken. Our own services do not
+// count: they are stopped first.
+func CheckPortsForRestart(installDir string, cfg *Config) error {
+	if inDocker(installDir, "api") && inDocker(installDir, "ui") {
+		return nil
+	}
+	if cfg.APIPort == cfg.UIPort {
+		return fmt.Errorf("port %s is set for both the api and the ui\n  Choose another port for one of them: reposwarm config set uiPort <port>\n  Nothing was stopped", cfg.APIPort)
+	}
+	for _, service := range []string{"api", "ui"} {
+		port := serviceMap[service].Port(cfg)
+		if inDocker(installDir, service) || ownPortHolder(installDir, port, cfg) != nil {
+			continue
+		}
+		if err := checkPortFree(installDir, service, port, cfg); err != nil {
+			return fmt.Errorf("%w\n  Nothing was stopped", err)
+		}
+	}
+	return nil
+}
+
 // LocalRestart stops then starts a service.
 func LocalRestart(installDir string, service string, cfg *Config) error {
 	goOn()
 	// Check if this is a Docker Compose install
 	composePath := filepath.Join(installDir, ComposeSubDir, "docker-compose.yml")
-	if IsDockerInstall(installDir) && !RunsFromSource(installDir, service) {
+	if inDocker(installDir, service) {
 		// Docker install: use docker compose up -d --force-recreate
 		// (not "restart" — restart doesn't re-read env_file changes)
 		if !isOurStack(installDir, cfg) {

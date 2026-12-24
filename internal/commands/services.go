@@ -223,6 +223,20 @@ Examples:
 				local = true
 			}
 
+			// Before the API or this command stops anything.
+			if len(args) == 0 {
+				if err := checkPortsForRestart(cfg); err != nil {
+					if flagJSON {
+						var results []map[string]any
+						for _, svc := range services {
+							results = append(results, map[string]any{"service": svc, "status": "error", "error": err.Error(), "mode": "local"})
+						}
+						_ = output.JSON(results)
+					}
+					return err
+				}
+			}
+
 			// Try API first
 			if !local {
 				client, err := getClient()
@@ -564,6 +578,19 @@ func sayWhatRunsWhenBrokenOff(cfg *config.Config, services []string) (done func(
 	return bootstrap.WhenBrokenOff(func() {
 		fmt.Fprint(os.Stderr, bootstrap.WhatRuns(installDir, services, bsCfg))
 	})
+}
+
+// checkPortsForRestart returns an error when a restart of all services would
+// find the port of the API or the UI taken.
+func checkPortsForRestart(cfg *config.Config) error {
+	if cfg == nil {
+		return nil
+	}
+	installDir, err := resolveInstallDir(cfg)
+	if err != nil {
+		return nil // each service says so
+	}
+	return bootstrap.CheckPortsForRestart(installDir, toBsConfig(cfg))
 }
 
 // restartOrder returns all services in the order of a local restart. On an
