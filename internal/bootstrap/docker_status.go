@@ -50,11 +50,10 @@ func IsDockerInstall(installDir string) bool {
 // that RepoSwarm wrote. A user can have a "temporal" folder too.
 func IsOurInstall(installDir string) bool {
 	data, err := os.ReadFile(filepath.Join(installDir, ComposeSubDir, "docker-compose.yml"))
-	return err == nil && isOurCompose(string(data))
-}
-
-// isOurCompose tells whether RepoSwarm wrote the text of a compose file.
-func isOurCompose(text string) bool {
+	if err != nil {
+		return false
+	}
+	text := string(data)
 	if strings.Contains(text, "image: ghcr.io/reposwarm/") || strings.Contains(text, "container_name: reposwarm-") {
 		return true
 	}

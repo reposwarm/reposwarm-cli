@@ -55,19 +55,20 @@ Examples:
 				}
 			}
 
-			plan := bootstrap.PlanRemoval(installDir, configDir, keepConfigFlag, cfg)
+			bsCfg := toBsConfig(cfg)
+			plan := bootstrap.PlanRemoval(installDir, configDir, keepConfigFlag, bsCfg)
 			var stop []*bootstrap.ServiceProcess
 			keep := plan.Kept
 			if _, err := os.Stat(installDir); err == nil && cfg.InstallDir != "" && !plan.Local() {
 				keep = append(keep, "no RepoSwarm install was found in "+installDir)
 			}
 			for _, service := range bootstrap.SourceServices {
-				if p := bootstrap.FindService(installDir, service); p != nil && p.Ours {
+				if p := bootstrap.FindService(installDir, service, bsCfg); p != nil && p.Ours {
 					stop = append(stop, p)
 				} else if p != nil {
 					keep = append(keep, p.LeftAlone())
 				}
-				keep = append(keep, bootstrap.Strays(installDir, service)...)
+				keep = append(keep, bootstrap.Strays(installDir, service, bsCfg)...)
 			}
 			binPath, binErr := os.Executable()
 			if binErr == nil {
@@ -78,11 +79,13 @@ Examples:
 			for _, p := range stop {
 				remove = append(remove, fmt.Sprintf("Service: stop the %s, %s", p.Service, p))
 			}
-			if plan.Stack {
+			if plan.Stack && len(plan.Added) > 0 {
+				remove = append(remove, "Docker: RepoSwarm's containers; all data stays")
+			} else if plan.Stack {
 				remove = append(remove, fmt.Sprintf("Docker: the containers and data (Temporal history, database tables) of %s", filepath.Join(installDir, config.ComposeSubDir, "docker-compose.yml")))
 			}
 			for _, dir := range plan.Clones {
-				remove = append(remove, fmt.Sprintf("Service folder: %s (RepoSwarm's clone, no changes of yours in it)", dir))
+				remove = append(remove, fmt.Sprintf("Service folder: %s (RepoSwarm's clone, with what npm or pip installed and its .env)", dir))
 			}
 			for _, path := range plan.Files {
 				remove = append(remove, "File: "+path)
@@ -183,6 +186,9 @@ Examples:
 				fmt.Println()
 			} else {
 				output.Successf("RepoSwarm has been removed.")
+				if len(keep) > 0 {
+					output.F.Info("What is listed under Will Keep is still there.")
+				}
 			}
 
 			if keepConfigFlag {

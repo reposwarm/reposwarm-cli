@@ -112,8 +112,9 @@ func (p process) runsIn(installDir, service string) bool {
 // FindService returns the live process that has the number in the service's
 // .pid file, or nil. The system gives the number of an ended process to
 // another program later, so the process is ours only when it looks like the
-// service, runs in its folder and began before the file was written.
-func FindService(installDir, service string) *ServiceProcess {
+// service, runs in its folder and began before the file was written, and the
+// folder is RepoSwarm's clone: the user can have an "api" folder too.
+func FindService(installDir, service string, cfg *Config) *ServiceProcess {
 	path := filepath.Join(installDir, service, service+".pid")
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -136,7 +137,8 @@ func FindService(installDir, service string) *ServiceProcess {
 	}
 	info, err := os.Stat(path)
 	// A minute of slack: the clock can have been corrected since.
-	ours := err == nil && p.started.Before(info.ModTime().Add(time.Minute)) && p.runsIn(installDir, service)
+	ours := err == nil && p.started.Before(info.ModTime().Add(time.Minute)) && p.runsIn(installDir, service) &&
+		notOurClone(filepath.Join(installDir, service), cfg) == ""
 	return &ServiceProcess{p, service, ours}
 }
 
@@ -146,64 +148,70 @@ func (p *ServiceProcess) Stop() error {
 	if !p.Ours {
 		return errors.New(p.LeftAlone())
 	}
-	table, err := processTable()
-	if err != nil {
-		return err
-	}
-	tree := []process{p.process}
-	for i := 0; i < len(tree); i++ { // tree grows while it is walked
-		for _, child := range table {
-			if child.ppid == tree[i].pid && child.pid != os.Getpid() {
-				tree = append(tree, child)
-			}
-		}
-	}
+	tree := map[int]process{p.pid: p.process}
 	// npm does not always pass a signal on, so each process gets its own.
 	for _, try := range []struct {
 		signal syscall.Signal
 		wait   time.Duration
 	}{{syscall.SIGTERM, 10 * time.Second}, {syscall.SIGKILL, 3 * time.Second}} {
-		if tree, err = stillLive(tree); err != nil {
-			return err
-		}
-		for _, q := range tree {
-			_ = syscall.Kill(q.pid, try.signal)
-		}
-		for end := time.Now().Add(try.wait); len(tree) > 0 && time.Now().Before(end); {
-			time.Sleep(100 * time.Millisecond)
-			if tree, err = stillLive(tree); err != nil {
+		signaled := map[int]bool{}
+		for end := time.Now().Add(try.wait); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+			if err := refresh(tree); err != nil {
 				return err
+			}
+			if len(tree) == 0 {
+				return nil
+			}
+			for pid := range tree {
+				if !signaled[pid] { // once each: a second SIGTERM can cut a clean end short
+					_ = syscall.Kill(pid, try.signal)
+					signaled[pid] = true
+				}
 			}
 		}
 	}
-	if len(tree) > 0 {
-		return fmt.Errorf("the %s did not stop: %s. Stop it with: kill -9 %d", p.Service, tree[0], tree[0].pid)
+	for _, q := range tree {
+		return fmt.Errorf("the %s did not stop: %s. Stop it with: kill -9 %d", p.Service, q, q.pid)
 	}
 	return nil
 }
 
-// stillLive returns the processes that still run. The start time tells a
-// process from a later one with the same number.
-func stillLive(old []process) ([]process, error) {
+// refresh drops the processes that ended from the tree and adds what the
+// others started since. The start time tells a process from a later one with
+// the same number.
+func refresh(tree map[int]process) error {
 	table, err := processTable()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return slices.DeleteFunc(slices.Clone(old), func(p process) bool {
-		now, ok := table[p.pid]
-		return !ok || !now.started.Equal(p.started)
-	}), nil
+	for pid, p := range tree {
+		if now, ok := table[pid]; !ok || !now.started.Equal(p.started) {
+			delete(tree, pid)
+		}
+	}
+	for grown := true; grown; {
+		grown = false
+		for pid, p := range table {
+			_, parent := tree[p.ppid]
+			_, known := tree[pid]
+			if parent && !known && pid != os.Getpid() {
+				tree[pid] = p
+				grown = true
+			}
+		}
+	}
+	return nil
 }
 
 // Strays names the processes that look like the service and run in its folder
 // but are not in its .pid file: an earlier stop can have left them, or a
 // person started them by hand. They are for the person to stop.
-func Strays(installDir, service string) []string {
+func Strays(installDir, service string, cfg *Config) []string {
 	table, err := processTable()
 	if err != nil {
 		return nil
 	}
-	started := FindService(installDir, service)
+	started := FindService(installDir, service, cfg)
 	var strays []string
 	for _, p := range table {
 		// Its children have its folder too.
