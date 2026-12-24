@@ -740,14 +740,15 @@ func saidYes(reader *bufio.Reader, question string) bool {
 	return answer == "" || answer == "y" || answer == "yes"
 }
 
-// ensureWorkerEnv creates an empty worker.env when there is none. 'config
-// worker-env set' writes to that file only when it exists.
+// ensureWorkerEnv creates an empty worker.env when there is none and leaves an
+// existing one as it is. 'config worker-env set' writes to that file only when
+// it exists.
 func ensureWorkerEnv(installDir string) error {
 	path := filepath.Join(installDir, bootstrap.ComposeSubDir, "worker.env")
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if os.IsExist(err) {
+	if _, err := os.Stat(path); err == nil {
 		return nil
 	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0600)
 	if err != nil {
 		return err
 	}
