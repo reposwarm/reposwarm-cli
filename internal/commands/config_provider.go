@@ -314,8 +314,11 @@ Examples:
 				oldCredentials = dropOldCredentials(dockerDir, client, savedAuth, chosenAuth, given)
 				if clientErr == nil {
 					for _, key := range oldCredentials {
-						syncErrs = append(syncErrs, key+": the old value was not removed")
+						syncErrs = append(syncErrs, fmt.Sprintf("%s: the old value is still there and a retry does not remove it, run: %s", key, unsetCommand(key)))
 					}
+				}
+				if len(oldCredentials) == 0 {
+					checkBedrockCredentials(dockerDir, client, cfg.ProviderConfig.BedrockAuth)
 				}
 			}
 
@@ -331,9 +334,6 @@ Examples:
 						}
 					} else if !flagJSON {
 						output.F.Success(fmt.Sprintf("Worker env vars written to %s", workerEnvPath))
-					}
-					if config.Provider(provider) == config.ProviderBedrock {
-						checkBedrockCredentials(composeDir, cfg.ProviderConfig.BedrockAuth)
 					}
 
 					// Auto-restart worker to pick up new env
@@ -689,7 +689,13 @@ func newProviderSetCmd() *cobra.Command {
 
 			// The old auth method's credentials go before the new values are written
 			apiClient, _ := getClient()
-			dropOldCredentials(dockerDir, apiClient, savedAuth, chosenAuth, nil)
+			if checkFlag && dockerDir != "" {
+				apiClient = nil // the API is not asked in this mode, see below
+			}
+			stillThere := dropOldCredentials(dockerDir, apiClient, savedAuth, chosenAuth, nil)
+			if config.Provider(provider) == config.ProviderBedrock && len(stillThere) == 0 {
+				checkBedrockCredentials(dockerDir, apiClient, cfg.ProviderConfig.BedrockAuth)
+			}
 
 			// Write to worker.env file for Docker installs (offline fallback)
 			if bootstrap.IsDockerInstall(installDir) {
@@ -711,9 +717,6 @@ func newProviderSetCmd() *cobra.Command {
 					if !flagJSON {
 						output.F.Success(fmt.Sprintf("Worker env vars written to %s", workerEnvPath))
 					}
-				}
-				if config.Provider(provider) == config.ProviderBedrock {
-					checkBedrockCredentials(composeDir, cfg.ProviderConfig.BedrockAuth)
 				}
 			} else if !setPinFlag {
 				// The API may hold a pin set by hand: only pinning sends pins.

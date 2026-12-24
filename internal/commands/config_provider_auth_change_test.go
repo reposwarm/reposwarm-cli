@@ -74,7 +74,7 @@ var authChanges = []authChange{
 	{"setup: only the key ID is new", "access-keys", oldPair + oldToken, setupBedrock("--auth-method", "access-keys", "--aws-key", "AKNEW", "--aws-secret", "SKOLD"),
 		"AWS_ACCESS_KEY_ID=AKNEW\nAWS_SECRET_ACCESS_KEY=SKOLD\n"},
 	// AWS_DEFAULT_PROFILE wins over AWS_PROFILE in the worker's AWS SDK.
-	{"setup: a new profile", "profile", "AWS_PROFILE=old\nAWS_DEFAULT_PROFILE=old\n", setupBedrock("--auth-method", "profile", "--aws-profile", "corp"), "AWS_PROFILE=corp\n"},
+	{"setup: a new profile", "profile", "AWS_PROFILE=OLDPROF\nAWS_DEFAULT_PROFILE=OLDPROF\n", setupBedrock("--auth-method", "profile", "--aws-profile", "corp"), "AWS_PROFILE=corp\n"},
 	{"setup: another provider", "access-keys", "AWS_SESSION_TOKEN=TOKOLD\n",
 		[]string{"config", "provider", "setup", "--non-interactive", "--provider", "anthropic", "--auth-method", "iam-role"}, "AWS_SESSION_TOKEN=TOKOLD\n"},
 	{"setup: same method, no key", "access-keys", allOld, setupBedrock("--auth-method", "access-keys"), allOld},

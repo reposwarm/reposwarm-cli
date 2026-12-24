@@ -59,90 +59,111 @@ func oldCredentialKeys(saved, chosen config.BedrockAuthMethod, given, current ma
 			return append(keys, "AWS_SESSION_TOKEN")
 		}
 	}
+	// The AWS SDK prefers AWS_DEFAULT_PROFILE to the AWS_PROFILE given now.
+	if _, ok := given["AWS_PROFILE"]; ok {
+		keys = append(keys, "AWS_DEFAULT_PROFILE")
+	}
 	return keys
 }
 
 // dropOldCredentials removes the credentials that oldCredentialKeys names from
-// the worker env: from worker.env in composeDir ("" without Docker) and from
-// the env behind the API (client is nil when there is none). It returns the
-// keys the worker can still find. The next run sees no change of method, so
-// it would not remove them: the user is told how to.
+// the worker env: from worker.env in composeDir, or without Docker (composeDir
+// is "") from the env behind the API (client is nil when there is none). It
+// returns the keys the worker may still find. The next run sees no change of
+// method and would not remove them, so the user is told how to.
 func dropOldCredentials(composeDir string, client *api.Client, saved, chosen config.BedrockAuthMethod, given map[string]string) (left []string) {
-	var env map[string]string
-	envPath := filepath.Join(composeDir, "worker.env")
-	if composeDir != "" {
-		env = readEnvLines(envPath)
-	}
-	keys := oldCredentialKeys(saved, chosen, given, env)
-	if len(keys) == 0 {
-		return nil
-	}
-
-	var notRemoved []string
-	for _, key := range keys {
-		if client != nil {
-			var resp any
-			if err := client.Delete(ctx(), "/workers/worker-1/env/"+api.PathSegment(key), &resp); err == nil {
-				continue
-			} else if composeDir != "" {
-				client = nil // with Docker the API only has a copy: do not wait for it again
-			}
-		}
-		notRemoved = append(notRemoved, key)
-	}
-
+	var removed []string
 	if composeDir == "" {
-		left = notRemoved
-		if len(left) < len(keys) {
-			say("note", "Old AWS credentials are removed from the worker env.")
-		}
+		removed, left = dropFromWorkerAPI(client, oldCredentialKeys(saved, chosen, given, nil))
 	} else {
-		var removed []string
-		for _, key := range keys {
-			if _, ok := env[key]; ok {
-				delete(env, key)
-				removed = append(removed, key)
-			}
-		}
-		if len(removed) == 0 {
-			return nil
-		}
-		if err := writeWorkerEnvMap(envPath, env); err != nil {
-			left = removed
-		} else {
-			say("note", "Removed the old AWS credentials from worker.env: "+strings.Join(removed, ", "))
-		}
+		envPath := filepath.Join(composeDir, "worker.env")
+		keys := oldCredentialKeys(saved, chosen, given, readEnvLines(envPath))
+		removed, left = dropFromWorkerEnvFile(envPath, keys)
+		// The API has a copy that only its own answers use, so nothing is said.
+		dropFromWorkerAPI(client, keys)
 	}
-
+	if len(removed) > 0 {
+		say("note", "Removed the old AWS credentials from the worker env: "+strings.Join(removed, ", "))
+	}
 	if len(left) > 0 {
 		say("warning", "Old AWS credentials were not removed, so the worker may still use them. Remove each one that is set, then restart the worker:")
 		for _, key := range left {
-			say("note", "  reposwarm config worker-env unset "+key)
+			say("note", "  "+unsetCommand(key))
 		}
 	}
 	return left
 }
 
-// checkBedrockCredentials looks at a Docker install after a Bedrock command
-// and says what keeps the worker from using the saved auth method.
-func checkBedrockCredentials(composeDir string, method config.BedrockAuthMethod) {
-	env := readEnvLines(filepath.Join(composeDir, "worker.env"))
+func unsetCommand(key string) string {
+	return "reposwarm config worker-env unset " + key
+}
+
+func dropFromWorkerEnvFile(path string, keys []string) (removed, left []string) {
+	env := readEnvLines(path)
+	for _, key := range keys {
+		if _, ok := env[key]; ok {
+			delete(env, key)
+			removed = append(removed, key)
+		}
+	}
+	if len(removed) == 0 {
+		return nil, nil
+	}
+	if err := writeWorkerEnvMap(path, env); err != nil {
+		return nil, removed
+	}
+	return removed, nil
+}
+
+func dropFromWorkerAPI(client *api.Client, keys []string) (removed, left []string) {
+	if client == nil || len(keys) == 0 {
+		return nil, keys
+	}
+	present, err := workerEnvKeysBehindAPI(client)
+	if err != nil {
+		return nil, keys
+	}
+	for _, key := range keys {
+		if !present[key] {
+			continue
+		}
+		var resp any
+		if err := client.Delete(ctx(), "/workers/worker-1/env/"+api.PathSegment(key), &resp); err != nil {
+			left = append(left, key)
+		} else {
+			removed = append(removed, key)
+		}
+	}
+	return removed, left
+}
+
+// checkBedrockCredentials says what keeps the worker from using the saved auth
+// method: a credential of another one, or a profile it cannot read.
+func checkBedrockCredentials(composeDir string, client *api.Client, method config.BedrockAuthMethod) {
+	present := map[string]bool{}
+	if composeDir != "" {
+		for key, value := range readEnvLines(filepath.Join(composeDir, "worker.env")) {
+			present[key] = value != ""
+		}
+	} else if client != nil {
+		present, _ = workerEnvKeysBehindAPI(client) // unknown when it fails
+	}
 	var others []string
 	for _, key := range credentialsOfOtherMethods(method) {
-		if env[key] != "" {
+		if present[key] {
 			others = append(others, key)
 		}
 	}
 	if len(others) > 0 {
-		say("warning", fmt.Sprintf("The auth method is %s, but worker.env also holds %s, and the worker can use that instead. To remove one: reposwarm config worker-env unset <KEY>",
-			orDefault(string(method), "iam-role"), strings.Join(others, ", ")))
+		say("warning", fmt.Sprintf("The auth method is %s, but the worker env also holds %s, and the worker can use that instead. To remove one: %s",
+			orDefault(string(method), "iam-role"), strings.Join(others, ", "), unsetCommand("<KEY>")))
 	}
 
-	if method != config.BedrockAuthProfile && method != config.BedrockAuthSSO {
+	if composeDir == "" || (method != config.BedrockAuthProfile && method != config.BedrockAuthSSO) {
 		return
 	}
 	compose, err := os.ReadFile(filepath.Join(composeDir, "docker-compose.yml"))
 	if err == nil && !strings.Contains(string(compose), bootstrap.AWSContainerDir) {
-		say("warning", "The worker does not see ~/.aws, so it cannot use a profile. Unless mountAwsDir is off, this mounts it: reposwarm upgrade all")
+		say("warning", "The worker does not see ~/.aws, so it cannot use a profile. If this machine has ~/.aws and mountAwsDir is not off, this mounts it: reposwarm upgrade all")
 	}
 }
