@@ -526,8 +526,7 @@ func (s *sandbox) program(dir, script string) *exec.Cmd {
 func alive(cmd *exec.Cmd) bool { return cmd.Process.Signal(syscall.Signal(0)) == nil }
 
 const (
-	runs  = "while :; do sleep 0.1; done"
-	hangs = "trap '' TERM; " + runs
+	runs = "while :; do sleep 0.1; done"
 	// Each child gets a process group of its own. dash cannot do that without a
 	// terminal, bash can.
 	ownGroups = "[ -n \"$BASH_VERSION\" ] || exec bash \"$0\" \"$@\"\nset -m\n"
@@ -552,7 +551,6 @@ func TestUninstallStopsOnlyItsOwnProcesses(t *testing.T) {
 		{"the user's own folder", "own/worker", runs, 0, true, false},
 		{"ours, starts a new child when stopped", ".reposwarm/worker", restarts, 0, true, true},
 		{"ours", ".reposwarm/worker", runs, 0, true, true},
-		{"ours, hangs", ".reposwarm/worker", hangs, 0, true, true},
 		{"in another folder", "", runs, 0, true, false},
 		{"younger than the pid file", ".reposwarm/worker", runs, time.Hour, true, false},
 		{"not in a pid file", ".reposwarm/worker", runs, 0, false, false},

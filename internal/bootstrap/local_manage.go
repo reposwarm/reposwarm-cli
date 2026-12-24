@@ -238,7 +238,8 @@ func LocalStop(installDir string, service string, cfg *Config) error {
 		os.Remove(pidPath)
 		return nil // it ended by itself
 	}
-	if err := p.Stop(); err != nil {
+	// On stderr: with --json only the result goes to stdout.
+	if err := p.Stop(func(line string) { fmt.Fprintf(os.Stderr, "  ℹ %s\n", line) }); err != nil {
 		return err
 	}
 	os.Remove(pidPath)

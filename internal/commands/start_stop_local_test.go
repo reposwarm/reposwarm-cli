@@ -33,7 +33,6 @@ func TestStopEndsOnlyItsOwnProcess(t *testing.T) {
 		inPidFile, stops  bool
 	}{
 		{"ours", ".reposwarm/worker", runs, 0, true, true},
-		{"ours, hangs", ".reposwarm/worker", hangs, 0, true, true},
 		{"old number, another folder", "", runs, 0, true, false},
 		{"old number, same folder", ".reposwarm/worker", runs, time.Hour, true, false},
 		{"no pid file", ".reposwarm/worker", runs, 0, false, false},

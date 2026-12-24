@@ -148,33 +148,56 @@ func FindService(installDir, service string, cfg *Config) *ServiceProcess {
 	return &ServiceProcess{p, service, ours}
 }
 
+// workerTime is how long the worker gets to end. After SIGTERM it finishes the
+// work it has or reports it as failed, which takes it up to 120 seconds
+// (shutdown_grace_seconds in investigate_worker.py). Work that is cut off is
+// tried again only after its timeout, up to 15 minutes later.
+var workerTime = 2 * time.Minute
+
+// stopStep is one try to end a service.
+type stopStep struct {
+	signal   syscall.Signal
+	wait     time.Duration
+	mainOnly bool // leave what the process started alone, while it runs
+}
+
 // Stop ends the process and what it started in its process group: first with SIGTERM, and
 // with SIGKILL when it hangs. A child with its own group lives on: the API
 // starts the worker and the UI that way, and a terminal has one too. Stop
-// refuses a process that is not ours.
-func (p *ServiceProcess) Stop() error {
+// refuses a process that is not ours. say gets a line for the person when the
+// worker takes its time.
+func (p *ServiceProcess) Stop(say func(string)) error {
 	if !p.Ours {
 		return errors.New(p.LeftAlone())
 	}
-	tree := map[int]process{p.pid: p.process}
 	// npm does not always pass a signal on, so each process gets its own.
-	for _, try := range []struct {
-		signal syscall.Signal
-		wait   time.Duration
-	}{{syscall.SIGTERM, 10 * time.Second}, {syscall.SIGKILL, 3 * time.Second}} {
+	steps := []stopStep{{syscall.SIGTERM, 10 * time.Second, false}, {syscall.SIGKILL, 3 * time.Second, false}}
+	if p.Service == "worker" { // it still needs the commands that it runs
+		steps = append([]stopStep{{syscall.SIGTERM, workerTime, true}}, steps...)
+	}
+	tree := map[int]process{p.pid: p.process}
+	for _, step := range steps {
 		signaled := map[int]bool{}
-		for end := time.Now().Add(try.wait); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		said := false
+		for begin := time.Now(); time.Since(begin) < step.wait; time.Sleep(100 * time.Millisecond) {
 			if err := refresh(tree, p.Service); err != nil {
 				return err
 			}
 			if len(tree) == 0 {
 				return nil
 			}
+			if _, runs := tree[p.pid]; step.mainOnly && !runs {
+				break
+			}
 			for pid := range tree {
-				if !signaled[pid] { // once each: a second SIGTERM can cut a clean end short
-					_ = syscall.Kill(pid, try.signal)
+				if !signaled[pid] && (pid == p.pid || !step.mainOnly) { // once each: a second SIGTERM can cut a clean end short
+					_ = syscall.Kill(pid, step.signal)
 					signaled[pid] = true
 				}
+			}
+			if step.mainOnly && !said && time.Since(begin) > time.Second {
+				say(fmt.Sprintf("The worker (PID %d) can finish the work it has. Waiting up to %.0f seconds for it...", p.pid, workerTime.Seconds()))
+				said = true
 			}
 		}
 	}
