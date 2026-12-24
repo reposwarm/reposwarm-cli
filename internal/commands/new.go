@@ -570,7 +570,12 @@ func detectExistingInstall(dir string, jsonMode, agentMode, forceMode bool) (kee
 
 func isServiceUp(url string) bool {
 	client := &http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get(url)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return false
+	}
+	req.Close = true // an open connection would make this process a user of the port
+	resp, err := client.Do(req)
 	if err != nil {
 		return false
 	}

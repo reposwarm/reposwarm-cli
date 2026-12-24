@@ -356,12 +356,16 @@ func writeLocalStackFiles(temporalDir, bind string, cfg *Config, token string, g
 		envVars = append(envVars, "AWS_REGION="+v)
 	}
 	envPath := filepath.Join(temporalDir, ".env")
-	if old, err := os.ReadFile(envPath); err == nil && !isOurEnv(old) {
+	if old, err := os.ReadFile(envPath); err != nil || !isOurEnv(old) {
 		backup, err := setAside(envPath)
 		if err != nil {
 			return err
 		}
-		printer.Info("The old .env has lines of yours. It was kept as " + backup)
+		if backup != "" {
+			msg := "The old .env has lines of yours. It was kept as " + backup
+			printer.Success(msg)
+			log.Success(msg)
+		}
 	}
 	if err := writeFileAtomic(envPath, []byte(strings.Join(envVars, "\n")+"\n"), 0600); err != nil {
 		return fmt.Errorf("writing .env: %w", err)

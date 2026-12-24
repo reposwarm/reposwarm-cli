@@ -31,11 +31,21 @@ func checkInstallFolder(installDir string) error {
 			return fmt.Errorf("%s was not made by RepoSwarm; nothing was changed. Move it away, or choose another folder with --dir", path)
 		}
 	}
-	if !ours {
-		return nil
+	if env, err := os.ReadFile(filepath.Join(composeDir, ".env")); err == nil {
+		for _, key := range []string{"COMPOSE_FILE", "COMPOSE_PROJECT_NAME"} {
+			if strings.Contains(string(env), key) {
+				return fmt.Errorf("%s in %s can point docker compose at another project; nothing was changed. Remove that line first", key, filepath.Join(composeDir, ".env"))
+			}
+		}
 	}
-	if other := otherProjectFolder(composeDir); other != "" {
-		return fmt.Errorf("the containers of the install in %s were started from %s, and Docker cannot tell the two apart; nothing was changed. Use --dir with the folder they were started from, or remove them there first", installDir, other)
+	projects := []string{"reposwarm"} // what the new compose file is called
+	if data, err := os.ReadFile(filepath.Join(composeDir, "docker-compose.yml")); err == nil && !strings.Contains("\n"+string(data), "\nname: reposwarm") {
+		projects = append(projects, ComposeSubDir) // the oldest installs have the name of their folder
+	}
+	for _, project := range projects {
+		if other := otherProjectFolder(project, composeDir); other != "" {
+			return fmt.Errorf("there are containers of the Docker project %q that were started from %s, and this set-up would take them over; nothing was changed. Use the install there, or remove its containers first (this keeps their data): docker compose -p %s down", project, other, project)
+		}
 	}
 	return nil
 }
@@ -53,27 +63,21 @@ func isOurEnv(data []byte) bool {
 	return true
 }
 
-// otherProjectFolder returns the folder of containers that have the project
-// name of composeDir but were started from another folder, or "". Every
-// install is the project "reposwarm" (the oldest ones "temporal"), so
-// docker compose in composeDir would stop and remove those too.
-func otherProjectFolder(composeDir string) string {
-	own, err := os.Stat(composeDir)
-	if err != nil {
-		return ""
-	}
-	data, _ := os.ReadFile(filepath.Join(composeDir, "docker-compose.yml"))
-	project := ComposeSubDir
-	if strings.Contains("\n"+string(data), "\nname: reposwarm") {
-		project = "reposwarm"
-	}
+// otherProjectFolder returns the folder of containers that belong to the
+// Docker project but were started from another folder than composeDir, or "".
+// All installs share a project name, so docker compose in composeDir would
+// stop, replace or remove those too.
+func otherProjectFolder(project, composeDir string) string {
+	own, _ := os.Stat(composeDir) // nil for a new folder
 	out, _ := exec.Command("docker", "ps", "-a", "--filter", "label=com.docker.compose.project="+project,
 		"--format", `{{.Label "com.docker.compose.project.working_dir"}}`).Output()
-	for _, dir := range strings.Split(string(out), "\n") {
+	for _, dir := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		info, err := os.Stat(dir)
 		// A folder that is gone was moved or deleted: nobody uses it.
-		if info, err := os.Stat(dir); err == nil && !os.SameFile(info, own) {
-			return dir
+		if dir == "" || os.IsNotExist(err) || (err == nil && own != nil && os.SameFile(info, own)) {
+			continue
 		}
+		return dir
 	}
 	return ""
 }
