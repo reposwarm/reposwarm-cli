@@ -1,6 +1,11 @@
 package commands
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	"github.com/reposwarm/reposwarm-cli/internal/config"
+)
 
 // Pins hold the model IDs of the provider they were made for. A switch to
 // another provider must not resolve the model through them.
@@ -157,6 +162,46 @@ func TestProviderSetDropsPinsOnlyOnASwitch(t *testing.T) {
 			}
 			if !tc.wantPins && len(pins) != 0 {
 				t.Errorf("saved pins = %v, want none", pins)
+			}
+		})
+	}
+}
+
+// Releases before v1.3.212 kept the old provider's pins on `config set
+// provider`, and a pinned model can be retired. The worker cannot use such a
+// pin: `provider set` drops it, says so, and keeps the good ones.
+func TestProviderSetDropsPinsTheProviderCannotUse(t *testing.T) {
+	tests := []struct {
+		name     string
+		provider string
+		badPin   string
+	}{
+		{"an Anthropic ID on bedrock", "bedrock", "claude-sonnet-5-5"},
+		{"a Bedrock ID on anthropic", "anthropic", "us.anthropic.claude-sonnet-5-5"},
+		{"a retired model", "bedrock", "us.anthropic.claude-3-5-haiku-20241022-v1:0"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			newRecordingServer(t, 200, map[string]any{
+				"providerConfig": map[string]any{
+					"provider":  tc.provider,
+					"modelPins": map[string]string{"sonnet": tc.badPin, "opus": "my-pinned-id"},
+				},
+			})
+			out, err := runCmd(t, "config", "provider", "set", tc.provider, "--model", "sonnet")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := loadTestConfig(t)
+			pins := cfg.ProviderConfig.ModelPins
+			if _, ok := pins["sonnet"]; ok || pins["opus"] != "my-pinned-id" {
+				t.Errorf("saved pins = %v, want only opus", pins)
+			}
+			if want := config.ResolveModel("sonnet", config.Provider(tc.provider), nil); cfg.DefaultModel != want {
+				t.Errorf("saved defaultModel = %q, want %q", cfg.DefaultModel, want)
+			}
+			if !strings.Contains(out, tc.badPin) {
+				t.Errorf("the output does not name the dropped pin:\n%s", out)
 			}
 		})
 	}
