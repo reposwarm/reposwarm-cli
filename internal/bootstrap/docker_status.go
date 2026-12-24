@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -50,16 +51,22 @@ func IsDockerInstall(installDir string) bool {
 // that RepoSwarm wrote. A user can have a "temporal" folder too.
 func IsOurInstall(installDir string) bool {
 	data, err := os.ReadFile(filepath.Join(installDir, ComposeSubDir, "docker-compose.yml"))
-	if err != nil {
-		return false
-	}
+	return err == nil && isOurCompose(data)
+}
+
+// isOurCompose tells whether RepoSwarm wrote a compose file. It looks at more
+// than one place, so that a line the user edited does not lock them out of
+// their install, and one of our images in a file of the user does not make it
+// ours.
+func isOurCompose(data []byte) bool {
 	text := string(data)
-	if strings.Contains(text, "image: ghcr.io/reposwarm/") || strings.Contains(text, "container_name: reposwarm-") {
-		return true
+	has := func(parts ...string) bool {
+		return !slices.ContainsFunc(parts, func(part string) bool { return !strings.Contains(text, part) })
 	}
-	// The first releases ran only Temporal in Docker and named RepoSwarm nowhere.
-	return strings.Contains(text, "SKIP_DEFAULT_NAMESPACE_CREATION=false") &&
-		strings.Contains(text, "temporal-data:/var/lib/postgresql/data")
+	// Every release wrote the first pair. The other two came later.
+	return has("SKIP_DEFAULT_NAMESPACE_CREATION=false", "temporal-data:/var/lib/postgresql/data") ||
+		has("container_name: reposwarm-temporal", "container_name: reposwarm-postgres", "container_name: reposwarm-dynamodb") ||
+		has("image: ghcr.io/reposwarm/api:", "image: ghcr.io/reposwarm/worker:", "image: ghcr.io/reposwarm/ui:")
 }
 
 // DockerComposeServices returns the status of all Docker Compose services.
