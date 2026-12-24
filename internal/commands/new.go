@@ -58,7 +58,8 @@ Examples:
 			// --local mode: automated setup
 			if localMode {
 				// Check if there's already a local install
-				if existing := detectExistingInstall(dir, flagJSON, flagAgent, forceMode); existing {
+				keep, replace := detectExistingInstall(dir, flagJSON, flagAgent, forceMode)
+				if keep {
 					return nil
 				}
 				cliCfg, _ := config.Load()
@@ -75,6 +76,7 @@ Examples:
 					BindAddress:    cliCfg.BindAddress,
 					MountAWSDir:    cliCfg.MountAWSDir,
 					Region:         cliCfg.Region,
+					ReplaceInstall: replace,
 				}
 				if bsCfg.Region == "" {
 					bsCfg.Region = env.AWSRegion
@@ -354,7 +356,7 @@ Examples:
 
 	cmd.Flags().StringVar(&dir, "dir", "", "Installation directory (default: ~/.reposwarm)")
 	cmd.Flags().BoolVar(&agentMode, "agent", false, "Auto-launch coding agent for installation")
-	cmd.Flags().BoolVar(&forceMode, "force", false, "Destroy existing install without prompting")
+	cmd.Flags().BoolVar(&forceMode, "force", false, "Replace a running install without asking: deletes its containers and data, keeps files and settings")
 	cmd.Flags().BoolVar(&guideOnly, "guide-only", false, "Only generate guide files, don't prompt")
 	cmd.Flags().BoolVar(&localMode, "local", false, "Automated local setup: start Temporal, API, Worker, and UI")
 	cmd.Flags().StringVar(&archHubURL, "arch-hub-url", "", "Architecture hub base URL (e.g. https://github.com/my-org)")
@@ -492,12 +494,13 @@ func cfgToBootstrap(cliCfg *config.Config, env *bootstrap.Environment) *bootstra
 }
 
 // detectExistingInstall checks for an existing local installation and prompts
-// the user on what to do. Returns true if we should abort (user chose to keep existing).
-func detectExistingInstall(dir string, jsonMode, agentMode, forceMode bool) bool {
-	// Check if the install directory exists with content
-	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) == 0 {
-		return false // No existing install
+// the user on what to do. keep means stop here and leave the install as it is;
+// replace means that its containers and data go before the new set-up. Nothing
+// is removed here: the user can still say no to the plan.
+func detectExistingInstall(dir string, jsonMode, agentMode, forceMode bool) (keep, replace bool) {
+	// Something that answers on our ports does not make a folder an install.
+	if !bootstrap.IsOurInstall(dir) {
+		return false, false
 	}
 
 	// Check if services are actually running
@@ -507,16 +510,15 @@ func detectExistingInstall(dir string, jsonMode, agentMode, forceMode bool) bool
 	if !temporalUp && !apiUp {
 		// Directory exists but nothing is running — might be leftover from a failed install
 		// Continue without prompting (setupLocal handles existing dirs gracefully)
-		return false
+		return false, false
 	}
 
 	// Services are running!
 	if forceMode {
 		if !jsonMode && !agentMode {
-			output.F.Info("Existing installation found — destroying (--force)")
+			output.F.Info("Existing installation found — replacing it (--force)")
 		}
-		teardownExisting(dir)
-		return false // Continue with fresh install
+		return false, true
 	}
 
 	if jsonMode {
@@ -527,13 +529,13 @@ func detectExistingInstall(dir string, jsonMode, agentMode, forceMode bool) bool
 			"temporal":   temporalUp,
 			"api":        apiUp,
 		})
-		return true
+		return true, false
 	}
 
 	if agentMode {
 		fmt.Fprintf(os.Stderr, "A local RepoSwarm installation is already running at %s\n", dir)
 		fmt.Fprintln(os.Stderr, "Use --force to destroy and reinstall, or manage with: reposwarm status")
-		return true
+		return true, false
 	}
 
 	// Interactive prompt
@@ -558,12 +560,10 @@ func detectExistingInstall(dir string, jsonMode, agentMode, forceMode bool) bool
 
 	switch strings.ToLower(strings.TrimSpace(choice)) {
 	case "d", "destroy":
-		output.F.Info("Tearing down existing installation...")
-		teardownExisting(dir)
-		return false // Continue with fresh install
+		return false, true
 	default:
 		output.F.Success("Keeping existing installation. Use 'reposwarm status' to check health.")
-		return true // Abort
+		return true, false
 	}
 }
 
@@ -575,38 +575,6 @@ func isServiceUp(url string) bool {
 	}
 	resp.Body.Close()
 	return resp.StatusCode < 500
-}
-
-func teardownExisting(dir string) {
-	// Stop docker compose (handles both old "temporal" and new "reposwarm" project names)
-	temporalDir := filepath.Join(dir, config.ComposeSubDir)
-	if _, err := os.Stat(filepath.Join(temporalDir, "docker-compose.yml")); err == nil {
-		// Try new project name first
-		cmd := exec.Command("docker", "compose", "down", "-v")
-		cmd.Dir = temporalDir
-		cmd.Run()
-		// Also clean up old "temporal" project containers if they exist
-		bootstrap.CleanupOldProjectContainers(temporalDir)
-		output.F.Info("  Containers stopped")
-	}
-
-	// Kill processes from PID files
-	for _, sub := range []string{"api", "worker", "ui"} {
-		pidFile := filepath.Join(dir, sub, sub+".pid")
-		data, err := os.ReadFile(pidFile)
-		if err != nil {
-			continue
-		}
-		pid := strings.TrimSpace(string(data))
-		killCmd := exec.Command("kill", pid)
-		if killCmd.Run() == nil {
-			output.F.Info(fmt.Sprintf("  %s process stopped (PID %s)", sub, pid))
-		}
-	}
-
-	// Remove the directory
-	os.RemoveAll(dir)
-	output.F.Info("  Install directory removed")
 }
 
 // showPlanAndConfirm displays the full setup plan and asks for confirmation.

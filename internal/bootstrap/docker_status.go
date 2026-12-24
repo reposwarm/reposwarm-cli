@@ -46,6 +46,22 @@ func IsDockerInstall(installDir string) bool {
 	return err == nil
 }
 
+// IsOurInstall tells whether installDir holds a temporal/docker-compose.yml
+// that RepoSwarm wrote. A user can have a "temporal" folder too.
+func IsOurInstall(installDir string) bool {
+	data, err := os.ReadFile(filepath.Join(installDir, ComposeSubDir, "docker-compose.yml"))
+	if err != nil {
+		return false
+	}
+	text := string(data)
+	if strings.Contains(text, "ghcr.io/reposwarm/") || strings.Contains(text, "container_name: reposwarm-") {
+		return true
+	}
+	// The first releases ran only Temporal in Docker and named RepoSwarm nowhere.
+	return strings.Contains(text, "SKIP_DEFAULT_NAMESPACE_CREATION=false") &&
+		strings.Contains(text, "temporal-data:/var/lib/postgresql/data")
+}
+
 // DockerComposeServices returns the status of all Docker Compose services.
 func DockerComposeServices(installDir string) ([]DockerService, error) {
 	composeDir := filepath.Join(installDir, ComposeSubDir)

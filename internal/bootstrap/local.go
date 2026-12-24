@@ -31,6 +31,7 @@ type Config struct {
 	BindAddress     string            // host IP for the API and web page ports ("" = 127.0.0.1)
 	MountAWSDir     string            // "off" never mounts ~/.aws into the worker; "" / "auto" when needed
 	ProviderEnvVars map[string]string // Provider-specific env vars (CLAUDE_CODE_USE_BEDROCK, CLAUDE_PROVIDER, etc.)
+	ReplaceInstall  bool              // SetupLocal first removes the containers and data of the install in installDir
 }
 
 // LocalSetupResult holds the outcome of each setup step.
@@ -62,6 +63,12 @@ type Printer interface {
 // Config values drive repo URLs, ports, table names, and model IDs.
 func SetupLocal(env *Environment, installDir string, cfg *Config, printer Printer) (*LocalSetupResult, error) {
 	result := &LocalSetupResult{InstallDir: installDir}
+
+	// Before anything is written, stopped or removed.
+	if err := checkNoForeignFiles(installDir); err != nil {
+		result.Steps = append(result.Steps, LocalStepResult{"install-folder", "fail", err.Error()})
+		return result, err
+	}
 
 	// Initialize install log
 	log := NewInstallLog(installDir)
@@ -116,7 +123,7 @@ func SetupLocal(env *Environment, installDir string, cfg *Config, printer Printe
 	// Step 2: Start all services (Temporal + API + Worker + UI via Docker Compose)
 	log.Section("Docker Compose Setup")
 	printer.Section("Starting all services (Docker Compose)")
-	if err := setupDocker(installDir, cfg, token, printer, log); err != nil {
+	if err := setupDocker(installDir, cfg, token, printer, log, result); err != nil {
 		result.Steps = append(result.Steps, LocalStepResult{"docker-compose", "fail", err.Error()})
 		return result, fmt.Errorf("docker compose setup: %w", err)
 	}
@@ -184,7 +191,7 @@ func killProcessOnPort(port string) {
 	// Give it a moment to release the port
 	time.Sleep(500 * time.Millisecond)
 }
-func setupDocker(installDir string, cfg *Config, token string, printer Printer, log *InstallLog) error {
+func setupDocker(installDir string, cfg *Config, token string, printer Printer, log *InstallLog, result *LocalSetupResult) error {
 	temporalDir := filepath.Join(installDir, ComposeSubDir)
 	// Check the settings before anything is stopped or written.
 	bind, err := checkStackSettings(cfg)
@@ -204,6 +211,15 @@ func setupDocker(installDir string, cfg *Config, token string, printer Printer, 
 	if _, err := os.Stat(filepath.Join(temporalDir, "docker-compose.yml")); err == nil {
 		printer.Info("Stopping existing containers...")
 		log.RunCmd(temporalDir, "docker", "compose", "down")
+	}
+	if cfg.ReplaceInstall {
+		msg, err := removeOldStack(installDir, log)
+		if err != nil {
+			return err
+		}
+		printer.Success(msg)
+		log.Success(msg)
+		result.Steps = append(result.Steps, LocalStepResult{"old-install", "ok", msg})
 	}
 
 	if err := writeLocalStackFiles(temporalDir, bind, cfg, token, os.Getenv, hostAWSDir(), printer, log); err != nil {
