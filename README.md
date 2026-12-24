@@ -261,6 +261,8 @@ reposwarm config provider setup \
   --non-interactive
 ```
 
+> **Changing the auth method:** when you name another auth method, or give new credentials, the AWS credentials of the other methods are removed from the worker, and the output names them. New access keys also remove an old `AWS_SESSION_TOKEN`; for temporary keys, set theirs afterwards with `reposwarm config worker-env set AWS_SESSION_TOKEN <token>` and `reposwarm restart worker`. The same method with no new credential keeps what is there.
+
 > **How IAM role auth works in Docker:** The worker container runs with `network_mode: host`, sharing the host's network stack. This lets the AWS SDK inside the container reach EC2 instance metadata (IMDSv2) and so use the instance role, much like a task role in ECS Fargate. No credential injection or special configuration needed. Host networking does not bring in the host's `~/.aws`: that folder reaches the worker only through a read-only mount, made only when the worker's identity needs it and never with `mountAwsDir off` (see [Remote Access via SSH Tunnel](#-remote-access-via-ssh-tunnel)).
 
 #### Using OpenAI, Gemini, or Other Models via LiteLLM
