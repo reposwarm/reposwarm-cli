@@ -528,6 +528,9 @@ func alive(cmd *exec.Cmd) bool { return cmd.Process.Signal(syscall.Signal(0)) ==
 const (
 	runs  = "while :; do sleep 0.1; done"
 	hangs = "trap '' TERM; " + runs
+	// Each child gets a process group of its own. dash cannot do that without a
+	// terminal, bash can.
+	ownGroups = "[ -n \"$BASH_VERSION\" ] || exec bash \"$0\" \"$@\"\nset -m\n"
 	// The new child begins one second after the signal.
 	restarts = `trap 'sleep 1; sh -c "trap \"\" TERM; while :; do sleep 0.1; done" & echo $! > "../../child.pid"' TERM; ` + runs
 )
@@ -603,7 +606,7 @@ func TestUninstallLeavesAProgramThatHasItsOwnGroup(t *testing.T) {
 	s := newSandbox(t)
 	s.config("")
 	s.clone(".reposwarm", "worker", "git@github-work:me/reposwarm.git") // a fork through an ssh alias
-	cmd := s.program(".reposwarm/worker", "set -m; sh -c '"+runs+"' & echo $! > ../../child.pid; wait")
+	cmd := s.program(".reposwarm/worker", ownGroups+"sh -c '"+runs+"' & echo $! > ../../child.pid; wait")
 	s.write(".reposwarm/worker", "worker.pid", fmt.Sprint(cmd.Process.Pid))
 	data, err := os.ReadFile(filepath.Join(s.home, "child.pid"))
 	if err != nil {
