@@ -496,6 +496,45 @@ func TestHalfAPairIsNamedWithoutAMethodToo(t *testing.T) {
 	}
 }
 
+// The old session token does not fit a new pair. Half of one leaves it there, so
+// the commands that finish the pair must name it too.
+func TestHalfANewPairNamesTheOldToken(t *testing.T) {
+	const unsetToken = "reposwarm config worker-env unset AWS_SESSION_TOKEN"
+	for _, half := range [][]string{{"--aws-key", "AKNEW"}, {"--aws-secret", "SKNEW"}} {
+		path := dockerInstallWithEnv(t, map[string]any{"provider": "bedrock", "bedrockAuth": "access-keys"}, oldPair+oldToken)
+		withCat(t)
+		out, err := runCmd(t, setupBedrock(half...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, unsetToken) {
+			t.Errorf("%v: the old token is not named:\n%s", half, out)
+		}
+		for _, line := range strings.Split(out, "\n") {
+			if _, command, found := strings.Cut(line, "reposwarm config worker-env "); found {
+				args := strings.Fields(strings.Replace(command, "<value>", "OTHERHALF", 1))
+				if _, err := runCmd(t, append([]string{"config", "worker-env"}, args...)...); err != nil {
+					t.Fatalf("%q: %v", command, err)
+				}
+			}
+		}
+		if _, err := runCmd(t, setBedrock("--model", "opus")...); err != nil {
+			t.Fatal(err)
+		}
+		got := awsCredentials(readEnvLines(path))
+		if _, hasToken := got["AWS_SESSION_TOKEN"]; hasToken || len(got) != 2 {
+			t.Errorf("%v: after the printed commands the worker has %v, want a pair and no token", half, got)
+		}
+	}
+	// The same half, or no token: nothing to say.
+	for env, key := range map[string]string{oldPair: "AKNEW", oldPair + oldToken: "AKOLD"} {
+		dockerInstallWithEnv(t, map[string]any{"provider": "bedrock", "bedrockAuth": "access-keys"}, env)
+		if out, err := runCmd(t, setupBedrock("--aws-key", key)...); err != nil || strings.Contains(out, "AWS_SESSION_TOKEN") {
+			t.Errorf("speaks of a token (%v):\n%s", err, out)
+		}
+	}
+}
+
 // Naming the method once more does not make the missing key appear.
 func TestAMissingCredentialIsNamedEveryTime(t *testing.T) {
 	dockerInstallWithEnv(t, map[string]any{"provider": "bedrock", "bedrockAuth": "api-keys"}, "")
