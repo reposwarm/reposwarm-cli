@@ -288,6 +288,9 @@ Examples:
 			// makes the command fail.
 			var results []map[string]any
 			var failed []string
+			if len(args) == 0 {
+				services = restartOrder(cfg)
+			}
 			for _, svc := range services {
 				if err := restartLocalWithWait(svc, wait, timeout); err != nil {
 					failed = append(failed, svc)
@@ -538,6 +541,22 @@ func stopLocal(svc string) error {
 	return nil
 }
 
+// restartOrder returns all services in the order of a local restart. On an
+// install from source it also stops the UI: one that an earlier release started
+// can be on the port that the API needs.
+func restartOrder(cfg *config.Config) []string {
+	if cfg == nil {
+		return knownServices
+	}
+	installDir, err := resolveInstallDir(cfg)
+	if err != nil || !bootstrap.RunsFromSource(installDir, "api") || !bootstrap.RunsFromSource(installDir, "ui") {
+		return knownServices
+	}
+	_ = bootstrap.LocalStop(installDir, "ui", toBsConfig(cfg)) // when it does not stop, its restart says so
+	// The worker ends when it finds no Temporal, and can take minutes to stop.
+	return []string{"temporal", "api", "ui", "worker"}
+}
+
 // restartLocal restarts a service locally.
 func restartLocal(svc string) error {
 	return restartLocalWithWait(svc, false, 0)
@@ -563,7 +582,7 @@ func restartLocalWithWait(svc string, wait bool, timeout int) error {
 	}
 
 	// Wait for Docker container health if requested
-	if wait && (cfg.IsDockerInstall() || bootstrap.IsDockerInstall(installDir)) {
+	if wait && (cfg.IsDockerInstall() || bootstrap.IsDockerInstall(installDir)) && !bootstrap.RunsFromSource(installDir, svc) {
 		if !flagJSON {
 			output.F.Info(fmt.Sprintf("Waiting for %s to be healthy...", svc))
 		}

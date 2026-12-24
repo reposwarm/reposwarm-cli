@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -250,11 +251,24 @@ func LocalStop(installDir string, service string, cfg *Config) error {
 	return nil
 }
 
+// RunsFromSource tells whether a service is a process on the host. An old
+// install from source has a compose file too, for Temporal only.
+func RunsFromSource(installDir, service string) bool {
+	if !slices.Contains(SourceServices, service) || !isDir(filepath.Join(installDir, service)) {
+		return false
+	}
+	if !IsDockerInstall(installDir) {
+		return true
+	}
+	inDocker, _, err := ownServices(filepath.Join(installDir, ComposeSubDir))
+	return err == nil && IsOurInstall(installDir) && !slices.Contains(inDocker, service)
+}
+
 // LocalRestart stops then starts a service.
 func LocalRestart(installDir string, service string, cfg *Config) error {
 	// Check if this is a Docker Compose install
 	composePath := filepath.Join(installDir, ComposeSubDir, "docker-compose.yml")
-	if _, err := os.Stat(composePath); err == nil {
+	if IsDockerInstall(installDir) && !RunsFromSource(installDir, service) {
 		// Docker install: use docker compose up -d --force-recreate
 		// (not "restart" — restart doesn't re-read env_file changes)
 		if !IsOurInstall(installDir) {
