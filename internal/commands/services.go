@@ -37,7 +37,8 @@ func resolveInstallDir(cfg *config.Config) (string, error) {
 			output.F.Info(fmt.Sprintf("[verbose] Checking candidate: %s", candidate))
 			output.F.Info(fmt.Sprintf("[verbose]   IsLocalInstall: %v, IsDockerInstall: %v", bootstrap.IsLocalInstall(candidate), bootstrap.IsDockerInstall(candidate)))
 		}
-		if bootstrap.IsLocalInstall(candidate) || bootstrap.IsDockerInstall(candidate) {
+		// Not only by the names of its folders: this can be a project of the user.
+		if bootstrap.IsInstallFolder(candidate, toBsConfig(cfg)) {
 			cfg.InstallDir = candidate
 			// cfg may hold env overrides, which are for this run only:
 			// save the new dir in a copy read from the file.

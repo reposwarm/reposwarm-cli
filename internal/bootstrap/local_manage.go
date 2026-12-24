@@ -168,6 +168,12 @@ func LocalStart(installDir string, service string, cfg *Config) error {
 		return fmt.Errorf("%s is already running (PID %d)", service, status.PID)
 	}
 
+	if service != "temporal" {
+		if strays := Strays(installDir, service, cfg); len(strays) > 0 {
+			return fmt.Errorf("the %s was not started, one runs already: %s", service, strings.Join(strays, "; "))
+		}
+	}
+
 	switch service {
 	case "temporal":
 		return localStartTemporal(installDir, cfg)
@@ -193,7 +199,11 @@ func LocalStop(installDir string, service string, cfg *Config) error {
 		if err != nil {
 			return err
 		}
-		if out, err := composeOwn(composeDir, project, "stop"); err != nil {
+		services, _, err := ownServices(composeDir)
+		if err != nil {
+			return err
+		}
+		if out, err := composeOwn(composeDir, project, append([]string{"stop"}, services...)...); err != nil {
 			return fmt.Errorf("docker compose stop failed: %w\n%s", err, out)
 		}
 		return nil
@@ -213,6 +223,9 @@ func LocalStop(installDir string, service string, cfg *Config) error {
 		if _, err := os.Stat(pidPath); err != nil {
 			return fmt.Errorf("%s is not running (no PID file)", service)
 		}
+		if reason := notOurClone(filepath.Dir(pidPath), cfg); reason != "" {
+			return fmt.Errorf("%s is not running, and %s was left alone: %s", service, filepath.Dir(pidPath), reason)
+		}
 		os.Remove(pidPath)
 		return nil // it ended by itself
 	}
@@ -230,6 +243,9 @@ func LocalRestart(installDir string, service string, cfg *Config) error {
 	if _, err := os.Stat(composePath); err == nil {
 		// Docker install: use docker compose up -d --force-recreate
 		// (not "restart" — restart doesn't re-read env_file changes)
+		if !IsOurInstall(installDir) {
+			return fmt.Errorf("%s was not made by RepoSwarm; nothing was started", composePath)
+		}
 		composeDir := filepath.Join(installDir, ComposeSubDir)
 		release, err := beforeComposeUp(composeDir)
 		if err != nil {
@@ -253,6 +269,9 @@ func localStartTemporal(installDir string, cfg *Config) error {
 	composePath := filepath.Join(temporalDir, "docker-compose.yml")
 	if _, err := os.Stat(composePath); os.IsNotExist(err) {
 		return fmt.Errorf("docker-compose.yml not found at %s", composePath)
+	}
+	if !IsOurInstall(installDir) {
+		return fmt.Errorf("%s was not made by RepoSwarm; nothing was started", composePath)
 	}
 
 	release, err := beforeComposeUp(temporalDir)
@@ -320,14 +339,14 @@ func localStartAPI(installDir string, cfg *Config) error {
 func localStartWorker(installDir string, cfg *Config) error {
 	workerDir := filepath.Join(installDir, "worker")
 
-	logFile, err := os.Create(filepath.Join(workerDir, "worker.log"))
-	if err != nil {
-		return fmt.Errorf("creating log file: %w", err)
-	}
-
 	pythonPath := filepath.Join(workerDir, ".venv", "bin", "python")
 	if _, err := os.Stat(pythonPath); os.IsNotExist(err) {
 		return fmt.Errorf("Python venv not found at %s (run 'reposwarm new --local' first)", pythonPath)
+	}
+
+	logFile, err := os.Create(filepath.Join(workerDir, "worker.log"))
+	if err != nil {
+		return fmt.Errorf("creating log file: %w", err)
 	}
 
 	workerModule := "worker.main"

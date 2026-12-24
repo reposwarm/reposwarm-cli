@@ -252,21 +252,36 @@ func cloneGit(dir string, args ...string) (string, error) {
 	return string(out), err
 }
 
+// IsInstallFolder tells whether dir holds our stack or a clone of a service. A
+// folder called "api" or "temporal" alone says nothing.
+func IsInstallFolder(dir string, cfg *Config) bool {
+	return IsOurInstall(dir) || slices.ContainsFunc(SourceServices, func(service string) bool {
+		return notOurRepo(filepath.Join(dir, service), cfg) == ""
+	})
+}
+
 // notOurClone returns why a service folder is not a clone that the installer
 // made, or "" when it is.
 func notOurClone(dir string, cfg *Config) string {
-	service := filepath.Base(dir)
 	// The installer made the log at the first start. A clone without it is the
 	// user's own: the installer took an existing folder as it was.
+	if !isFile(filepath.Join(dir, filepath.Base(dir)+".log")) {
+		return "not made by RepoSwarm"
+	}
+	return notOurRepo(dir, cfg)
+}
+
+// notOurRepo returns why a folder is not a clone of a RepoSwarm service, or "".
+func notOurRepo(dir string, cfg *Config) string {
 	info, err := os.Lstat(filepath.Join(dir, ".git"))
-	if isLink(dir) || err != nil || !info.IsDir() || !isFile(filepath.Join(dir, service+".log")) {
+	if isLink(dir) || err != nil || !info.IsDir() {
 		return "not made by RepoSwarm"
 	}
 	url, err := cloneGit(dir, "config", "--get", "remote.origin.url")
 	if err != nil {
 		return fmt.Sprintf("git could not tell where it comes from: %v", err)
 	}
-	if url = strings.TrimSpace(url); !ourRepos.MatchString(url) && url != serviceRepoURL(service, cfg) {
+	if url = strings.TrimSpace(url); !ourRepos.MatchString(url) && url != serviceRepoURL(filepath.Base(dir), cfg) {
 		return "a clone of " + url
 	}
 	return ""
