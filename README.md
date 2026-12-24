@@ -81,6 +81,8 @@ reposwarm doctor                  # Full health check
 reposwarm show ui                 # Open the web UI
 ```
 
+Without a terminal (a script, CI), `new --local` starts the stack and skips the provider and git questions, so the saved provider stays. Configure both later with `reposwarm config provider setup --provider ...` and `reposwarm config worker-env set ...`.
+
 ### 🚀 First Time Setup (Remote Server)
 
 ```bash
@@ -199,7 +201,7 @@ RepoSwarm supports three provider backends:
 #### Anthropic (Direct API)
 
 ```bash
-# Interactive
+# Interactive (needs a terminal)
 reposwarm config provider setup
 
 # Non-interactive

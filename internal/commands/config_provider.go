@@ -55,7 +55,7 @@ Supported providers:
   bedrock    — Amazon Bedrock (needs AWS credentials)
   litellm    — LiteLLM proxy (needs proxy URL and optional key)
 
-Interactive mode walks you through each step.
+Interactive mode walks you through each step. It needs a terminal.
 Non-interactive mode requires --provider and provider-specific flags.
 
 Examples:
@@ -91,7 +91,11 @@ Examples:
 			apiKey := apiKeyFlag
 
 			if !nonInterFlag && !flagAgent && provider == "" {
-				// Interactive mode
+				// Interactive mode. With nobody to answer, the prompts' defaults
+				// would replace the saved provider.
+				if !stdinIsTerminal() {
+					return fmt.Errorf("--provider is required when stdin is not a terminal")
+				}
 				reader := bufio.NewReader(os.Stdin)
 
 				fmt.Println()
