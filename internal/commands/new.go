@@ -33,7 +33,8 @@ func newNewCmd() *cobra.Command {
 		Short: "Set up a new local RepoSwarm installation",
 		Long: `Detects your local environment, generates a tailored installation guide,
 and optionally hands it to a coding agent (Claude Code, Codex, etc.) for 
-interactive setup.
+interactive setup. Without a terminal, or with --for-agent, a coding agent
+starts only when you pass --agent.
 
 Use --local to automatically set up and start all services locally
 (Temporal, API, Worker, UI) via Docker Compose using pre-built images.
@@ -313,15 +314,16 @@ Examples:
 				return err
 			}
 
-			// Check for coding agent
+			// Offer a coding agent only to a person who can answer. An agent can
+			// spend money, so the end of input (Ctrl-D) is not a yes.
 			agent := env.AgentName()
-			if agent != "" && !agentMode {
+			if agent != "" && !agentMode && !flagAgent && stdinIsTerminal() {
 				fmt.Printf("\n  %s detected! Use it for interactive installation? [Y/n] ",
 					output.Bold(agentDisplayName(agent)))
 				reader := bufio.NewReader(os.Stdin)
-				line, _ := reader.ReadString('\n')
+				line, err := reader.ReadString('\n')
 				line = strings.TrimSpace(strings.ToLower(line))
-				if line == "" || line == "y" || line == "yes" {
+				if err == nil && (line == "" || line == "y" || line == "yes") {
 					agentMode = true
 				}
 			}
@@ -822,6 +824,9 @@ func setupArchHub(reader *bufio.Reader, cfg *config.Config) {
 
 	// 1. GitHub token
 	existingEnv, _ := bootstrap.ReadWorkerEnvFile(cfg.EffectiveInstallDir())
+	if existingEnv == nil { // no worker.env yet
+		existingEnv = make(map[string]string)
+	}
 	existingToken := existingEnv["GITHUB_TOKEN"]
 
 	if existingToken != "" {
