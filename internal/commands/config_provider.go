@@ -382,8 +382,8 @@ Examples:
 				// For non-Docker installs, also sync env vars via API
 				cfg2, cfgErr2 := config.Load()
 				isDocker := cfgErr2 == nil && isLocalInstall(cfg2) && getComposeDir(cfg2) != ""
+				var writeErr error
 				if !isDocker {
-					var writeErr error
 					for k, v := range workerVars {
 						body := map[string]string{"value": v}
 						var resp any
