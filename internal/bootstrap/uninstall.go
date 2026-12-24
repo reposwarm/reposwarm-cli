@@ -235,7 +235,7 @@ func (r *Removal) Remove() []error {
 }
 
 // ourRepos are the places that a release cloned the services from.
-var ourRepos = regexp.MustCompile(`^(https://|git@|ssh://git@)github\.com[/:](reposwarm/reposwarm(-api|-ui)?|loki-bedlam/reposwarm-(api|ui)|royosherove/repo-swarm)(\.git)?/?$`)
+var ourRepos = regexp.MustCompile(`(?i)^(https://|git@|ssh://git@)github\.com[/:](reposwarm/reposwarm(-api|-ui)?|loki-bedlam/reposwarm-(api|ui)|royosherove/repo-swarm)(\.git)?/?$`)
 
 // generated is what the installer, npm, pip and the services themselves leave
 // in each clone. The worker's temp folders are not here: they can hold results.
@@ -260,9 +260,12 @@ func originURL(dir string) (string, error) {
 	return strings.TrimSpace(url), err
 }
 
-// repoName is the last part of the URL of our repositories, also of a fork, a
-// mirror or an ssh alias.
-var repoName = regexp.MustCompile(`[/:](reposwarm(-api|-ui)?|repo-swarm)(\.git)?/?$`)
+var (
+	// repoName is in the URL of our repositories, also of a fork, a mirror or an
+	// ssh alias.
+	repoName  = regexp.MustCompile(`(?i)[/:][^/:]*(reposwarm|repo-swarm)[^/:]*/?$`)
+	remoteURL = regexp.MustCompile(`(?m)^\s*url\s*=\s*(\S+)`)
+)
 
 // isServiceFolder tells whether RepoSwarm's code is in a service folder, so
 // that what the .pid file there names is a service of RepoSwarm. The user can
@@ -271,8 +274,17 @@ func isServiceFolder(dir string, cfg *Config) bool {
 	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
 		return false
 	}
-	url, err := originURL(dir)
-	return err == nil && (repoName.MatchString(url) || url == serviceRepoURL(filepath.Base(dir), cfg))
+	var urls []string
+	if out, err := cloneGit(dir, "config", "--get-regexp", `^remote\..*\.url$`); err == nil {
+		urls = strings.Fields(out)
+	} else if data, err := os.ReadFile(filepath.Join(dir, ".git", "config")); err == nil { // no git here
+		for _, m := range remoteURL.FindAllStringSubmatch(string(data), -1) {
+			urls = append(urls, m[1])
+		}
+	}
+	return slices.ContainsFunc(urls, func(url string) bool {
+		return repoName.MatchString(url) || url == serviceRepoURL(filepath.Base(dir), cfg)
+	})
 }
 
 // IsInstallFolder tells whether dir holds our stack or the code of a service.
@@ -388,7 +400,7 @@ func isGenerated(dir, service, state, path string) bool {
 func ownProject(composeDir string) (string, error) {
 	project := composeProject(composeDir)
 	if project == "" {
-		return "", errors.New("the name in docker-compose.yml cannot be read, so its containers were left alone")
+		return "", errors.New("the Docker project name in docker-compose.yml or .env cannot be read, so its containers were left alone")
 	}
 	if other := otherProjectFolder(project, composeDir); other != "" {
 		return "", fmt.Errorf("the containers of the Docker project %q were started from %s, so they and their data were left alone", project, other)
@@ -451,17 +463,21 @@ func ownServices(composeDir string) (services []string, added bool, err error) {
 var (
 	composeNameLine = regexp.MustCompile(`(?m)^name:\s*["']?([a-z0-9][a-z0-9_-]*)["']?\s*(#.*)?$`)
 	anyNameLine     = regexp.MustCompile(`(?m)^["']?name["']?\s*:`)
-	envProjectLine  = regexp.MustCompile(`(?m)^\s*COMPOSE_PROJECT_NAME\s*=\s*["']?([a-z0-9][a-z0-9_-]*)`)
+	envProjectLine  = regexp.MustCompile(`(?m)^\s*(?:export\s+)?COMPOSE_PROJECT_NAME\s*=\s*["']?([a-z0-9][a-z0-9_-]*)["']?\s*$`)
+	anyProjectLine  = regexp.MustCompile(`(?m)^\s*(export\s+)?COMPOSE_PROJECT_NAME\b`)
 )
 
 // composeProject returns the Docker project of the compose file, found the way
 // docker compose finds it: .env, then the name in the file, then the folder. It
-// is "" when the name has a variable in it.
+// is "" when the name cannot be read, such as one with a variable in it.
 func composeProject(composeDir string) string {
 	env, _ := os.ReadFile(filepath.Join(composeDir, ".env"))
 	compose, _ := os.ReadFile(filepath.Join(composeDir, "docker-compose.yml"))
 	if m := envProjectLine.FindSubmatch(env); m != nil {
 		return string(m[1])
+	}
+	if anyProjectLine.Match(env) {
+		return ""
 	}
 	if m := composeNameLine.FindSubmatch(compose); m != nil {
 		return string(m[1])
@@ -485,8 +501,15 @@ type composeNames struct {
 }
 
 func readComposeNames(data []byte) (file composeNames, err error) {
-	err = yaml.Unmarshal(data, &file)
-	return file, err
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	if err := decoder.Decode(&file); err != nil {
+		return file, err
+	}
+	var more any
+	if err := decoder.Decode(&more); err != io.EOF {
+		return file, errors.New("it has a second document")
+	}
+	return file, nil
 }
 
 // addedToCompose names what no release wrote: services, volumes, and other
@@ -494,7 +517,7 @@ func readComposeNames(data []byte) (file composeNames, err error) {
 func addedToCompose(data []byte) []string {
 	file, err := readComposeNames(data)
 	if err != nil {
-		return []string{"text that cannot be read"}
+		return []string{"text that cannot be read (" + err.Error() + ")"}
 	}
 	var added []string
 	for name := range file.Services {

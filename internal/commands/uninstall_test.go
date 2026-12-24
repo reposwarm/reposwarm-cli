@@ -427,10 +427,11 @@ func TestUninstallTouchesOnlyItsOwnDockerProject(t *testing.T) {
 
 	// Something of the user in our file: its container and all data stay.
 	for name, compose := range map[string]string{
-		"volume":         ourCompose + "  my-data:\n",
-		"service":        strings.Replace(ourCompose, "services:\n", "services:\n  shop:\n    image: shop\n", 1),
-		"include":        ourCompose + "include:\n  - ../shop.yml\n",
-		"another volume": strings.Replace(ourCompose, "  temporal-data:\n", "  temporal-data:\n    name: shop-db\n", 1),
+		"volume":          ourCompose + "  my-data:\n",
+		"service":         strings.Replace(ourCompose, "services:\n", "services:\n  shop:\n    image: shop\n", 1),
+		"second document": ourCompose + "---\nservices:\n  shop:\n    image: shop\n",
+		"include":         ourCompose + "include:\n  - ../shop.yml\n",
+		"another volume":  strings.Replace(ourCompose, "  temporal-data:\n", "  temporal-data:\n    name: shop-db\n", 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newSandbox(t)
@@ -439,10 +440,47 @@ func TestUninstallTouchesOnlyItsOwnDockerProject(t *testing.T) {
 			s.write(".reposwarm", "temporal/docker-compose.yml", compose)
 			out := s.run("", nil, "uninstall", "--force")
 			s.wantThere(out, ".reposwarm/temporal/docker-compose.yml", ".reposwarm/temporal/worker.env")
+			if name == "second document" { // cannot be read, so all of it is left alone
+				if s.dockerLog() != "" && strings.Contains(s.dockerLog(), "compose -p") {
+					t.Errorf("docker: %s", s.dockerLog())
+				}
+				return
+			}
 			if log := s.dockerLog(); strings.Contains(log, "down") || !strings.Contains(log, "rm --stop --force postgres temporal api") {
 				t.Errorf("docker: %s", log)
 			}
 		})
+	}
+
+	// One edited line does not make our file foreign.
+	s = newSandbox(t)
+	s.config("")
+	s.install(".reposwarm")
+	s.write(".reposwarm", "temporal/docker-compose.yml", `name: reposwarm
+services:
+  postgres:
+    container_name: reposwarm-postgres
+    volumes:
+      - ./data:/var/lib/postgresql/data
+  temporal:
+    container_name: reposwarm-temporal
+  dynamodb-local:
+    container_name: reposwarm-dynamodb
+`)
+	out = s.run("", nil, "uninstall", "--force")
+	if !strings.Contains(s.dockerLog(), "down -v") {
+		t.Errorf("docker: %s\n%s", s.dockerLog(), out)
+	}
+
+	for _, line := range []string{"COMPOSE_PROJECT_NAME=${USER}-swarm", "export COMPOSE_PROJECT_NAME=${X}"} {
+		s = newSandbox(t)
+		s.config("")
+		s.install(".reposwarm")
+		s.write(".reposwarm", "temporal/.env", line+"\n")
+		s.run("", nil, "uninstall", "--force")
+		if s.dockerLog() != "" {
+			t.Errorf("%s: docker: %s", line, s.dockerLog())
+		}
 	}
 
 	// The project cannot be read: no other project is touched.
@@ -586,4 +624,24 @@ func TestUninstallLeavesAProgramThatHasItsOwnGroup(t *testing.T) {
 		t.Errorf("the program with its own group was stopped:\n%s", out)
 	}
 	s.wantThere(out, ".reposwarm/worker/main.txt")
+}
+
+// The error page of next dev opens the user's editor.
+func TestUninstallLeavesTheEditorThatNextOpened(t *testing.T) {
+	s := newSandbox(t)
+	s.config("")
+	s.clone(".reposwarm", "api", "https://github.com/RepoSwarm/RepoSwarm-API.git")
+	editor := s.write("tools", "vim", "#!/bin/sh\n"+runs)
+	if err := os.Chmod(editor, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := s.program(".reposwarm/api", editor+" main.txt & echo $! > ../../child.pid; wait")
+	s.write(".reposwarm/api", "api.pid", fmt.Sprint(cmd.Process.Pid))
+	data, _ := os.ReadFile(filepath.Join(s.home, "child.pid"))
+
+	out := s.run("", nil, "uninstall", "--force")
+
+	if alive(cmd) || !lives(string(data)) {
+		t.Errorf("api alive = %v, editor lives = %v; output:\n%s", alive(cmd), lives(string(data)), out)
+	}
 }

@@ -173,7 +173,7 @@ func LocalStart(installDir string, service string, cfg *Config) error {
 	}
 
 	if service != "temporal" && !isServiceFolder(svcDir, cfg) {
-		return fmt.Errorf("%s is not a clone of RepoSwarm's %s, so nothing was started", svcDir, service)
+		return fmt.Errorf("%s is not a clone of RepoSwarm's %s, so nothing was started. If it is, name its git URL first: reposwarm config set %sRepoUrl <url>", svcDir, service, service)
 	}
 	if service == "worker" { // the api and the ui have a port to tell
 		for _, stray := range strays(installDir, service, cfg) {

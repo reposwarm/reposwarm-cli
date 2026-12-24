@@ -26,6 +26,10 @@ var serviceCommand = map[string]*regexp.Regexp{
 	"worker": regexp.MustCompile(`(?i)python`),
 }
 
+// nodeChild is what npm and node start for the api and the ui. The error page
+// of next dev also starts the user's editor, which must live on.
+var nodeChild = regexp.MustCompile(`^(\S*/)?(npm|node|next\S*|sh -c)( |$)`)
+
 // process is one row of the process table.
 type process struct {
 	pid, ppid int
@@ -160,7 +164,7 @@ func (p *ServiceProcess) Stop() error {
 	}{{syscall.SIGTERM, 10 * time.Second}, {syscall.SIGKILL, 3 * time.Second}} {
 		signaled := map[int]bool{}
 		for end := time.Now().Add(try.wait); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
-			if err := refresh(tree); err != nil {
+			if err := refresh(tree, p.Service); err != nil {
 				return err
 			}
 			if len(tree) == 0 {
@@ -183,7 +187,7 @@ func (p *ServiceProcess) Stop() error {
 // refresh drops the processes that ended from the tree and adds what the
 // others started since. The start time tells a process from a later one with
 // the same number; it moves a little when the clock is corrected.
-func refresh(tree map[int]process) error {
+func refresh(tree map[int]process, service string) error {
 	table, err := processTable()
 	if err != nil {
 		return err
@@ -193,12 +197,17 @@ func refresh(tree map[int]process) error {
 			delete(tree, pid)
 		}
 	}
+	// This command can run in a shell or an agent that the service started.
+	callers := map[int]bool{}
+	for p, ok := table[os.Getpid()]; ok && !callers[p.pid]; p, ok = table[p.ppid] {
+		callers[p.pid] = true
+	}
 	for grown := true; grown; {
 		grown = false
 		for pid, p := range table {
 			parent, ok := tree[p.ppid]
 			_, known := tree[pid]
-			if ok && !known && p.group == parent.group && pid != os.Getpid() {
+			if ok && !known && p.group == parent.group && !callers[pid] && (service == "worker" || nodeChild.MatchString(p.args)) {
 				tree[pid] = p
 				grown = true
 			}

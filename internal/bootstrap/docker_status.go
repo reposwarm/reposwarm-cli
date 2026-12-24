@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -53,13 +54,19 @@ func IsOurInstall(installDir string) bool {
 	return err == nil && isOurCompose(data)
 }
 
-// isOurCompose tells whether RepoSwarm wrote a compose file. Every release
-// wrote these two lines. One of our images alone does not make a file of the
-// user ours.
+// isOurCompose tells whether RepoSwarm wrote a compose file. It looks at more
+// than one place, so that a line the user edited does not lock them out of
+// their install, and one of our images in a file of the user does not make it
+// ours.
 func isOurCompose(data []byte) bool {
 	text := string(data)
-	return strings.Contains(text, "SKIP_DEFAULT_NAMESPACE_CREATION=false") &&
-		strings.Contains(text, "temporal-data:/var/lib/postgresql/data")
+	has := func(parts ...string) bool {
+		return !slices.ContainsFunc(parts, func(part string) bool { return !strings.Contains(text, part) })
+	}
+	// Every release wrote the first pair. The other two came later.
+	return has("SKIP_DEFAULT_NAMESPACE_CREATION=false", "temporal-data:/var/lib/postgresql/data") ||
+		has("container_name: reposwarm-temporal", "container_name: reposwarm-postgres", "container_name: reposwarm-dynamodb") ||
+		has("image: ghcr.io/reposwarm/api:", "image: ghcr.io/reposwarm/worker:", "image: ghcr.io/reposwarm/ui:")
 }
 
 // DockerComposeServices returns the status of all Docker Compose services.
