@@ -200,9 +200,14 @@ func TestNewLocalRefusesATemporalFolderOfTheUser(t *testing.T) {
 		files map[string]string
 	}{
 		{"docker-compose.yml", map[string]string{"temporal/docker-compose.yml": usersCompose}},
-		{".env", map[string]string{"temporal/.env": "PASSWORD=mine\n"}},
+		{".env", map[string]string{"temporal/.env": "MY_API_BEARER_TOKEN=x\nPASSWORD=mine\n"}},
+		{"compose.yaml", map[string]string{"temporal/compose.yaml": usersCompose}}, // docker compose prefers it to ours
+		{"compose.yml", map[string]string{"temporal/docker-compose.yml": bootstrap.TemporalComposeLocal(), "temporal/compose.yml": usersCompose}},
 	} {
 		for _, flag := range []string{"--force", "--json", "--for-agent"} {
+			if len(tc.files) > 1 && flag != "--force" {
+				continue // `new` stops earlier: the install runs
+			}
 			t.Run(tc.name+" "+flag, func(t *testing.T) {
 				savedBedrockConfig(t)
 				dir := t.TempDir()
@@ -290,11 +295,118 @@ func TestNewLocalCleansUpOnlyItsOwnOldContainers(t *testing.T) {
 
 	want := "label=" + "com.docker.compose.project.working_dir=" + filepath.Join(dir, config.ComposeSubDir)
 	for _, line := range strings.Split(docker, "\n") {
-		if strings.HasPrefix(line, "ps ") && !strings.Contains(line, want) {
+		if strings.HasPrefix(line, "ps -a -q") && !strings.Contains(line, want) {
 			t.Errorf("containers are looked up without %q: %s", want, line)
 		}
 	}
 	if !strings.Contains(docker, "rm -f old1") {
 		t.Errorf("the old containers of this install were not removed:\n%s", docker)
+	}
+}
+
+// Enter at the plan is a yes, the end of input is not: it would delete data
+// that nobody agreed to delete.
+func TestNewLocalReplacesNothingWithoutAnAnswer(t *testing.T) {
+	for _, typed := range []string{"d\n", "d k\n"} {
+		t.Run(typed, func(t *testing.T) {
+			savedBedrockConfig(t)
+			dir := t.TempDir()
+			writeTree(t, dir, map[string]string{"temporal/docker-compose.yml": bootstrap.TemporalComposeLocal()})
+
+			out, docker, err := newLocalOverAnswers(t, typed, "--dir", dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(docker, "compose down") {
+				t.Errorf("the install was removed without a yes:\n%s\n%s", docker, out)
+			}
+		})
+	}
+}
+
+// Every install has the same project name in Docker, so "down -v" in one
+// folder would delete the data of an install in another.
+func TestNewLocalLeavesAnInstallInAnotherFolderAlone(t *testing.T) {
+	savedBedrockConfig(t)
+	dir, other := t.TempDir(), t.TempDir()
+	files := map[string]string{"temporal/docker-compose.yml": bootstrap.TemporalComposeLocal()}
+	writeTree(t, dir, files)
+	fakeHTTP(t, func(*http.Request) int { return 200 })
+	stubDocker(t)
+	log := logDocker(t)
+	stub := "#!/bin/sh\necho \"$*\" >> '" + log + "'\ncase \"$1\" in ps) echo '" + other + "';; *) echo ok;; esac\n"
+	if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), "docker"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stdinFrom(t, "")
+
+	_, err := runCmd(t, "new", "--local", "--force", "--dir", dir)
+
+	if err == nil || !strings.Contains(err.Error(), other) {
+		t.Errorf("error = %v, want one that names %s", err, other)
+	}
+	docker, _ := os.ReadFile(log)
+	if strings.Contains(string(docker), "compose down") {
+		t.Errorf("the other install was removed:\n%s", docker)
+	}
+	wantTree(t, dir, files)
+}
+
+// The user can have added lines to our .env. The set-up writes it again.
+func TestNewLocalKeepsLinesTheUserAddedToEnv(t *testing.T) {
+	savedBedrockConfig(t)
+	dir := t.TempDir()
+	const env = "API_BEARER_TOKEN=old\nMY_SECRET=only-copy\n"
+	writeTree(t, dir, map[string]string{"temporal/docker-compose.yml": bootstrap.TemporalComposeLocal(), "temporal/.env": env})
+
+	if _, _, err := newLocalOverAnswers(t, "", "--force", "--dir", dir); err != nil {
+		t.Fatal(err)
+	}
+
+	backups, _ := filepath.Glob(filepath.Join(dir, "temporal", ".env.bak.*"))
+	if len(backups) != 1 {
+		t.Fatalf(".env backups = %v, want one", backups)
+	}
+	wantTree(t, filepath.Dir(backups[0]), map[string]string{filepath.Base(backups[0]): env})
+}
+
+func TestNewLocalWithABrokenConfigChangesNothing(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := filepath.Join(os.Getenv("HOME"), ".reposwarm")
+	files := map[string]string{"config.json": "{broken", "temporal/docker-compose.yml": bootstrap.TemporalComposeLocal()}
+	writeTree(t, dir, files)
+
+	_, docker, err := newLocalOverAnswers(t, "", "--force")
+
+	if err == nil || !strings.Contains(err.Error(), "config") {
+		t.Errorf("error = %v, want one about config.json", err)
+	}
+	wantTree(t, dir, files)
+	if strings.Contains(docker, "compose down") {
+		t.Errorf("the install was removed:\n%s", docker)
+	}
+}
+
+// COMPOSE_FILE in the shell would point docker compose at another project.
+func TestNewLocalIgnoresComposeFileOfTheShell(t *testing.T) {
+	savedBedrockConfig(t)
+	t.Setenv("COMPOSE_FILE", "/elsewhere/compose.yaml")
+	t.Setenv("COMPOSE_PROJECT_NAME", "elsewhere")
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{"temporal/docker-compose.yml": bootstrap.TemporalComposeLocal()})
+	fakeHTTP(t, func(*http.Request) int { return 200 })
+	stubDocker(t)
+	log := filepath.Join(t.TempDir(), "docker.log")
+	stub := "#!/bin/sh\necho \"$* [$COMPOSE_FILE$COMPOSE_PROJECT_NAME]\" >> '" + log + "'\n[ \"$1\" = ps ] || echo '{\"State\":\"running\",\"Health\":\"healthy\"}'\n"
+	if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), "docker"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stdinFrom(t, "")
+	if _, err := runCmd(t, "new", "--local", "--force", "--dir", dir); err != nil {
+		t.Fatal(err)
+	}
+	docker, _ := os.ReadFile(log)
+	if !strings.Contains(string(docker), "compose down -v []\n") {
+		t.Errorf("docker compose saw the shell's project:\n%s", docker)
 	}
 }
