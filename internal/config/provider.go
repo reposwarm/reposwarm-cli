@@ -185,7 +185,7 @@ func WorkerEnvVars(pc *ProviderConfig, model string) map[string]string {
 	vars := map[string]string{}
 
 	resolved := ResolveModel(model, pc.Provider, pc.ModelPins)
-	smallResolved := pc.SmallModel
+	smallResolved := ResolveModel(pc.SmallModel, pc.Provider, pc.ModelPins)
 	if smallResolved == "" {
 		smallResolved = DefaultSmallModel(pc.Provider)
 	}
