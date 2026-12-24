@@ -302,7 +302,6 @@ Examples:
 			if cfgErr == nil && isLocalInstall(cfgLocal) {
 				composeDir := getComposeDir(cfgLocal)
 				if composeDir != "" {
-					workerEnvPath := filepath.Join(composeDir, "worker.env")
 					if config.Provider(provider) == config.ProviderBedrock {
 						if regionNamed {
 							writeComposeVar(composeDir, "AWS_REGION", region)
@@ -310,6 +309,7 @@ Examples:
 							sayOtherRegion(composeDir, region)
 						}
 					}
+					workerEnvPath := filepath.Join(composeDir, "worker.env")
 					if err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider, string(oldProvider), droppedPins); err != nil {
 						syncErrs = append(syncErrs, fmt.Sprintf("%s: %v", workerEnvPath, err))
 						if !flagJSON {
