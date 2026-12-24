@@ -63,6 +63,8 @@ For **local setup** (`reposwarm new --local`):
 > ⚠️ **Docker must be running.** The CLI checks this during setup and will warn you if Docker is installed but the daemon isn't started.
 >
 > No Node.js or Python needed — all services run as pre-built Docker containers.
+>
+> **Ports 3000, 3001, 5432, 7233, 8000 and 8233 must be free.** If another program listens on one, `new --local` names the port and the program, stops and changes nothing. It never ends a program of yours. Use `reposwarm stop` for an old install from source, or `reposwarm config set apiPort <port>` / `uiPort` for another API or web UI port.
 
 For **remote setup** (connecting to an existing server): just the CLI binary. No other dependencies.
 
@@ -82,6 +84,10 @@ reposwarm show ui                 # Open the web UI
 ```
 
 Without a terminal (a script, CI), `new --local` starts the stack and skips the provider and git questions, so a saved provider stays. Afterwards, set a provider with `reposwarm config provider setup --provider ...`, or give the new worker the saved one with `reposwarm config provider set <provider>`. For git, use `reposwarm config worker-env set ...`. Then run `reposwarm restart worker`.
+
+Run it again while RepoSwarm runs and it asks whether to replace the install; `--force` replaces it without asking. Replacing deletes the containers and their data (Temporal history, database tables). It deletes no file: `config.json`, the results in `~/.reposwarm/arch-hub` and everything else in the folder stay, and the old `worker.env` is kept as `temporal/worker.env.bak.<time>`.
+
+Every `new --local` writes `temporal/docker-compose.yml` and `temporal/.env` again, so your edits in `docker-compose.yml` are lost; a `.env` with lines of yours is kept as `.env.bak.<time>`. If the folder has a compose file or `.env` in `temporal/` that RepoSwarm did not make, or the containers were started from another folder, it stops and changes nothing.
 
 ### 🚀 First Time Setup (Remote Server)
 
@@ -659,7 +665,7 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 | `reposwarm config arch-hub show` | Show where architecture hub output is stored |
 | `reposwarm config arch-hub local <path>` | Store it in a local directory |
 | `reposwarm config arch-hub github` | Store it in a GitHub repo (`--url`, `--repo`, `--token`) |
-| `reposwarm new --local` | Bootstrap complete local installation |
+| `reposwarm new --local` | Bootstrap complete local installation (`--force` replaces a running one without asking) |
 | `reposwarm upgrade` | Local install: same as `upgrade all`. Otherwise: the CLI only |
 | `reposwarm upgrade cli` | Upgrade the CLI binary from GitHub releases (`--force` reinstalls it even when it is up to date) |
 | `reposwarm upgrade api\|ui\|worker` | Local install: pull the latest image and recreate the container. Remote: changes nothing; prints the API's version and says the deployment pipeline manages the services |
