@@ -94,7 +94,7 @@ Examples:
 				// Interactive mode. With nobody to answer, the prompts' defaults
 				// would replace the saved provider.
 				if !stdinIsTerminal() {
-					return fmt.Errorf("--provider is required when stdin is not a terminal")
+					return fmt.Errorf("--provider is required when stdin is not a terminal, for example: reposwarm config provider setup --provider anthropic --api-key <key>")
 				}
 				reader := bufio.NewReader(os.Stdin)
 
