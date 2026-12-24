@@ -520,3 +520,173 @@ func TestRestartOfAllPutsEachServiceOnItsPort(t *testing.T) {
 		})
 	}
 }
+
+// inTerminal starts the CLI in a process group of its own, as a shell does for
+// each command, and waits until the output has the text.
+func (s *sandbox) inTerminal(until string, args ...string) (cmd *exec.Cmd, output func() string) {
+	s.t.Helper()
+	path := filepath.Join(s.home, "..", "output.txt")
+	file, err := os.Create(path)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer file.Close()
+	cmd = exec.Command(s.bin, args...)
+	cmd.Dir = s.home
+	cmd.Env = []string{"HOME=" + s.home, "PATH=" + s.path, "NO_COLOR=1"}
+	cmd.Stdout, cmd.Stderr = file, file
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		s.t.Fatal(err)
+	}
+	output = func() string { data, _ := os.ReadFile(path); return string(data) }
+	for end := time.Now().Add(20 * time.Second); !strings.Contains(output(), until); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			_ = cmd.Process.Kill()
+			s.t.Fatalf("no %q in the output:\n%s", until, output())
+		}
+	}
+	return cmd, output
+}
+
+// ctrlC does what a terminal does: each process in the group gets the signal.
+func ctrlC(cmd *exec.Cmd) error {
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGINT)
+	return cmd.Wait()
+}
+
+func TestCtrlCDuringARestartEndsOnlyTheCLI(t *testing.T) {
+	s := sourceInstall(t)
+	s.npm()
+	api, ui := s.ports()
+	worker := s.program(".reposwarm/worker", "trap : TERM; "+runs)
+	s.write(".reposwarm/worker", "worker.pid", fmt.Sprint(worker.Process.Pid))
+	cmd, output := s.inTerminal("finish the work it has", "restart", "--local", "--wait=false")
+
+	err := ctrlC(cmd)
+
+	if err == nil || err.Error() != "signal: interrupt" { // a shell script stops only then
+		t.Errorf("the CLI ended with %v", err)
+	}
+	s.wantServes(api, "api")
+	s.wantServes(ui, "ui")
+	for _, want := range []string{"api: runs (PID", "ui: runs (PID", fmt.Sprintf("worker: runs (PID %d), but was told to end", worker.Process.Pid)} {
+		if !strings.Contains(output(), want) {
+			t.Errorf("no %q in the output:\n%s", want, output())
+		}
+	}
+	// What the new services started ends with them.
+	s.run("", nil, "stop", "api", "--local")
+	if resp, err := http.Get("http://127.0.0.1:" + api); err == nil {
+		resp.Body.Close()
+		t.Error("the api still serves after a stop")
+	}
+}
+
+func TestCtrlCDuringAStartSaysWhatRuns(t *testing.T) {
+	s := sourceInstall(t)
+	s.ports()
+	npm := filepath.Join(s.path, "npm")
+	if err := os.WriteFile(npm, []byte("#!/bin/sh\necho started >&2\n"+runs), 0o755); err != nil { // never answers
+		t.Fatal(err)
+	}
+	cmd, output := s.inTerminal("Starting api", "start", "api")
+	pid := ""
+	for end := time.Now().Add(5 * time.Second); pid == "" && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		data, _ := os.ReadFile(filepath.Join(s.home, ".reposwarm/api/api.pid"))
+		pid = string(data)
+	}
+	_ = ctrlC(cmd)
+	if n, _ := strconv.Atoi(pid); n > 1 {
+		t.Cleanup(func() { _ = syscall.Kill(n, syscall.SIGKILL) })
+	}
+	if want := "api: runs (PID " + pid + ")"; !lives(pid) || !strings.Contains(output(), want) {
+		t.Errorf("api lives = %v; no %q in the output:\n%s", lives(pid), want, output())
+	}
+}
+
+// The API gives the worker the settings in worker/.env, over those of the shell.
+func TestStartGivesTheWorkerItsEnvFile(t *testing.T) {
+	s := sourceInstall(t)
+	s.write(".reposwarm/worker", "src/worker.py", "")
+	python := s.write(".reposwarm/worker", ".venv/bin/python", "#!/bin/sh\nexport -p > ../../env.tmp\nmv ../../env.tmp ../../env\n")
+	if err := os.Chmod(python, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s.write(".reposwarm/worker", ".env", "# mine\nGITHUB_TOKEN = no\n GITHUB_TOKEN= a=b \r\nAWS_REGION=eu-west-1\nANTHROPIC_MODEL=\"m\"\nLOG_LEVEL=DEBUG\nexport MAX_TOKENS=1\nPATH=/secret-path\nBITBUCKET_USERNAME=a\x01b\n")
+	mv, err := exec.LookPath("mv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(mv, filepath.Join(s.path, "mv")); err != nil {
+		t.Fatal(err)
+	}
+
+	out := s.run("", []string{"GITHUB_TOKEN=shell", "GITLAB_TOKEN=shell"}, "restart", "worker", "--local")
+
+	env := ""
+	for end := time.Now().Add(5 * time.Second); env == "" && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		data, _ := os.ReadFile(filepath.Join(s.home, "env"))
+		env = string(data)
+	}
+	env = strings.NewReplacer("'", "", "\\", "").Replace(env)
+	for _, want := range []string{"GITHUB_TOKEN=a=b\n", "GITLAB_TOKEN=shell\n", "AWS_REGION=eu-west-1\n", "LOG_LEVEL=DEBUG\n", "TEMPORAL_NAMESPACE=default\n"} {
+		if !strings.Contains(strings.ReplaceAll(env, "\"", ""), want) {
+			t.Errorf("the worker did not get %q:\n%s", want, env)
+		}
+	}
+	for _, bad := range []string{"secret-path", "MAX_TOKENS", "BITBUCKET_USERNAME"} {
+		if strings.Contains(env, bad) {
+			t.Errorf("the worker got %s:\n%s", bad, env)
+		}
+	}
+	for _, name := range []string{"PATH", "BITBUCKET_USERNAME"} {
+		if !strings.Contains(out, name) {
+			t.Errorf("%s is not named:\n%s", name, out)
+		}
+	}
+	if strings.Contains(out, "a=b") || strings.Contains(out, "secret-path") || strings.Contains(out, "eu-west-1") {
+		t.Errorf("a value is shown:\n%s", out)
+	}
+}
+
+// "Nothing was stopped" must be true for a restart of all, too.
+func TestRestartOfAllAtATakenPortStopsNothing(t *testing.T) {
+	for _, taken := range []string{"api", "ui", "the same port for both"} {
+		t.Run(taken, func(t *testing.T) {
+			s := sourceInstall(t)
+			s.npm()
+			api, ui := s.ports()
+			s.run("", nil, "start", "api", "--local")
+			s.run("", nil, "start", "ui", "--local")
+			s.wantServes(api, "api")
+			s.wantServes(ui, "ui")
+			worker := s.program(".reposwarm/worker", runs)
+			s.write(".reposwarm/worker", "worker.pid", fmt.Sprint(worker.Process.Pid))
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer l.Close()
+			other := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+			newAPI, newUI := api, ui
+			switch taken {
+			case "api":
+				newAPI = other
+			case "ui":
+				newUI = other
+			default:
+				newUI = api
+			}
+			s.write(".reposwarm", "config.json", fmt.Sprintf(`{"apiPort":%q,"uiPort":%q}`, newAPI, newUI))
+
+			out := s.run("", nil, "restart", "--local", "--wait=false")
+
+			s.wantServes(api, "api")
+			s.wantServes(ui, "ui")
+			if !alive(worker) || !strings.Contains(out, "Nothing was stopped") || !strings.Contains(out, "exit status 1") {
+				t.Errorf("worker alive = %v; output:\n%s", alive(worker), out)
+			}
+		})
+	}
+}
