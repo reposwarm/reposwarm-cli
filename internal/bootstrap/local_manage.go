@@ -111,9 +111,13 @@ var DockerCombined = func(dir string, args ...string) ([]byte, error) {
 
 // checkPortFree returns an error that names the program on a port the service
 // needs. It stops nothing: the program can be the user's.
-func checkPortFree(service, port string) error {
+func checkPortFree(installDir, service, port string, cfg *Config) error {
 	if !PortInUse("0.0.0.0", port) {
 		return nil
+	}
+	// Earlier releases started the UI without a port: it took the API's.
+	if p := ownPortHolder(installDir, port, cfg); p != nil {
+		return fmt.Errorf("port %s is in use by RepoSwarm's own %s (PID %d), so the %s was not started\n  Run: reposwarm stop %s, then reposwarm start %s, then reposwarm start %s", port, p.Service, p.pid, service, p.Service, service, p.Service)
 	}
 	return fmt.Errorf("port %s is in use by %s, so the %s was not started\n  If that program is yours to stop: kill <PID>. Or choose another port with 'reposwarm config set', then start again", port, portHolder(port), service)
 }
@@ -289,7 +293,7 @@ func localStartTemporal(installDir string, cfg *Config) error {
 		return err
 	}
 	defer release()
-	if err := checkPortFree("temporal", cfg.TemporalPort); err != nil {
+	if err := checkPortFree(installDir, "temporal", cfg.TemporalPort, cfg); err != nil {
 		return err
 	}
 
@@ -302,7 +306,7 @@ func localStartTemporal(installDir string, cfg *Config) error {
 func localStartAPI(installDir string, cfg *Config) error {
 	apiDir := filepath.Join(installDir, "api")
 
-	if err := checkPortFree("api", orDefaultStr(cfg.APIPort, "3000")); err != nil {
+	if err := checkPortFree(installDir, "api", orDefaultStr(cfg.APIPort, "3000"), cfg); err != nil {
 		return err
 	}
 
@@ -396,7 +400,7 @@ func localStartWorker(installDir string, cfg *Config) error {
 func localStartUI(installDir string, cfg *Config) error {
 	uiDir := filepath.Join(installDir, "ui")
 
-	if err := checkPortFree("ui", orDefaultStr(cfg.UIPort, "3001")); err != nil {
+	if err := checkPortFree(installDir, "ui", orDefaultStr(cfg.UIPort, "3001"), cfg); err != nil {
 		return err
 	}
 
@@ -409,6 +413,7 @@ func localStartUI(installDir string, cfg *Config) error {
 	startCmd.Dir = uiDir
 	startCmd.Stdout = logFile
 	startCmd.Stderr = logFile
+	startCmd.Env = append(os.Environ(), "PORT="+orDefaultStr(cfg.UIPort, "3001")) // next dev takes 3000 without it, the API's
 	if err := startCmd.Start(); err != nil {
 		logFile.Close()
 		return fmt.Errorf("starting UI: %w", err)

@@ -105,6 +105,50 @@ func workingDir(pid int) string {
 	return ""
 }
 
+// listensOn tells whether a process of this user listens on a TCP port.
+func (p process) listensOn(port string) bool {
+	if runtime.GOOS != "linux" {
+		out, _ := exec.Command("lsof", "-a", "-nP", "-p", strconv.Itoa(p.pid), "-iTCP:"+port, "-sTCP:LISTEN", "-t").Output()
+		return len(out) > 0
+	}
+	// lsof on Linux does not see a process with a name like "next-server (v16".
+	number, _ := strconv.Atoi(port)
+	sockets := map[string]bool{}
+	for _, table := range []string{"tcp", "tcp6"} {
+		data, _ := os.ReadFile(fmt.Sprintf("/proc/%d/net/%s", p.pid, table))
+		for _, line := range strings.Split(string(data), "\n") {
+			// 0: 0100007F:0BB8 00000000:0000 0A ... inode; 0A is LISTEN
+			f := strings.Fields(line)
+			if len(f) > 9 && f[3] == "0A" && strings.HasSuffix(f[1], fmt.Sprintf(":%04X", number)) {
+				sockets["socket:["+f[9]+"]"] = true
+			}
+		}
+	}
+	dir := fmt.Sprintf("/proc/%d/fd", p.pid)
+	return slices.ContainsFunc(names(dir), func(fd string) bool {
+		target, _ := os.Readlink(filepath.Join(dir, fd))
+		return sockets[target]
+	})
+}
+
+// ownPortHolder returns our own service that listens on a port, or nil.
+func ownPortHolder(installDir, port string, cfg *Config) *ServiceProcess {
+	for _, service := range SourceServices {
+		p := FindService(installDir, service, cfg)
+		if p == nil || !p.Ours {
+			continue
+		}
+		tree := map[int]process{p.pid: p.process}
+		_ = refresh(tree, service)
+		for _, q := range tree {
+			if q.listensOn(port) {
+				return p
+			}
+		}
+	}
+	return nil
+}
+
 // runsIn tells whether a process looks like the service and runs in its folder.
 func (p process) runsIn(installDir, service string) bool {
 	if !serviceCommand[service].MatchString(p.args) {
