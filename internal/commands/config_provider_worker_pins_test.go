@@ -168,6 +168,37 @@ func TestPinFlagReplacesALineInWorkerEnv(t *testing.T) {
 	}
 }
 
+// A switch with --pin removes the old lines and writes the new provider's.
+func TestSwitchWithPinWritesTheNewPins(t *testing.T) {
+	path := dockerInstallWithEnv(t, map[string]any{"provider": "anthropic"}, sonnetLine+"=claude-sonnet-4-6\n")
+	if _, err := runCmd(t, "config", "provider", "set", "bedrock", "--pin"); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		opusLine:   "us.anthropic.claude-opus-5-5",
+		sonnetLine: "us.anthropic.claude-sonnet-5-5",
+		haikuLine:  "us.anthropic.claude-haiku-5-5",
+	}
+	if got := pinLines(t, path); !maps.Equal(got, want) {
+		t.Errorf("pins in worker.env = %v, want %v", got, want)
+	}
+}
+
+// Only pin lines are left as they are: a new region replaces the old one.
+func TestNewRegionReplacesTheLineInWorkerEnv(t *testing.T) {
+	path := dockerInstallWithEnv(t, map[string]any{"provider": "bedrock"}, "AWS_REGION=us-east-1\n")
+	if _, err := runCmd(t, "config", "provider", "set", "bedrock", "--region", "us-west-2"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "AWS_REGION=us-west-2\n") {
+		t.Errorf("the new region is not in worker.env:\n%s", data)
+	}
+}
+
 // --check compares worker.env with what was written. A line that was left
 // alone is not missing.
 func TestProviderCheckAcceptsALineSetByHand(t *testing.T) {
