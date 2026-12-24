@@ -30,7 +30,7 @@ var proxyKeyCases = []proxyKeyCase{
 	{"a saved Anthropic key takes its place", map[string]any{"provider": "litellm", "apiKey": "sk-ant-saved"}, proxyEnv,
 		[][]string{setProvider("anthropic")}, "sk-ant-saved", false},
 	{"config set provider first", savedLiteLLM, proxyEnv, [][]string{{"config", "set", "provider", "anthropic"}, setProvider("anthropic")}, "", true},
-	{"over bedrock", savedLiteLLM, proxyEnv, [][]string{setProvider("bedrock"), setProvider("anthropic")}, "", false},
+	{"over bedrock", savedLiteLLM, proxyEnv, [][]string{setProvider("bedrock"), setProvider("anthropic")}, "", true},
 	{"anthropic again keeps a key set by hand", map[string]any{"provider": "anthropic"}, map[string]string{"ANTHROPIC_API_KEY": "sk-ant-hand"},
 		[][]string{setProvider("anthropic"), setupProvider("anthropic")}, "sk-ant-hand", false},
 	{"only the config said litellm", map[string]any{"provider": "anthropic"}, map[string]string{"ANTHROPIC_API_KEY": "sk-ant-hand"},
@@ -370,5 +370,148 @@ func TestSetupKeepsAnAnthropicKeySetByHand(t *testing.T) {
 	}
 	if got := readEnvLines(path)["ANTHROPIC_API_KEY"]; got != "sk-ant-NEWKEY222222" {
 		t.Errorf("ANTHROPIC_API_KEY = %q, want the key set by hand", got)
+	}
+}
+
+// One key saved for both providers counts as the proxy's, so a switch to
+// Anthropic can leave the worker with none. It says so every time.
+func TestASwitchToAnthropicSaysWhenTheWorkerHasNoKey(t *testing.T) {
+	const oneKey = "sk-ant-ONEKEY4444"
+	toBedrock := [][]string{
+		setupProvider("anthropic", "--api-key", oneKey),
+		setupProvider("litellm", "--proxy-url", "http://proxy:4000", "--proxy-key", oneKey),
+		setProvider("bedrock"),
+	}
+	for name, last := range map[string][]string{"set": setProvider("anthropic", "--check"), "setup, the key in the shell": setupProvider("anthropic")} {
+		t.Run(name, func(t *testing.T) {
+			path := dockerInstallWithEnv(t, map[string]any{}, "")
+			for _, args := range toBedrock {
+				if _, err := runCmd(t, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if last[2] == "setup" {
+				t.Setenv("ANTHROPIC_API_KEY", oneKey)
+			}
+			for _, args := range [][]string{last, setProvider("anthropic"), setupProvider("anthropic", "--model", "opus"),
+				setProvider("bedrock"), {"config", "set", "provider", "anthropic"}, setProvider("anthropic")} {
+				out, err := runCmd(t, args...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				key, says := readEnvLines(path)["ANTHROPIC_API_KEY"], strings.Contains(out, setAnthropicKey)
+				if toAnthropic := args[1] == "provider" && args[len(args)-1] != "bedrock"; key != "" || says != toAnthropic {
+					t.Errorf("after %v: key %q, says how to set one = %v, want no key and %v:\n%s", args, key, says, toAnthropic, out)
+				}
+				if strings.Contains(out, oneKey) {
+					t.Errorf("the output shows the key:\n%s", out)
+				}
+			}
+		})
+	}
+	t.Run("never had one", func(t *testing.T) {
+		dockerInstallWithEnv(t, map[string]any{"provider": "bedrock"}, "CLAUDE_CODE_USE_BEDROCK=1\n")
+		out, err := runCmd(t, setProvider("anthropic")...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, setAnthropicKey) || strings.Contains(out, "LiteLLM") {
+			t.Errorf("does not just say how to set a key:\n%s", out)
+		}
+	})
+}
+
+func TestASwitchToAnthropicWithoutDockerSaysWhenThereIsNoKey(t *testing.T) {
+	bedrock := map[string]any{"provider": "bedrock"}
+	for name, tc := range map[string]struct {
+		saved map[string]any
+		env   map[string]string
+		down  bool
+	}{
+		"no key":                     {bedrock, map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}, false},
+		"a key the API did not take": {map[string]any{"provider": "bedrock", "apiKey": "refused"}, map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}, false},
+		"the API cannot list":        {bedrock, map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}, true},
+		// The key can be the proxy's, also when the switch comes from bedrock.
+		"a proxy key left there": {map[string]any{"provider": "bedrock", "proxyKey": "sk-proxy"}, map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "ANTHROPIC_API_KEY": "sk-proxy"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeWorkerEnvAPI(t, tc.saved, tc.env, tc.down)
+			out, err := runCmd(t, setProvider("anthropic")...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, unset := strings.Index(out, setAnthropicKey), strings.Index(out, "worker-env unset CLAUDE_CODE_USE_BEDROCK")
+			if key < 0 || (!tc.down && unset < key) {
+				t.Errorf("does not ask for a key first:\n%s", out)
+			}
+			if name != "no key" {
+				return
+			}
+			// The next run is no switch, but there is still no key.
+			if out, err = runCmd(t, setProvider("anthropic")...); err != nil || !strings.Contains(out, setAnthropicKey) {
+				t.Errorf("the second run does not ask for a key (%v):\n%s", err, out)
+			}
+			if _, err := runCmd(t, "config", "worker-env", "set", "ANTHROPIC_API_KEY", "sk-ant-REALKEY5678"); err != nil {
+				t.Fatal(err)
+			}
+			if out, err = runCmd(t, setProvider("anthropic")...); err != nil || strings.Contains(out, setAnthropicKey) {
+				t.Errorf("asks for a key that is there (%v):\n%s", err, out)
+			}
+		})
+	}
+	t.Run("no API", func(t *testing.T) {
+		fakeWorkerEnvAPI(t, bedrock, nil, false)
+		writeTestConfig(t, map[string]any{"installDir": t.TempDir(), "providerConfig": bedrock})
+		for _, args := range [][]string{setProvider("anthropic"), setupProvider("anthropic")} {
+			out, err := runCmd(t, args...)
+			if err != nil || !strings.Contains(out, setAnthropicKey) {
+				t.Errorf("%v: does not say how to set a key (%v):\n%s", args, err, out)
+			}
+		}
+	})
+}
+
+// Without a URL LiteLLM's key goes to Anthropic once Bedrock is switched off, so
+// the output must not say how to do that.
+func TestALiteLLMWithoutAURLKeepsBedrock(t *testing.T) {
+	const newKey = "sk-proxyNEW00002"
+	env := fakeWorkerEnvAPI(t, map[string]any{"provider": "litellm", "proxyUrl": "http://proxy:4000", "proxyKey": "sk-proxyPPPP9999"},
+		map[string]string{"ANTHROPIC_API_KEY": "sk-proxyPPPP9999", "ANTHROPIC_BASE_URL": "http://proxy:4000"}, false)
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := runCmd(t, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(out, "\n") {
+			if _, unset, found := strings.Cut(line, "reposwarm config worker-env unset "); found {
+				if _, err := runCmd(t, "config", "worker-env", "unset", strings.TrimSpace(unset)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if got := env(); got["ANTHROPIC_API_KEY"] == newKey && got["ANTHROPIC_BASE_URL"] == "" && got["CLAUDE_CODE_USE_BEDROCK"] == "" {
+			t.Errorf("after %v and the printed commands the proxy key goes to Anthropic:\n%s", args, out)
+		}
+		return out
+	}
+	const setURL = "reposwarm config worker-env set ANTHROPIC_BASE_URL"
+	run(setProvider("bedrock")...)
+	if out := run(setupProvider("litellm", "--proxy-key", newKey)...); !strings.Contains(out, setURL) {
+		t.Errorf("does not say that the URL is missing:\n%s", out)
+	}
+	run(setProvider("litellm")...)
+	run("config", "set", "provider", "litellm")
+	run(setProvider("bedrock")...)
+	if out := run(setProvider("litellm")...); !strings.Contains(out, setURL) {
+		t.Errorf("does not say that the URL is missing:\n%s", out)
+	}
+
+	// With the URL the switch can be finished.
+	run("config", "set", "proxyUrl", "http://proxy:4000")
+	run(setProvider("bedrock")...)
+	run(setProvider("litellm")...)
+	if got := env(); got["ANTHROPIC_API_KEY"] != newKey || got["ANTHROPIC_BASE_URL"] == "" || got["CLAUDE_CODE_USE_BEDROCK"] != "" {
+		t.Errorf("the switch to LiteLLM is not finished: %v", got)
 	}
 }
