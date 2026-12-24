@@ -690,3 +690,53 @@ func TestRestartOfAllAtATakenPortStopsNothing(t *testing.T) {
 		})
 	}
 }
+
+// A restart that cannot read the worker's settings must leave the worker alone.
+func TestRestartWithAnUnreadableEnvFileKeepsTheWorker(t *testing.T) {
+	s := sourceInstall(t)
+	env := filepath.Join(s.home, ".reposwarm/worker/.env")
+	if err := os.Remove(env); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(env, 0o755); err != nil { // root can read every file, but not a folder
+		t.Fatal(err)
+	}
+	worker := s.program(".reposwarm/worker", runs)
+	s.write(".reposwarm/worker", "worker.pid", fmt.Sprint(worker.Process.Pid))
+	out := s.run("", nil, "restart", "worker", "--local")
+	if !alive(worker) || !strings.Contains(out, "exit status 1") {
+		t.Errorf("alive = %v; output:\n%s", alive(worker), out)
+	}
+}
+
+func TestCtrlCWhileTemporalStops(t *testing.T) {
+	for name, ps := range map[string]string{"docker answers": "echo running", "docker hangs": "exec sleep 60"} {
+		t.Run(name, func(t *testing.T) {
+			s := sourceInstall(t)
+			s.install(".reposwarm")
+			sleep, err := exec.LookPath("sleep")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(sleep, filepath.Join(s.path, "sleep")); err != nil {
+				t.Fatal(err)
+			}
+			docker := "#!/bin/sh\ncase \"$*\" in *' stop '*) echo stopping >&2; echo x > \"$HOME/stopping\"; exec sleep 60;; *'ps --format'*) " + ps + ";; esac\n"
+			if err := os.WriteFile(filepath.Join(s.path, "docker"), []byte(docker), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cmd, output := s.inTerminal("", "stop", "temporal", "--local")
+			for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+				if _, err := os.Stat(filepath.Join(s.home, "stopping")); err == nil {
+					break
+				}
+			}
+			begin := time.Now()
+			_ = ctrlC(cmd)
+			want := map[string]string{"docker answers": "temporal: runs, but was told to end", "docker hangs": "temporal: not known"}[name]
+			if !strings.Contains(output(), want) || time.Since(begin) > 10*time.Second {
+				t.Errorf("after %v no %q in the output:\n%s", time.Since(begin), want, output())
+			}
+		})
+	}
+}
