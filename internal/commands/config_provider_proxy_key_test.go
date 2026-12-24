@@ -36,7 +36,7 @@ var proxyKeyCases = []proxyKeyCase{
 	{"only the config said litellm", map[string]any{"provider": "anthropic"}, map[string]string{"ANTHROPIC_API_KEY": "sk-ant-hand"},
 		[][]string{{"config", "set", "provider", "litellm"}, setProvider("anthropic")}, "sk-ant-hand", false},
 	{"a gateway URL and key set by hand", map[string]any{"provider": "anthropic"},
-		map[string]string{"ANTHROPIC_API_KEY": "sk-ant-hand", "ANTHROPIC_BASE_URL": "http://gateway"}, [][]string{setProvider("anthropic")}, "sk-ant-hand", false},
+		map[string]string{"ANTHROPIC_API_KEY": "sk-ant-hand", "ANTHROPIC_BASE_URL": "http://gateway"}, [][]string{setProvider("anthropic")}, "sk-ant-hand", true},
 	{"a gateway set by hand, and a saved key", map[string]any{"provider": "anthropic", "apiKey": "sk-ant-saved"},
 		map[string]string{"ANTHROPIC_API_KEY": "sk-ant-hand", "ANTHROPIC_BASE_URL": "http://gateway"}, [][]string{setProvider("anthropic")}, "sk-ant-saved", false},
 	{"the saved URL with a key set by hand, only the config changed", map[string]any{"provider": "litellm", "proxyUrl": "http://proxy.example:4000", "proxyKey": "other"},
@@ -64,8 +64,10 @@ func checkProxyKey(t *testing.T, tc proxyKeyCase, env func() map[string]string) 
 	if got["ANTHROPIC_API_KEY"] != tc.key {
 		t.Errorf("ANTHROPIC_API_KEY = %q, want %q", got["ANTHROPIC_API_KEY"], tc.key)
 	}
-	if _, hasURL := got["ANTHROPIC_BASE_URL"]; hasURL != (tc.key == "sk-proxy") {
-		t.Errorf("the proxy URL is there = %v, want %v", hasURL, tc.key == "sk-proxy")
+	// A hand-set key next to a URL may belong to it, so both stay.
+	wantURL := tc.key == "sk-proxy" || (tc.key == "sk-ant-hand" && tc.env["ANTHROPIC_BASE_URL"] != "")
+	if _, hasURL := got["ANTHROPIC_BASE_URL"]; hasURL != wantURL {
+		t.Errorf("the proxy URL is there = %v, want %v", hasURL, wantURL)
 	}
 	if says := strings.Contains(out, setAnthropicKey); says != tc.told {
 		t.Errorf("says how to set an Anthropic key = %v, want %v:\n%s", says, tc.told, out)
@@ -321,14 +323,41 @@ func TestASwitchSaysWhenTheAPICannotList(t *testing.T) {
 	}
 }
 
-// 'setup' with no key given must not drop the saved one.
-func TestSetupKeepsTheSavedAnthropicKey(t *testing.T) {
-	path := dockerInstallWithEnv(t, map[string]any{"provider": "litellm", "apiKey": "sk-ant-saved", "proxyUrl": "http://p", "proxyKey": "sk-proxy"},
-		"ANTHROPIC_API_KEY=sk-proxy\nANTHROPIC_BASE_URL=http://p\n")
-	if _, err := runCmd(t, setupProvider("anthropic")...); err != nil {
-		t.Fatal(err)
+// A key that is not the saved proxy key may be the user's Anthropic key, set
+// just before the switch, or a newer proxy key. Key and URL both stay: nothing
+// is lost and nothing goes to Anthropic.
+func TestASwitchKeepsAKeyThatMayNotBeTheProxys(t *testing.T) {
+	const unsetURL = "reposwarm config worker-env unset ANTHROPIC_BASE_URL"
+	for _, args := range [][]string{setProvider("anthropic"), setupProvider("anthropic")} {
+		path := dockerInstallWithEnv(t, savedLiteLLM, "ANTHROPIC_API_KEY=sk-proxy\nANTHROPIC_BASE_URL=http://proxy.example:4000\n")
+		if _, err := runCmd(t, "config", "worker-env", "set", "ANTHROPIC_API_KEY", "sk-ant-NEWKEY222222"); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 { // the second run sees no switch
+			out, err := runCmd(t, args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := readEnvLines(path)
+			if got["ANTHROPIC_API_KEY"] != "sk-ant-NEWKEY222222" || got["ANTHROPIC_BASE_URL"] == "" {
+				t.Errorf("%v: worker.env = %v, want the key and its URL", args, got)
+			}
+			if !strings.Contains(out, unsetURL) || !strings.Contains(out, setAnthropicKey) {
+				t.Errorf("%v: does not say how to finish:\n%s", args, out)
+			}
+		}
 	}
-	if got := readEnvLines(path)["ANTHROPIC_API_KEY"]; got != "sk-ant-saved" {
-		t.Errorf("ANTHROPIC_API_KEY = %q, want the saved key", got)
+}
+
+// A model change must not put an older saved key back.
+func TestSetupKeepsAnAnthropicKeySetByHand(t *testing.T) {
+	path := dockerInstallWithEnv(t, map[string]any{"provider": "anthropic", "apiKey": "sk-ant-OLDKEY111111"}, "ANTHROPIC_API_KEY=sk-ant-OLDKEY111111\n")
+	for _, args := range [][]string{{"config", "worker-env", "set", "ANTHROPIC_API_KEY", "sk-ant-NEWKEY222222"}, setupProvider("anthropic", "--model", "opus")} {
+		if _, err := runCmd(t, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := readEnvLines(path)["ANTHROPIC_API_KEY"]; got != "sk-ant-NEWKEY222222" {
+		t.Errorf("ANTHROPIC_API_KEY = %q, want the key set by hand", got)
 	}
 }
