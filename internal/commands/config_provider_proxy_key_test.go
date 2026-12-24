@@ -346,6 +346,20 @@ func TestASwitchKeepsAKeyThatMayNotBeTheProxys(t *testing.T) {
 	}
 }
 
+// 'setup' drops the saved Anthropic key when none is given. With the same key
+// saved for the proxy, that copy is the last one: do not advise to clear it.
+func TestASwitchDoesNotAdviseToClearTheLastCopy(t *testing.T) {
+	dockerInstallWithEnv(t, map[string]any{"provider": "litellm", "apiKey": "sk-ant-ONEKEY4444", "proxyUrl": "http://proxy:4000", "proxyKey": "sk-ant-ONEKEY4444"},
+		"ANTHROPIC_API_KEY=sk-ant-ONEKEY4444\nANTHROPIC_BASE_URL=http://proxy:4000\n")
+	out, err := runCmd(t, setupProvider("anthropic")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "config set proxyKey") || !strings.Contains(out, setAnthropicKey) {
+		t.Errorf("wrong advice:\n%s", out)
+	}
+}
+
 // A model change must not put an older saved key back.
 func TestSetupKeepsAnAnthropicKeySetByHand(t *testing.T) {
 	path := dockerInstallWithEnv(t, map[string]any{"provider": "anthropic", "apiKey": "sk-ant-OLDKEY111111"}, "ANTHROPIC_API_KEY=sk-ant-OLDKEY111111\n")
