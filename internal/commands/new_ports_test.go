@@ -33,7 +33,8 @@ func stubPortTools(t *testing.T) string {
 	return logs
 }
 
-// takenPort listens on a free port of this machine and makes it the API port.
+// takenPort makes a port that something listens on the API port. The other
+// ports count as free, whatever runs on this machine.
 func takenPort(t *testing.T) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -42,6 +43,9 @@ func takenPort(t *testing.T) string {
 	}
 	t.Cleanup(func() { l.Close() })
 	_, port, _ := net.SplitHostPort(l.Addr().String())
+	inUse := bootstrap.PortInUse
+	bootstrap.PortInUse = func(_, p string) bool { return p == port }
+	t.Cleanup(func() { bootstrap.PortInUse = inUse })
 	cfg := loadTestConfig(t)
 	cfg.APIPort = port
 	if err := config.Save(cfg); err != nil {
