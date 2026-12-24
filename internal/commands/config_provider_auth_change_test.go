@@ -178,13 +178,16 @@ func TestAuthMethodChangeLeavesTheAPIAloneWithDocker(t *testing.T) {
 	}
 }
 
-const refusePuts = -2 // for envStoreAPI
+const ( // for envStoreAPI
+	refusePuts    = -2
+	masksSettings = -3
+)
 
 // envStoreAPI fakes the API of an install without Docker: it keeps the
 // worker env behind the API, starting with env, and returns a function that
 // reads it. The status refuse, if not 0, is the answer to every DELETE; -1
 // means that the API does not even list the env, refusePuts that it takes no
-// new value.
+// new value, masksSettings that ?reveal=true does not show a profile name.
 func envStoreAPI(t *testing.T, providerConfig map[string]any, env string, refuse int) func() map[string]string {
 	t.Helper()
 	var mu sync.Mutex
@@ -201,8 +204,11 @@ func envStoreAPI(t *testing.T, providerConfig map[string]any, env string, refuse
 				return
 			}
 			entries := []map[string]any{{"key": "AWS_PROFILE", "value": "x", "source": "environment", "set": true}}
-			for key := range stored {
-				entries = append(entries, map[string]any{"key": key, "value": "***", "source": ".env", "set": true})
+			for key, value := range stored {
+				if key != "AWS_PROFILE" || r.URL.Query().Get("reveal") != "true" || refuse == masksSettings {
+					value = "***"
+				}
+				entries = append(entries, map[string]any{"key": key, "value": value, "source": ".env", "set": true})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"entries": entries}})
 			return
@@ -337,32 +343,146 @@ func TestAFailedNewCredentialKeepsTheOldOnes(t *testing.T) {
 	}
 }
 
-// A profile set by hand is not replaced by the saved one when none is given.
-func TestSetupKeepsAProfileSetByHand(t *testing.T) {
-	saved := map[string]any{"provider": "bedrock", "bedrockAuth": "profile", "awsProfile": "corp"}
-	path := dockerInstallWithEnv(t, saved, "AWS_PROFILE=team\n")
-	if _, err := runCmd(t, setupBedrock("--model", "opus")...); err != nil {
+// afterKeptProfile are ordinary commands that name no profile.
+var afterKeptProfile = [][]string{
+	setBedrock("--model", "opus"),
+	setupBedrock("--model", "haiku"),
+	{"config", "set", "provider", "bedrock"},
+	{"config", "worker-env", "set", "LOG_LEVEL", "debug"},
+	setBedrock("--auth-method", "sso", "--check"),
+	setBedrock("--region", "eu-west-1"),
+}
+
+// withCat puts 'cat' in PATH, with which 'worker-env set' reads worker.env.
+func withCat(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Symlink("/bin/cat", dir+"/cat"); err != nil {
 		t.Fatal(err)
 	}
-	if got := readEnvLines(path)["AWS_PROFILE"]; got != "team" {
-		t.Errorf("AWS_PROFILE = %q, want team", got)
+	t.Setenv("PATH", dir)
+}
+
+// checkProfileStays runs the commands and wants the worker's profile, and the
+// one in the config, to be as given after each of them.
+func checkProfileStays(t *testing.T, env func() map[string]string, worker, saved string, commands ...[]string) {
+	t.Helper()
+	for _, args := range append([][]string{nil}, commands...) {
+		if args != nil {
+			if _, err := runCmd(t, args...); err != nil {
+				t.Fatalf("%v: %v", args, err)
+			}
+		}
+		if got := env()["AWS_PROFILE"]; got != worker {
+			t.Errorf("after %v: AWS_PROFILE = %q, want %q", args, got, worker)
+		}
+		if got := loadTestConfig(t).ProviderConfig.AWSProfile; got != saved {
+			t.Errorf("after %v: the config has the profile %q, want %q", args, got, saved)
+		}
 	}
+}
+
+// A profile set by hand is not replaced by the saved one when none is given.
+func TestSetupKeepsAProfileSetByHand(t *testing.T) {
+	path := dockerInstallWithEnv(t, map[string]any{}, "")
+	withCat(t)
+	for _, args := range [][]string{
+		setupBedrock("--auth-method", "profile", "--aws-profile", "corp"),
+		{"config", "worker-env", "set", "AWS_PROFILE", "team"},
+		setupBedrock("--model", "opus"),
+	} {
+		if _, err := runCmd(t, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := func() map[string]string { return readEnvLines(path) }
+	checkProfileStays(t, env, "team", "team", afterKeptProfile...)
+
+	// A name the user gives is used.
+	if _, err := runCmd(t, setupBedrock("--aws-profile", "third")...); err != nil {
+		t.Fatal(err)
+	}
+	checkProfileStays(t, env, "third", "third", afterKeptProfile...)
+}
+
+// 'provider set' takes no profile, so it never replaces the worker's.
+func TestProviderSetKeepsAProfileSetByHand(t *testing.T) {
+	path := dockerInstallWithEnv(t, map[string]any{"provider": "bedrock", "bedrockAuth": "profile", "awsProfile": "corp"}, "AWS_PROFILE=\"team\"\n")
+	withCat(t)
+	out, err := runCmd(t, setBedrock("--model", "opus")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "AWS_PROFILE=team") {
+		t.Errorf("the output does not name the profile that stays:\n%s", out)
+	}
+	checkProfileStays(t, func() map[string]string { return readEnvLines(path) }, `"team"`, "team", afterKeptProfile...)
 }
 
 // The wizard shows the saved profile, or "default". When Enter leaves another
 // one in the worker, the user must hear of it.
 func TestAProfileThatStaysIsNamed(t *testing.T) {
-	path := dockerInstallWithEnv(t, map[string]any{"provider": "bedrock", "bedrockAuth": "access-keys"}, oldPair+"AWS_PROFILE=team\n")
-	mountAWSFolder(t, path)
-	atATerminal(t)
-	stdinFrom(t, "2\n\n3\n\n\n\n")
-	out, err := runCmd(t, "config", "provider", "setup")
-	if err != nil {
-		t.Fatal(err)
+	for _, saved := range []string{"", "corp"} {
+		path := dockerInstallWithEnv(t, map[string]any{"provider": "bedrock", "bedrockAuth": "access-keys", "awsProfile": saved}, oldPair)
+		withCat(t)
+		mountAWSFolder(t, path)
+		if _, err := runCmd(t, "config", "worker-env", "set", "AWS_PROFILE", "team"); err != nil {
+			t.Fatal(err)
+		}
+		atATerminal(t)
+		stdinFrom(t, "2\n\n3\n\n\n\n")
+		out, err := runCmd(t, "config", "provider", "setup")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "AWS_PROFILE=team") {
+			t.Errorf("the output does not name the profile that stays:\n%s", out)
+		}
+		checkProfileStays(t, func() map[string]string { return readEnvLines(path) }, "team", "team", afterKeptProfile...)
 	}
-	if got := readEnvLines(path)["AWS_PROFILE"]; got != "team" || !strings.Contains(out, "AWS_PROFILE=team") {
-		t.Errorf("AWS_PROFILE = %q, want team, and named:\n%s", got, out)
+}
+
+// Without Docker the name comes from the API. When the API does not show it,
+// the worker's profile and the one in the config both stay as they are.
+func TestAKeptProfileBehindTheAPI(t *testing.T) {
+	saved := map[string]any{"provider": "bedrock", "bedrockAuth": "profile", "awsProfile": "corp"}
+	commands := [][]string{setBedrock("--model", "opus"), {"config", "set", "provider", "bedrock"}, {"config", "model", "pin"},
+		setBedrock("--auth-method", "sso"), setupBedrock("--model", "haiku"), setBedrock()}
+	for name, tc := range map[string]struct {
+		api  int
+		want string // in the config
+	}{
+		"the API shows it": {0, "team"}, "the API masks it": {masksSettings, "corp"}, "the API lists nothing": {-1, "corp"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stored := envStoreAPI(t, saved, "AWS_PROFILE=team\n", tc.api)
+			out, err := runCmd(t, setBedrock("--region", "eu-west-1")...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out, "worker-env set AWS_PROFILE") {
+				t.Errorf("the output does not say how to set another profile:\n%s", out)
+			}
+			checkProfileStays(t, stored, "team", tc.want, commands...)
+		})
 	}
+	t.Run("the wizard's default is not saved", func(t *testing.T) {
+		stored := envStoreAPI(t, map[string]any{"provider": "bedrock", "bedrockAuth": "access-keys"}, oldPair+"AWS_PROFILE=team\n", masksSettings)
+		atATerminal(t)
+		stdinFrom(t, "2\n\n3\n\n\n\n")
+		if _, err := runCmd(t, "config", "provider", "setup"); err != nil {
+			t.Fatal(err)
+		}
+		checkProfileStays(t, stored, "team", "", setBedrock("--model", "opus"))
+	})
+	t.Run("a worker with no profile gets the saved one", func(t *testing.T) {
+		stored := envStoreAPI(t, saved, "", 0)
+		checkProfileStays(t, stored, "", "corp")
+		if _, err := runCmd(t, setBedrock()...); err != nil {
+			t.Fatal(err)
+		}
+		checkProfileStays(t, stored, "corp", "corp", commands...)
+	})
 }
 
 func TestHalfAPairIsNamedWithoutAMethodToo(t *testing.T) {
