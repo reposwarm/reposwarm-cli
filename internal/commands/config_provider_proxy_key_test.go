@@ -50,7 +50,7 @@ var (
 	proxyEnv     = map[string]string{"ANTHROPIC_API_KEY": "sk-proxy", "ANTHROPIC_BASE_URL": "http://proxy.example:4000"}
 )
 
-func checkProxyKey(t *testing.T, tc proxyKeyCase, behindAPI bool, env func() map[string]string) {
+func checkProxyKey(t *testing.T, tc proxyKeyCase, env func() map[string]string) {
 	t.Helper()
 	var out string
 	for _, args := range tc.cmds {
@@ -64,22 +64,18 @@ func checkProxyKey(t *testing.T, tc proxyKeyCase, behindAPI bool, env func() map
 	if got["ANTHROPIC_API_KEY"] != tc.key {
 		t.Errorf("ANTHROPIC_API_KEY = %q, want %q", got["ANTHROPIC_API_KEY"], tc.key)
 	}
-	// Without Docker the key is still there after the step over bedrock.
-	told := tc.told || (behindAPI && tc.name == "over bedrock")
-	toProxy := tc.key == "sk-proxy"
-	if behindAPI && tc.env["ANTHROPIC_BASE_URL"] == "http://gateway" {
-		toProxy = true // the CLI cannot tell whose key it is, so both stay
+	if _, hasURL := got["ANTHROPIC_BASE_URL"]; hasURL != (tc.key == "sk-proxy") {
+		t.Errorf("the proxy URL is there = %v, want %v", hasURL, tc.key == "sk-proxy")
 	}
-	if _, hasURL := got["ANTHROPIC_BASE_URL"]; hasURL != toProxy {
-		t.Errorf("the proxy URL is there = %v, want %v", hasURL, toProxy)
-	}
-	if says := strings.Contains(out, "Set an Anthropic key"); says != told {
-		t.Errorf("says how to set an Anthropic key = %v, want %v:\n%s", says, told, out)
+	if says := strings.Contains(out, setAnthropicKey); says != tc.told {
+		t.Errorf("says how to set an Anthropic key = %v, want %v:\n%s", says, tc.told, out)
 	}
 	if strings.Contains(out, "sk-proxy") {
 		t.Errorf("the output shows the proxy key:\n%s", out)
 	}
 }
+
+const setAnthropicKey = "reposwarm config worker-env set ANTHROPIC_API_KEY"
 
 func TestProxyKeyNeverBecomesTheAnthropicKeyInWorkerEnv(t *testing.T) {
 	for _, tc := range proxyKeyCases {
@@ -89,7 +85,7 @@ func TestProxyKeyNeverBecomesTheAnthropicKeyInWorkerEnv(t *testing.T) {
 				lines.WriteString(key + "=" + value + "\n")
 			}
 			path := dockerInstallWithEnv(t, tc.saved, lines.String())
-			checkProxyKey(t, tc, false, func() map[string]string { return readEnvLines(path) })
+			checkProxyKey(t, tc, func() map[string]string { return readEnvLines(path) })
 		})
 	}
 
@@ -115,9 +111,9 @@ func TestProxyKeyNeverBecomesTheAnthropicKeyInWorkerEnv(t *testing.T) {
 }
 
 // fakeWorkerEnvAPI fakes the API of an install without Docker. It keeps the
-// worker env, starting with env, and returns a function that reads it. It
-// refuses to delete the key named refuse.
-func fakeWorkerEnvAPI(t *testing.T, saved map[string]any, env map[string]string, refuse string) func() map[string]string {
+// worker env, starting with env, and returns a function that reads it. down
+// makes it refuse to list the env.
+func fakeWorkerEnvAPI(t *testing.T, saved map[string]any, env map[string]string, down bool) func() map[string]string {
 	t.Helper()
 	var mu sync.Mutex
 	stored := maps.Clone(env)
@@ -131,7 +127,7 @@ func fakeWorkerEnvAPI(t *testing.T, saved map[string]any, env map[string]string,
 			var body map[string]string
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			stored[key] = body["value"]
-		case r.Method == http.MethodDelete && key == refuse:
+		case down && r.Method == http.MethodGet:
 			w.WriteHeader(500)
 			_, _ = w.Write([]byte(`{"error":"stub refused"}`))
 			return
@@ -169,64 +165,151 @@ func fakeWorkerEnvAPI(t *testing.T, saved map[string]any, env map[string]string,
 	}
 }
 
-func TestProxyKeyNeverBecomesTheAnthropicKeyBehindTheAPI(t *testing.T) {
-	for _, tc := range proxyKeyCases {
+// The key in the shell is the proxy's: it must not become the Anthropic key.
+func TestAProxyKeyInTheShellIsNoAnthropicKey(t *testing.T) {
+	saved := map[string]any{"provider": "litellm", "proxyUrl": "http://proxy:4000", "proxyKey": "sk-proxyPPPP9999"}
+	const lines = "ANTHROPIC_API_KEY=sk-proxyPPPP9999\nANTHROPIC_BASE_URL=http://proxy:4000\n"
+	for _, args := range [][]string{setProvider("anthropic"), setupProvider("anthropic")} {
+		t.Run("Docker: "+args[2], func(t *testing.T) {
+			path := dockerInstallWithEnv(t, saved, lines)
+			t.Setenv("ANTHROPIC_API_KEY", "sk-proxyPPPP9999")
+			if _, err := runCmd(t, args...); err != nil {
+				t.Fatal(err)
+			}
+			if key, left := readEnvLines(path)["ANTHROPIC_API_KEY"]; left {
+				t.Errorf("ANTHROPIC_API_KEY = %q is left", key)
+			}
+			if key := loadTestConfig(t).ProviderConfig.APIKey; key != "" {
+				t.Errorf("%q was saved as the Anthropic key", key)
+			}
+		})
+		t.Run("no Docker: "+args[2], func(t *testing.T) {
+			before := map[string]string{"ANTHROPIC_API_KEY": "sk-proxyPPPP9999", "ANTHROPIC_BASE_URL": "http://proxy:4000"}
+			env := fakeWorkerEnvAPI(t, saved, before, false)
+			t.Setenv("ANTHROPIC_API_KEY", "sk-proxyPPPP9999")
+			if _, err := runCmd(t, args...); err != nil {
+				t.Fatal(err)
+			}
+			if got := env(); got["ANTHROPIC_BASE_URL"] != "http://proxy:4000" {
+				t.Errorf("the proxy URL is gone, so the proxy key goes to Anthropic: %v", got)
+			}
+		})
+	}
+	t.Run("given by flag", func(t *testing.T) {
+		path := dockerInstallWithEnv(t, saved, lines)
+		_, err := runCmd(t, setupProvider("anthropic", "--api-key", "sk-proxyPPPP9999")...)
+		if err == nil || !strings.Contains(err.Error(), "reposwarm config set proxyKey ''") {
+			t.Errorf("error = %v, want one that says how to use the key for Anthropic", err)
+		}
+		if got := readEnvLines(path); got["ANTHROPIC_BASE_URL"] == "" || loadTestConfig(t).ProviderConfig.Provider != "litellm" {
+			t.Errorf("something changed: %v", got)
+		}
+		// The advice works.
+		if _, err := runCmd(t, "config", "set", "proxyKey", ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runCmd(t, setupProvider("anthropic", "--api-key", "sk-proxyPPPP9999")...); err != nil {
+			t.Fatal(err)
+		}
+		if got := readEnvLines(path); got["ANTHROPIC_API_KEY"] != "sk-proxyPPPP9999" || got["ANTHROPIC_BASE_URL"] != "" {
+			t.Errorf("worker.env = %v, want the key and no proxy URL", got)
+		}
+	})
+}
+
+// Without Docker the CLI sees masked values, so it deletes nothing. It names
+// what a switch leaves and prints the commands that finish it.
+func TestASwitchWithoutDockerDeletesNothing(t *testing.T) {
+	gateway := map[string]string{"ANTHROPIC_API_KEY": "sk-ant-SAVEDKEY1234", "ANTHROPIC_BASE_URL": "https://gateway.other.com"}
+	aws := map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_ACCESS_KEY_ID": "AKFAKEFAKE1"}
+	const unset = "reposwarm config worker-env unset "
+	tests := []struct {
+		name  string
+		saved map[string]any
+		env   map[string]string
+		args  []string
+		says  []string // nil: nothing about keys that are left
+	}{
+		{"litellm to anthropic", savedLiteLLM, proxyEnv, setProvider("anthropic"), []string{setAnthropicKey, unset + "ANTHROPIC_BASE_URL"}},
+		{"setup, with a new key", savedLiteLLM, proxyEnv, setupProvider("anthropic", "--api-key", "sk-ant-new"), []string{unset + "ANTHROPIC_BASE_URL"}},
+		{"a proxy set by hand", map[string]any{"provider": "litellm"}, proxyEnv, setProvider("anthropic"), []string{setAnthropicKey, unset + "ANTHROPIC_BASE_URL"}},
+		{"litellm to bedrock", savedLiteLLM, proxyEnv, setProvider("bedrock"), []string{unset + "ANTHROPIC_API_KEY", unset + "ANTHROPIC_BASE_URL"}},
+		{"bedrock to anthropic", map[string]any{"provider": "bedrock", "apiKey": "sk-ant"}, aws, setProvider("anthropic"), []string{unset + "CLAUDE_CODE_USE_BEDROCK", unset + "AWS_ACCESS_KEY_ID"}},
+		{"no switch: the user's own gateway", map[string]any{"provider": "anthropic", "apiKey": "sk-ant-SAVEDKEY1234", "proxyUrl": "https://litellm.corp.com", "proxyKey": "sk-proxyPPPP9999"},
+			gateway, setProvider("anthropic", "--model", "opus"), nil},
+		{"no switch: the Anthropic key is the saved proxy key too", map[string]any{"provider": "anthropic", "proxyKey": "sk-ant-REALKEY5678"},
+			map[string]string{"ANTHROPIC_API_KEY": "sk-ant-REALKEY5678"}, setProvider("anthropic", "--model", "opus"), nil},
+	}
+	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			checkProxyKey(t, tc, true, fakeWorkerEnvAPI(t, tc.saved, tc.env, ""))
+			env := fakeWorkerEnvAPI(t, tc.saved, tc.env, false)
+			out, err := runCmd(t, tc.args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := env()
+			for key := range tc.env {
+				if got[key] == "" {
+					t.Errorf("%s was deleted", key)
+				}
+			}
+			for _, want := range tc.says {
+				if !strings.Contains(out, want) {
+					t.Errorf("the output does not say %q:\n%s", want, out)
+				}
+			}
+			if tc.says == nil && strings.Contains(out, "worker-env") {
+				t.Errorf("speaks of keys that are left:\n%s", out)
+			}
 		})
 	}
 }
 
-// Without Docker the switch to a proxy without a key leaves the user's own
-// Anthropic key. The CLI must not delete the only copy of it.
-func TestAKeyThatMayNotBeTheProxysStaysBehindTheAPI(t *testing.T) {
-	start := map[string]string{"ANTHROPIC_API_KEY": "sk-ant-hand", "ANTHROPIC_BASE_URL": "http://p"}
-	env := fakeWorkerEnvAPI(t, map[string]any{"provider": "litellm", "proxyUrl": "http://p"}, start, "")
+// The commands as printed: after them the Anthropic key goes to Anthropic.
+func TestThePrintedCommandsFinishASwitchWithoutDocker(t *testing.T) {
+	env := fakeWorkerEnvAPI(t, map[string]any{"provider": "litellm"},
+		map[string]string{"ANTHROPIC_API_KEY": "sk-proxyHAND9999", "ANTHROPIC_BASE_URL": "https://litellm.corp.com"}, false)
 	out, err := runCmd(t, setProvider("anthropic")...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := env(); got["ANTHROPIC_API_KEY"] != "sk-ant-hand" || got["ANTHROPIC_BASE_URL"] == "" {
-		t.Errorf("the env behind the API = %v, want the key and its URL", got)
+	ran := 0
+	for _, line := range strings.Split(out, "\n") {
+		_, command, found := strings.Cut(line, "reposwarm config worker-env ")
+		if !found {
+			continue
+		}
+		ran++
+		args := strings.Fields(strings.Replace(command, "<your Anthropic key>", "sk-ant-REALKEY5678", 1))
+		if _, err := runCmd(t, append([]string{"config", "worker-env"}, args...)...); err != nil {
+			t.Errorf("%q: %v", command, err)
+		}
 	}
-	if !strings.Contains(out, "worker-env unset ANTHROPIC_BASE_URL") {
-		t.Errorf("the output does not say that the worker still uses the proxy:\n%s", out)
+	got := env()
+	if _, hasURL := got["ANTHROPIC_BASE_URL"]; ran != 2 || hasURL || got["ANTHROPIC_API_KEY"] != "sk-ant-REALKEY5678" {
+		t.Errorf("after %d commands the env is %v\n%s", ran, got, out)
 	}
 }
 
-func TestProxyKeyWithoutAURLIsRemovedBehindTheAPI(t *testing.T) {
-	env := fakeWorkerEnvAPI(t, map[string]any{"provider": "litellm", "proxyKey": "sk-proxy"}, map[string]string{"ANTHROPIC_API_KEY": "sk-proxy"}, "")
-	if _, err := runCmd(t, setProvider("anthropic")...); err != nil {
-		t.Fatal(err)
-	}
-	if key, left := env()["ANTHROPIC_API_KEY"]; left {
-		t.Errorf("ANTHROPIC_API_KEY = %q is left", key)
-	}
-}
-
-func TestAProxyURLSetByHandIsNamedBehindTheAPI(t *testing.T) {
-	env := fakeWorkerEnvAPI(t, map[string]any{"provider": "litellm"}, map[string]string{"ANTHROPIC_BASE_URL": "http://hand"}, "")
+func TestASwitchSaysWhenTheAPICannotList(t *testing.T) {
+	fakeWorkerEnvAPI(t, savedLiteLLM, proxyEnv, true)
 	out, err := runCmd(t, setProvider("anthropic")...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, left := env()["ANTHROPIC_BASE_URL"]; left || !strings.Contains(out, "ANTHROPIC_BASE_URL") {
-		t.Errorf("the URL is left = %v, or was removed without a word:\n%s", left, out)
+	if !strings.Contains(out, "reposwarm config worker-env list") {
+		t.Errorf("does not say where to look:\n%s", out)
 	}
 }
 
-// A proxy key that cannot be deleted must keep its URL: with it, it still goes
-// to the proxy.
-func TestProxyURLStaysWithAKeyThatCannotBeDeleted(t *testing.T) {
-	env := fakeWorkerEnvAPI(t, savedLiteLLM, proxyEnv, "ANTHROPIC_API_KEY")
-	out, err := runCmd(t, setProvider("anthropic")...)
-	if err != nil {
+// 'setup' with no key given must not drop the saved one.
+func TestSetupKeepsTheSavedAnthropicKey(t *testing.T) {
+	path := dockerInstallWithEnv(t, map[string]any{"provider": "litellm", "apiKey": "sk-ant-saved", "proxyUrl": "http://p", "proxyKey": "sk-proxy"},
+		"ANTHROPIC_API_KEY=sk-proxy\nANTHROPIC_BASE_URL=http://p\n")
+	if _, err := runCmd(t, setupProvider("anthropic")...); err != nil {
 		t.Fatal(err)
 	}
-	if got := env(); got["ANTHROPIC_BASE_URL"] == "" {
-		t.Error("the proxy URL was deleted, so the worker sends the proxy key to Anthropic")
-	}
-	if !strings.Contains(out, "reposwarm config worker-env unset ANTHROPIC_API_KEY") {
-		t.Errorf("the output does not say how to remove the key:\n%s", out)
+	if got := readEnvLines(path)["ANTHROPIC_API_KEY"]; got != "sk-ant-saved" {
+		t.Errorf("ANTHROPIC_API_KEY = %q, want the saved key", got)
 	}
 }
