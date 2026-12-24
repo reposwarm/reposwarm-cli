@@ -2,8 +2,11 @@ package commands
 
 import (
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -226,5 +229,163 @@ func TestRestartDoesNotAddAWorker(t *testing.T) {
 	out := s.run("", nil, "restart", "worker", "--local")
 	if !strings.Contains(out, fmt.Sprintf("already running (PID %d)", cmd.Process.Pid)) {
 		t.Errorf("no word about the running worker:\n%s", out)
+	}
+}
+
+// The worker ends only when the work it has is done or reported: about 100
+// seconds. The command it runs for that work must live on too.
+func TestStopLetsTheWorkerFinishItsWork(t *testing.T) {
+	for _, args := range [][]string{{"stop", "worker", "--local"}, {"restart", "worker", "--local"}, {"uninstall", "--force"}} {
+		t.Run(args[0], func(t *testing.T) {
+			t.Parallel()
+			s := sourceInstall(t)
+			cmd := s.program(".reposwarm/worker", "sh -c 'sleep 12; echo done > ../../finished' & work=$!\ntrap 'wait $work; exit' TERM; "+runs)
+			s.write(".reposwarm/worker", "worker.pid", fmt.Sprint(cmd.Process.Pid))
+
+			out := s.run("", nil, args...)
+
+			if alive(cmd) {
+				t.Errorf("the worker still runs:\n%s", out)
+			}
+			s.wantThere(out, "finished")
+			if !strings.Contains(out, "finish the work it has") {
+				t.Errorf("the output does not say why it waits:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestHelperServes is no test: it is the program "node" of the tests below. It
+// answers on $PORT with the name of its folder.
+func TestHelperServes(t *testing.T) {
+	if os.Getenv("HELPER_SERVES") == "" {
+		t.Skip("started by other tests")
+	}
+	dir, _ := os.Getwd()
+	err := http.ListenAndServe("127.0.0.1:"+os.Getenv("PORT"), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, filepath.Base(dir))
+	}))
+	t.Fatal(err)
+}
+
+// npm puts an npm in the sandbox that serves on $PORT, or on 3000 without one,
+// as next dev does.
+func (s *sandbox) npm() {
+	s.t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if err := os.Symlink(self, filepath.Join(s.path, "node")); err != nil {
+		s.t.Fatal(err)
+	}
+	npm := "#!/bin/sh\nHELPER_SERVES=1 PORT=${PORT:-3000} exec node '-test.run=^TestHelperServes$'\n"
+	if err := os.WriteFile(filepath.Join(s.path, "npm"), []byte(npm), 0o755); err != nil {
+		s.t.Fatal(err)
+	}
+	s.t.Cleanup(func() {
+		for _, service := range []string{"api", "ui"} {
+			data, _ := os.ReadFile(filepath.Join(s.home, ".reposwarm", service, service+".pid"))
+			if pid, _ := strconv.Atoi(string(data)); pid > 1 {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
+}
+
+// oldUI starts the UI as earlier releases did: on the port of the API.
+func (s *sandbox) oldUI(port string) *exec.Cmd {
+	s.t.Helper()
+	cmd := exec.Command(filepath.Join(s.path, "npm"), "run", "dev")
+	cmd.Dir = filepath.Join(s.home, ".reposwarm/ui")
+	cmd.Env = []string{"PATH=" + s.path, "PORT=" + port}
+	if err := cmd.Start(); err != nil {
+		s.t.Fatal(err)
+	}
+	go func() { _ = cmd.Wait() }()
+	s.write(".reposwarm/ui", "ui.pid", fmt.Sprint(cmd.Process.Pid))
+	s.wantServes(port, "ui")
+	return cmd
+}
+
+// wantServes waits until the service answers on the port.
+func (s *sandbox) wantServes(port, service string) {
+	s.t.Helper()
+	got := ""
+	for end := time.Now().Add(5 * time.Second); got != service && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if resp, err := http.Get("http://127.0.0.1:" + port); err == nil {
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			got = string(body)
+		}
+	}
+	if got != service {
+		s.t.Errorf("port %s is served by %q, want %q", port, got, service)
+	}
+}
+
+// ports saves a config with free ports for the API and the UI.
+func (s *sandbox) ports() (api, ui string) {
+	s.t.Helper()
+	var ports []string
+	for range 2 {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		defer l.Close()
+		ports = append(ports, strconv.Itoa(l.Addr().(*net.TCPAddr).Port))
+	}
+	s.write(".reposwarm", "config.json", fmt.Sprintf(`{"apiPort":%q,"uiPort":%q}`, ports[0], ports[1]))
+	return ports[0], ports[1]
+}
+
+func TestStartUIUsesItsOwnPort(t *testing.T) {
+	s := sourceInstall(t)
+	s.npm()
+	api, ui := s.ports()
+	out := s.run("", []string{"PORT=" + api}, "start", "ui", "--local")
+	s.wantServes(ui, "ui")
+	if t.Failed() {
+		t.Log(out)
+	}
+}
+
+func TestStartAPINamesOurUIOnItsPort(t *testing.T) {
+	s := sourceInstall(t)
+	s.npm()
+	api, _ := s.ports()
+	cmd := s.oldUI(api)
+	out := s.run("", nil, "start", "api", "--local")
+	if !strings.Contains(out, fmt.Sprintf("RepoSwarm's own ui (PID %d)", cmd.Process.Pid)) || !strings.Contains(out, "reposwarm stop ui") {
+		t.Errorf("the ui and the command that helps are not named:\n%s", out)
+	}
+	if !alive(cmd) {
+		t.Errorf("the ui was stopped:\n%s", out)
+	}
+}
+
+func TestRestartOfAllPutsEachServiceOnItsPort(t *testing.T) {
+	// The old installs from source have a compose file without the api and the ui.
+	oldCompose := strings.Replace(ourCompose, "  api:\n    image: ghcr.io/reposwarm/api:latest\n", "", 1)
+	for name, compose := range map[string]string{"with Temporal": oldCompose, "without Temporal": ""} {
+		t.Run(name, func(t *testing.T) {
+			s := sourceInstall(t)
+			s.npm()
+			if compose != "" {
+				s.write(".reposwarm", "temporal/docker-compose.yml", compose)
+			}
+			api, ui := s.ports()
+			s.oldUI(api)
+			out := s.run("", nil, "restart", "--local", "--wait=false")
+			s.wantServes(api, "api")
+			s.wantServes(ui, "ui")
+			if strings.Contains(s.dockerLog(), "--force-recreate api") {
+				t.Errorf("docker: %s", s.dockerLog())
+			}
+			if t.Failed() {
+				t.Log(out)
+			}
+		})
 	}
 }
