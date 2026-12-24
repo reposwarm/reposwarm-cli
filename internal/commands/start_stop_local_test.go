@@ -5,9 +5,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -361,6 +363,128 @@ func TestStartAPINamesOurUIOnItsPort(t *testing.T) {
 	}
 	if !alive(cmd) {
 		t.Errorf("the ui was stopped:\n%s", out)
+	}
+}
+
+// A Next.js app of the user has a name that lsof on Linux cannot read, and
+// here is no lsof at all.
+func TestStartNamesTheProgramOnThePort(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("elsewhere lsof names it")
+	}
+	s := sourceInstall(t)
+	s.npm()
+	api, _ := s.ports()
+	cmd := s.oldUI(api)
+	s.write(".reposwarm/ui", "ui.pid", "") // not known as ours
+	out := s.run("", nil, "start", "api", "--local")
+	if !strings.Contains(out, fmt.Sprintf("(PID %d)", cmd.Process.Pid)) || !alive(cmd) {
+		t.Errorf("alive = %v; the program is not named:\n%s", alive(cmd), out)
+	}
+}
+
+func TestStartSaysThatTwoServicesHaveOnePort(t *testing.T) {
+	s := sourceInstall(t)
+	s.npm()
+	api, _ := s.ports()
+	s.oldUI(api)
+	s.write(".reposwarm", "config.json", fmt.Sprintf(`{"apiPort":%q,"uiPort":%q}`, api, api))
+	out := s.run("", nil, "start", "api", "--local")
+	if !strings.Contains(out, "config set uiPort") {
+		t.Errorf("the settings are not named:\n%s", out)
+	}
+}
+
+// A restart that cannot succeed must not stop what runs.
+func TestRestartAtATakenPortStopsNothing(t *testing.T) {
+	s := sourceInstall(t)
+	cmd := s.program(".reposwarm/api", runs)
+	s.write(".reposwarm/api", "api.pid", fmt.Sprint(cmd.Process.Pid))
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	s.write(".reposwarm", "config.json", fmt.Sprintf(`{"apiPort":"%d"}`, l.Addr().(*net.TCPAddr).Port))
+	out := s.run("", nil, "restart", "api", "--local")
+	if !alive(cmd) || !strings.Contains(out, "exit status 1") {
+		t.Errorf("alive = %v; output:\n%s", alive(cmd), out)
+	}
+}
+
+// Both wait for the same worker to end; only one may start the next.
+func TestTwoRestartsStartOneWorker(t *testing.T) {
+	s := sourceInstall(t)
+	s.write(".reposwarm/worker", "src/worker.py", "")
+	python := s.write(".reposwarm/worker", ".venv/bin/python", "#!/bin/sh\necho $$ >> ../../started\n"+runs)
+	if err := os.Chmod(python, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := s.program(".reposwarm/worker", "trap 'sleep 3; exit' TERM; "+runs)
+	s.write(".reposwarm/worker", "worker.pid", fmt.Sprint(cmd.Process.Pid))
+	outs := make(chan string, 2)
+	for range 2 {
+		go func() { outs <- s.run("", nil, "restart", "worker", "--local") }()
+	}
+	out := <-outs + <-outs
+	data, _ := os.ReadFile(filepath.Join(s.home, "started"))
+	pids := strings.Fields(string(data))
+	for _, pid := range pids {
+		n, _ := strconv.Atoi(pid)
+		t.Cleanup(func() { _ = syscall.Kill(n, syscall.SIGKILL) })
+	}
+	if len(pids) != 1 || !strings.Contains(out, "another reposwarm command") {
+		t.Errorf("workers started: %d, want 1; output:\n%s", len(pids), out)
+	}
+}
+
+// The API would end the worker after 2 seconds.
+func TestStopDoesNotAskTheAPIToStopOurWorker(t *testing.T) {
+	for _, command := range []string{"stop", "restart"} {
+		t.Run(command, func(t *testing.T) {
+			s := sourceInstall(t)
+			asked := make(chan string, 9)
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				asked <- r.URL.Path
+				fmt.Fprint(w, `{"data":{"status":"stopped"}}`)
+			}))
+			defer api.Close()
+			s.write(".reposwarm", "config.json", fmt.Sprintf(`{"apiUrl":%q,"apiToken":"x"}`, api.URL+"/v1"))
+			cmd := s.program(".reposwarm/worker", runs)
+			s.write(".reposwarm/worker", "worker.pid", fmt.Sprint(cmd.Process.Pid))
+			out := s.run("", nil, command, "worker")
+			if len(asked) > 0 || alive(cmd) {
+				t.Errorf("the API was asked: %d, alive = %v; output:\n%s", len(asked), alive(cmd), out)
+			}
+		})
+	}
+}
+
+// One edited line in the compose file of an old install does not make it foreign.
+func TestStopTemporalWithAnEditedComposeFile(t *testing.T) {
+	s := sourceInstall(t)
+	s.write(".reposwarm", "temporal/docker-compose.yml", "services:\n  postgres:\n    volumes:\n      - ./pgdata:/var/lib/postgresql/data\n  temporal:\n    image: temporalio/auto-setup:latest\n")
+	out := s.run("", nil, "stop", "temporal", "--local")
+	if !strings.Contains(s.dockerLog(), "stop postgres temporal") {
+		t.Errorf("docker: %s\noutput: %s", s.dockerLog(), out)
+	}
+	s.run("", nil, "restart", "temporal", "--local", "--wait=false")
+	if !strings.Contains(s.dockerLog(), "--force-recreate temporal") {
+		t.Errorf("docker: %s", s.dockerLog())
+	}
+}
+
+func TestRestartOfAllStartsTemporalFirst(t *testing.T) {
+	s := sourceInstall(t)
+	if err := os.RemoveAll(filepath.Join(s.home, ".reposwarm/ui")); err != nil {
+		t.Fatal(err)
+	}
+	s.write(".reposwarm", "temporal/docker-compose.yml", strings.Replace(ourCompose, "  api:\n    image: ghcr.io/reposwarm/api:latest\n", "", 1))
+	s.npm()
+	s.ports()
+	out := s.run("", nil, "restart", "--local", "--wait=false")
+	if temporal, worker := strings.Index(out, "temporal restarted"), strings.Index(out, "worker:"); temporal < 0 || worker < temporal {
+		t.Errorf("the worker came before Temporal:\n%s", out)
 	}
 }
 
