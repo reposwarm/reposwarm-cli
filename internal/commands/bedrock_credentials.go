@@ -23,9 +23,6 @@ var bedrockCredentialKeys = map[config.BedrockAuthMethod][]string{
 
 // credentialsOfOtherMethods returns the credential keys method does not use.
 func credentialsOfOtherMethods(method config.BedrockAuthMethod) []string {
-	if parsed, err := config.ParseBedrockAuth(string(method)); err == nil {
-		method = parsed // an old config can hold "long-term-keys"
-	}
 	var keys []string
 	for _, methodKeys := range bedrockCredentialKeys {
 		for _, key := range methodKeys {
@@ -38,130 +35,192 @@ func credentialsOfOtherMethods(method config.BedrockAuthMethod) []string {
 	return keys
 }
 
-// oldCredentialKeys returns the worker env keys that must go when the user
-// chooses an auth method: the AWS SDK uses whatever credential it finds, not
-// the one of the chosen method. saved is the method in the config. chosen is
-// the one the user named, "" for none. given holds the credentials the user
-// gave with it, current the worker env as far as it is known.
-//
-// With the same method and no credential given, nothing goes.
-func oldCredentialKeys(saved, chosen config.BedrockAuthMethod, given, current map[string]string) []string {
-	if parsed, err := config.ParseBedrockAuth(string(saved)); err == nil {
-		saved = parsed // an old config can hold "long-term-keys"
-	}
-	if chosen == "" || (chosen == saved && len(given) == 0) {
-		return nil
-	}
-	keys := credentialsOfOtherMethods(chosen)
-	// A session token is only valid with the key pair it came with.
-	for _, key := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"} {
-		if value, ok := given[key]; ok && value != current[key] {
-			return append(keys, "AWS_SESSION_TOKEN")
-		}
-	}
-	// The AWS SDK prefers AWS_DEFAULT_PROFILE to the AWS_PROFILE given now.
-	if _, ok := given["AWS_PROFILE"]; ok {
-		keys = append(keys, "AWS_DEFAULT_PROFILE")
-	}
-	return keys
+// credentialChange is what a provider command does to the worker's AWS credentials.
+// The AWS SDK uses whatever credential it finds, not the one of the saved
+// method, so the old ones must go. But a credential that works goes only when
+// the user named a method, or gave a credential, and the new one is there.
+type credentialChange struct {
+	saved        config.BedrockAuthMethod // the method in the config before
+	chosen       config.BedrockAuthMethod // the one the user named now, "" for none
+	given        map[string]string        // the credentials the user gave now
+	savedProfile string                   // the AWS profile in the config before
+	// needsAWS says that something else needs the AWS credentials: CodeCommit.
+	needsAWS bool
+
+	composeDir string      // "" without Docker: the worker env is behind the API
+	client     *api.Client // nil when there is none
+	before     map[string]string
+	beforeErr  error // why before is not known
 }
 
-// dropOldCredentials removes the credentials that oldCredentialKeys names from
-// the worker env: from worker.env in composeDir, or without Docker (composeDir
-// is "") from the env behind the API (client is nil when there is none). It
-// returns the keys the worker may still find. The next run sees no change of
-// method and would not remove them, so the user is told how to.
-func dropOldCredentials(composeDir string, client *api.Client, saved, chosen config.BedrockAuthMethod, given map[string]string) (left []string) {
+// readBefore looks at the worker env. Call it before the new values are written.
+func (c *credentialChange) readBefore(composeDir string, client *api.Client, clientErr error) {
+	c.composeDir, c.client = composeDir, client
+	switch {
+	case composeDir != "":
+		c.before = readEnvLines(filepath.Join(composeDir, "worker.env"))
+	case clientErr != nil:
+		c.beforeErr = clientErr
+	default:
+		c.before, c.beforeErr = workerEnvBehindAPI(client)
+	}
+	for key, value := range c.before {
+		c.before[key] = strings.Trim(value, `"'`)
+	}
+}
+
+// changesMethod reports whether the user asked for another credential.
+func (c *credentialChange) changesMethod() bool {
+	saved := c.saved
+	if parsed, err := config.ParseBedrockAuth(string(saved)); err == nil {
+		saved = parsed
+	}
+	return c.chosen != "" && (c.chosen != saved || len(c.given) > 0)
+}
+
+// newPair reports whether the user gave another key pair than the one before.
+func (c *credentialChange) newPair() bool {
+	for _, key := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"} {
+		// Behind the API the old value is masked, so any pair counts as new.
+		if value, ok := c.given[key]; ok && (value != c.before[key] || c.composeDir == "") {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *credentialChange) has(key string) bool { return c.given[key] != "" || c.before[key] != "" }
+
+// missing returns the keys that method needs and the worker does not have.
+func (c *credentialChange) missing(method config.BedrockAuthMethod) (keys []string) {
+	switch method {
+	case config.BedrockAuthAccessKeys:
+		keys = []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
+	case config.BedrockAuthProfile, config.BedrockAuthSSO:
+		if c.savedProfile == "" && !c.has("AWS_DEFAULT_PROFILE") {
+			keys = []string{"AWS_PROFILE"}
+		}
+	case config.BedrockAuthAPIKeys:
+		keys = []string{"AWS_BEARER_TOKEN_BEDROCK"}
+	}
+	return slices.DeleteFunc(keys, c.has)
+}
+
+// finish removes the old credentials once the new values are written, or says
+// why they stay. method is the one in the config now; writeErr says that a new
+// value was not written. It returns the keys that could not be removed.
+func (c *credentialChange) finish(method config.BedrockAuthMethod, writeErr error) (left []string) {
+	if c.beforeErr != nil {
+		if c.changesMethod() || c.newPair() {
+			say("warning", fmt.Sprintf("Could not look for old AWS credentials in the worker env, so none was removed: %v. When the API works, see what is there: reposwarm config worker-env list", c.beforeErr))
+			say("note", "Remove an old one: "+unsetCommand("<KEY>"))
+		}
+		return nil
+	}
+
+	if parsed, err := config.ParseBedrockAuth(string(method)); err == nil {
+		method = parsed // an old config can hold "long-term-keys"
+	}
+	var others []string
+	for _, key := range credentialsOfOtherMethods(method) {
+		if c.before[key] != "" {
+			others = append(others, key)
+		}
+	}
+	missing := c.missing(method)
+
+	var drop []string
+	switch {
+	case !c.changesMethod():
+		sayStillThere(others, fmt.Sprintf("The auth method is %s, but the worker env also holds %s, and the worker can use that instead", orDefault(string(method), "iam-role"), strings.Join(others, ", ")))
+	case len(missing) > 0:
+		say("warning", fmt.Sprintf("The auth method %s needs %s, and none was given. Set it, then restart the worker:", method, strings.Join(missing, " and ")))
+		for _, key := range missing {
+			say("note", "  reposwarm config worker-env set "+key+" <value>")
+		}
+		sayStillThere(others, "The old AWS credentials stay until then: "+strings.Join(others, ", "))
+	case writeErr != nil:
+		sayStillThere(others, "The new values were not all written, so the old AWS credentials stay: "+strings.Join(others, ", "))
+	case (c.needsAWS || c.codeCommitOn()) && method == config.BedrockAuthAPIKeys:
+		sayStillThere(others, "CodeCommit cannot use a Bedrock API key, so the other AWS credentials stay: "+strings.Join(others, ", "))
+	default:
+		drop = others
+		// The AWS SDK prefers AWS_DEFAULT_PROFILE to the AWS_PROFILE given now.
+		if c.given["AWS_PROFILE"] != "" && c.before["AWS_DEFAULT_PROFILE"] != "" {
+			drop = append(drop, "AWS_DEFAULT_PROFILE")
+		}
+	}
+	// A session token is only valid with the key pair it came with.
+	if c.newPair() && len(missing) == 0 && writeErr == nil && c.before["AWS_SESSION_TOKEN"] != "" {
+		drop = append(drop, "AWS_SESSION_TOKEN")
+	}
+	c.warnNoAWSFolder(method)
+	return c.remove(drop)
+}
+
+// codeCommitOn reads the worker's own switch. Behind the API its value is
+// masked, so there only a switch that is not set counts as off.
+func (c *credentialChange) codeCommitOn() bool {
+	on := c.before["CODECOMMIT_ENABLED"]
+	return on != "" && !strings.EqualFold(on, "false")
+}
+
+// sayStillThere warns about credentials that stay and gives the commands that
+// remove them. It says nothing when there are none.
+func sayStillThere(keys []string, why string) {
+	if len(keys) == 0 {
+		return
+	}
+	say("warning", why+". To remove what you do not need, then restart the worker:")
+	for _, key := range keys {
+		say("note", "  "+unsetCommand(key))
+	}
+}
+
+func (c *credentialChange) remove(keys []string) (left []string) {
+	if len(keys) == 0 {
+		return nil
+	}
 	var removed []string
-	if composeDir == "" {
-		removed, left = dropFromWorkerAPI(client, oldCredentialKeys(saved, chosen, given, nil))
+	if c.composeDir != "" {
+		path := filepath.Join(c.composeDir, "worker.env")
+		env := readEnvLines(path)
+		for _, key := range keys {
+			delete(env, key)
+		}
+		if err := writeWorkerEnvMap(path, env); err != nil {
+			left = keys
+		} else {
+			removed = keys
+		}
 	} else {
-		envPath := filepath.Join(composeDir, "worker.env")
-		keys := oldCredentialKeys(saved, chosen, given, readEnvLines(envPath))
-		removed, left = dropFromWorkerEnvFile(envPath, keys)
-		// The API has a copy that only its own answers use, so nothing is said.
-		dropFromWorkerAPI(client, keys)
+		for _, key := range keys {
+			var resp any
+			if err := c.client.Delete(ctx(), "/workers/worker-1/env/"+api.PathSegment(key), &resp); err != nil {
+				left = append(left, key)
+			} else {
+				removed = append(removed, key)
+			}
+		}
 	}
 	if len(removed) > 0 {
 		say("note", "Removed the old AWS credentials from the worker env: "+strings.Join(removed, ", ")+". The CLI keeps no copy of an AWS key or token")
 	}
-	if len(left) > 0 {
-		say("warning", "Old AWS credentials were not removed, so the worker may still use them. Remove each one that is set, then restart the worker:")
-		for _, key := range left {
-			say("note", "  "+unsetCommand(key))
-		}
-	}
+	sayStillThere(left, "Old AWS credentials could not be removed, so the worker may still use them: "+strings.Join(left, ", "))
 	return left
+}
+
+// warnNoAWSFolder says when a Docker worker cannot read the profile.
+func (c *credentialChange) warnNoAWSFolder(method config.BedrockAuthMethod) {
+	if c.composeDir == "" || (method != config.BedrockAuthProfile && method != config.BedrockAuthSSO) {
+		return
+	}
+	compose, err := os.ReadFile(filepath.Join(c.composeDir, "docker-compose.yml"))
+	if err == nil && !strings.Contains(string(compose), bootstrap.AWSContainerDir) {
+		say("warning", "The worker does not see ~/.aws, so it cannot use a profile. If this machine has ~/.aws and mountAwsDir is not off, this mounts it: reposwarm upgrade all")
+	}
 }
 
 func unsetCommand(key string) string {
 	return "reposwarm config worker-env unset " + key
-}
-
-func dropFromWorkerEnvFile(path string, keys []string) (removed, left []string) {
-	env := readEnvLines(path)
-	for _, key := range keys {
-		if _, ok := env[key]; ok {
-			delete(env, key)
-			removed = append(removed, key)
-		}
-	}
-	if len(removed) == 0 {
-		return nil, nil
-	}
-	if err := writeWorkerEnvMap(path, env); err != nil {
-		return nil, removed
-	}
-	return removed, nil
-}
-
-func dropFromWorkerAPI(client *api.Client, keys []string) (removed, left []string) {
-	if client == nil || len(keys) == 0 {
-		return nil, keys
-	}
-	present, err := workerEnvBehindAPI(client)
-	if err != nil {
-		return nil, keys
-	}
-	for _, key := range keys {
-		if _, ok := present[key]; !ok {
-			continue
-		}
-		var resp any
-		if err := client.Delete(ctx(), "/workers/worker-1/env/"+api.PathSegment(key), &resp); err != nil {
-			left = append(left, key)
-		} else {
-			removed = append(removed, key)
-		}
-	}
-	return removed, left
-}
-
-// checkBedrockCredentials says what keeps the worker from using the saved auth
-// method: a credential of another one, or a profile it cannot read.
-func checkBedrockCredentials(composeDir string, client *api.Client, method config.BedrockAuthMethod) {
-	present := map[string]string{}
-	if composeDir != "" {
-		present = readEnvLines(filepath.Join(composeDir, "worker.env"))
-	} else if client != nil {
-		present, _ = workerEnvBehindAPI(client) // unknown when it fails
-	}
-	var others []string
-	for _, key := range credentialsOfOtherMethods(method) {
-		if present[key] != "" {
-			others = append(others, key)
-		}
-	}
-	if len(others) > 0 {
-		say("warning", fmt.Sprintf("The auth method is %s, but the worker env also holds %s, and the worker can use that instead. To remove one: %s",
-			orDefault(string(method), "iam-role"), strings.Join(others, ", "), unsetCommand("<KEY>")))
-	}
-
-	if composeDir == "" || (method != config.BedrockAuthProfile && method != config.BedrockAuthSSO) {
-		return
-	}
-	compose, err := os.ReadFile(filepath.Join(composeDir, "docker-compose.yml"))
-	if err == nil && !strings.Contains(string(compose), bootstrap.AWSContainerDir) {
-		say("warning", "The worker does not see ~/.aws, so it cannot use a profile. If this machine has ~/.aws and mountAwsDir is not off, this mounts it: reposwarm upgrade all")
-	}
 }

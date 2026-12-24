@@ -84,6 +84,8 @@ Examples:
 				}
 				authMethod = string(parsed)
 			}
+			authNamed := authMethod != "" // Enter at the prompt names none
+			savedProvider := cfg.ProviderConfig
 			awsProfile := awsProfileFlag
 			awsKey := awsKeyFlag
 			awsSecret := awsSecretFlag
@@ -119,8 +121,13 @@ Examples:
 						region = promptString(reader, "AWS Region", "us-east-1")
 					}
 
-					// Ask for auth method
+					// Ask for auth method. Enter keeps the saved one, with its
+					// credentials, and so asks for none.
 					if authMethod == "" {
+						keeps := "Enter changes no credential"
+						if savedProvider.BedrockAuth != "" {
+							keeps = "Enter keeps " + string(savedProvider.BedrockAuth)
+						}
 						fmt.Println()
 						fmt.Println("  How does the worker authenticate with AWS?")
 						fmt.Println()
@@ -130,11 +137,12 @@ Examples:
 						fmt.Println("  4) api-keys     — Bedrock API keys (from AWS console)")
 						fmt.Println()
 
-						authMethod = promptChoice(reader, "Auth method [1/2/3/4]", map[string]string{
+						authMethod = promptChoice(reader, "Auth method [1/2/3/4] ("+keeps+")", map[string]string{
 							"1": "iam-role", "2": "access-keys", "3": "profile", "4": "api-keys",
 							"iam-role": "iam-role", "access-keys": "access-keys", "profile": "profile", "api-keys": "api-keys",
 							"long-term-keys": "access-keys", // legacy alias
-						}, "iam-role")
+						}, "")
+						authNamed = authMethod != ""
 					}
 
 					// Prompt for auth-specific info
@@ -152,7 +160,11 @@ Examples:
 						}
 					case config.BedrockAuthProfile, config.BedrockAuthSSO:
 						if awsProfile == "" {
-							awsProfile = promptString(reader, "AWS Profile name", "default")
+							fallback := orDefault(savedProvider.AWSProfile, "default")
+							awsProfile = promptString(reader, "AWS Profile name ["+fallback+"]", "")
+							if awsProfile == "" {
+								cfg.ProviderConfig.AWSProfile = fallback
+							}
 						}
 					}
 
@@ -196,7 +208,10 @@ Examples:
 
 			// Apply to config
 			oldProvider := cfg.EffectiveProvider()
-			savedAuth, chosenAuth := cfg.ProviderConfig.BedrockAuth, config.BedrockAuthMethod(authMethod)
+			authChange := credentialChange{saved: savedProvider.BedrockAuth, savedProfile: savedProvider.AWSProfile, needsAWS: cfg.GitProvider == "codecommit", given: map[string]string{}}
+			if authNamed {
+				authChange.chosen = config.BedrockAuthMethod(authMethod)
+			}
 			if config.Provider(provider) != oldProvider {
 				cfg.ProviderConfig.SmallModel = config.ModelForProvider(cfg.ProviderConfig.SmallModel, oldProvider, config.Provider(provider), nil)
 			}
@@ -211,13 +226,14 @@ Examples:
 
 				// Set auth method
 				if authMethod == "" {
-					authMethod = "iam-role" // default
+					authMethod = orDefault(string(savedProvider.BedrockAuth), "iam-role")
 				}
 				cfg.ProviderConfig.BedrockAuth = config.BedrockAuthMethod(authMethod)
 
 				// Set profile if using profile auth
-				if config.BedrockAuthMethod(authMethod) == config.BedrockAuthProfile ||
-				   config.BedrockAuthMethod(authMethod) == config.BedrockAuthSSO {
+				if awsProfile != "" && (config.BedrockAuthMethod(authMethod) == config.BedrockAuthProfile ||
+					config.BedrockAuthMethod(authMethod) == config.BedrockAuthSSO) {
+					authChange.given["AWS_PROFILE"] = awsProfile
 					cfg.ProviderConfig.AWSProfile = awsProfile
 				}
 
@@ -277,17 +293,17 @@ Examples:
 			   (config.BedrockAuthMethod(authMethod) == config.BedrockAuthLongTermKeys ||
 			    config.BedrockAuthMethod(authMethod) == config.BedrockAuthAccessKeys) {
 				if awsKey != "" {
-					workerVars["AWS_ACCESS_KEY_ID"] = awsKey
+					workerVars["AWS_ACCESS_KEY_ID"], authChange.given["AWS_ACCESS_KEY_ID"] = awsKey, awsKey
 				}
 				if awsSecret != "" {
-					workerVars["AWS_SECRET_ACCESS_KEY"] = awsSecret
+					workerVars["AWS_SECRET_ACCESS_KEY"], authChange.given["AWS_SECRET_ACCESS_KEY"] = awsSecret, awsSecret
 				}
 			}
 			// Add Bedrock API key for api-keys auth
 			if config.Provider(provider) == config.ProviderBedrock &&
 			   config.BedrockAuthMethod(authMethod) == config.BedrockAuthAPIKeys {
 				if bedrockAPIKey != "" {
-					workerVars["AWS_BEARER_TOKEN_BEDROCK"] = bedrockAPIKey
+					workerVars["AWS_BEARER_TOKEN_BEDROCK"], authChange.given["AWS_BEARER_TOKEN_BEDROCK"] = bedrockAPIKey, bedrockAPIKey
 				}
 			}
 
@@ -301,24 +317,19 @@ Examples:
 			if cfgErr == nil && isLocalInstall(cfgLocal) {
 				dockerDir = getComposeDir(cfgLocal)
 			}
-
-			// The old auth method's credentials go before the new ones are written
-			var oldCredentials []string // those still there
-			if config.Provider(provider) == config.ProviderBedrock {
-				given := map[string]string{} // the credentials the user gave now
-				for _, key := range bedrockCredentialKeys[chosenAuth] {
-					if value, ok := workerVars[key]; ok {
-						given[key] = value
-					}
+			isBedrock := config.Provider(provider) == config.ProviderBedrock
+			if isBedrock {
+				authChange.readBefore(dockerDir, client, clientErr)
+			}
+			// dropOldAuth runs once the new values are written
+			var oldCredentials []string // could not be removed
+			dropOldAuth := func(writeErr error) {
+				if !isBedrock {
+					return
 				}
-				oldCredentials = dropOldCredentials(dockerDir, client, savedAuth, chosenAuth, given)
-				if clientErr == nil {
-					for _, key := range oldCredentials {
-						syncErrs = append(syncErrs, fmt.Sprintf("%s: the old value was not removed and a retry may keep it; if it is set, run: %s", key, unsetCommand(key)))
-					}
-				}
-				if len(oldCredentials) == 0 {
-					checkBedrockCredentials(dockerDir, client, cfg.ProviderConfig.BedrockAuth)
+				oldCredentials = authChange.finish(cfg.ProviderConfig.BedrockAuth, writeErr)
+				for _, key := range oldCredentials {
+					syncErrs = append(syncErrs, fmt.Sprintf("%s: the old value was not removed; after a retry, run: %s", key, unsetCommand(key)))
 				}
 			}
 
@@ -327,7 +338,8 @@ Examples:
 				composeDir := getComposeDir(cfgLocal)
 				if composeDir != "" {
 					workerEnvPath := filepath.Join(composeDir, "worker.env")
-					if err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider, string(oldProvider), droppedPins); err != nil {
+					err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider, string(oldProvider), droppedPins)
+					if err != nil {
 						syncErrs = append(syncErrs, fmt.Sprintf("%s: %v", workerEnvPath, err))
 						if !flagJSON {
 							output.F.Warning(fmt.Sprintf("Could not write worker.env: %v", err))
@@ -335,6 +347,7 @@ Examples:
 					} else if !flagJSON {
 						output.F.Success(fmt.Sprintf("Worker env vars written to %s", workerEnvPath))
 					}
+					dropOldAuth(err)
 
 					// Auto-restart worker to pick up new env
 					// Stop first to avoid Docker rename collision, then recreate
@@ -370,16 +383,19 @@ Examples:
 				cfg2, cfgErr2 := config.Load()
 				isDocker := cfgErr2 == nil && isLocalInstall(cfg2) && getComposeDir(cfg2) != ""
 				if !isDocker {
+					var writeErr error
 					for k, v := range workerVars {
 						body := map[string]string{"value": v}
 						var resp any
 						if err := client.Put(ctx(), "/workers/worker-1/env/"+api.PathSegment(k), body, &resp); err != nil {
+							writeErr = err
 							syncErrs = append(syncErrs, fmt.Sprintf("%s: %v", k, err))
 							if !flagJSON {
 								output.F.Warning(fmt.Sprintf("Could not set worker env %s: %v", k, err))
 							}
 						}
 					}
+					dropOldAuth(writeErr)
 				}
 
 				// Run inference health check after worker has restarted
@@ -459,7 +475,9 @@ Examples:
 					}
 				}
 			} // end else (non-Docker inference check)
-			} // end if isDockerSetup
+			} else if dockerDir == "" {
+				dropOldAuth(clientErr)
+			}
 
 			// Save config (even if inference failed — user can fix later)
 			if err := config.Save(cfg); err != nil {
@@ -601,7 +619,7 @@ func newProviderSetCmd() *cobra.Command {
 			cfg.ProviderConfig.Provider = config.Provider(provider)
 
 			// Apply optional flags
-			savedAuth, chosenAuth := cfg.ProviderConfig.BedrockAuth, config.BedrockAuthMethod("")
+			authChange := credentialChange{saved: cfg.ProviderConfig.BedrockAuth, savedProfile: cfg.ProviderConfig.AWSProfile, needsAWS: cfg.GitProvider == "codecommit"}
 			if setRegion != "" {
 				cfg.ProviderConfig.AWSRegion = setRegion
 			}
@@ -610,7 +628,7 @@ func newProviderSetCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				cfg.ProviderConfig.BedrockAuth, chosenAuth = auth, auth
+				cfg.ProviderConfig.BedrockAuth, authChange.chosen = auth, auth
 			}
 
 			// Pins hold the old provider's model IDs: a switch drops them, and
@@ -687,14 +705,10 @@ func newProviderSetCmd() *cobra.Command {
 				dockerDir = filepath.Join(installDir, bootstrap.ComposeSubDir)
 			}
 
-			// The old auth method's credentials go before the new values are written
-			apiClient, _ := getClient()
-			if checkFlag && dockerDir != "" {
-				apiClient = nil // the API is not asked in this mode, see below
-			}
-			stillThere := dropOldCredentials(dockerDir, apiClient, savedAuth, chosenAuth, nil)
-			if config.Provider(provider) == config.ProviderBedrock && len(stillThere) == 0 {
-				checkBedrockCredentials(dockerDir, apiClient, cfg.ProviderConfig.BedrockAuth)
+			isBedrock := config.Provider(provider) == config.ProviderBedrock
+			if isBedrock {
+				apiClient, apiErr := getClient()
+				authChange.readBefore(dockerDir, apiClient, apiErr)
 			}
 
 			// Write to worker.env file for Docker installs (offline fallback)
@@ -709,7 +723,8 @@ func newProviderSetCmd() *cobra.Command {
 						}
 					}
 				}
-				if err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider, string(oldProvider), droppedPins); err != nil {
+				err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider, string(oldProvider), droppedPins)
+				if err != nil {
 					if !flagJSON {
 						output.F.Warning(fmt.Sprintf("Could not write worker.env: %v", err))
 					}
@@ -717,6 +732,9 @@ func newProviderSetCmd() *cobra.Command {
 					if !flagJSON {
 						output.F.Success(fmt.Sprintf("Worker env vars written to %s", workerEnvPath))
 					}
+				}
+				if isBedrock {
+					authChange.finish(cfg.ProviderConfig.BedrockAuth, err)
 				}
 			} else if !setPinFlag {
 				// The API may hold a pin set by hand: only pinning sends pins.
@@ -754,12 +772,20 @@ func newProviderSetCmd() *cobra.Command {
 			// Also sync via API if available (non-Docker or no --check)
 			var client *api.Client
 			client, clientErr = getClient()
+			writeErr := clientErr
 			if clientErr == nil {
 				for k, v := range workerVars {
 					body := map[string]string{"value": v}
 					var resp any
-					client.Put(ctx(), "/workers/worker-1/env/"+api.PathSegment(k), body, &resp)
+					if err := client.Put(ctx(), "/workers/worker-1/env/"+api.PathSegment(k), body, &resp); err != nil {
+						writeErr = err
+					}
 				}
+			}
+			if isBedrock && dockerDir == "" {
+				authChange.finish(cfg.ProviderConfig.BedrockAuth, writeErr)
+			}
+			if clientErr == nil {
 
 				// Run inference check if requested (non-Docker only)
 				if checkFlag {
