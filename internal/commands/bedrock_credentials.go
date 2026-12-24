@@ -84,12 +84,16 @@ func (c *credentialChange) keepProfile(pc *config.ProviderConfig, vars map[strin
 	case c.beforeErr != nil:
 		pc.AWSProfile = c.savedProfile
 		say("note", "Could not see whether the worker has an AWS_PROFILE, so none was sent. To set one: "+another)
-	case c.composeDir == "" && isMasked(inWorker):
+	case (c.composeDir == "" && isMasked(inWorker)) || strings.ContainsAny(inWorker, "\"'#"): // a comment behind the name
 		pc.AWSProfile = c.savedProfile
-		say("note", "The worker keeps its AWS_PROFILE; the API does not show the name. For another: "+another)
+		say("note", "The worker keeps its AWS_PROFILE, but the CLI cannot read the name. For another: "+another)
 	default:
 		if pc.AWSProfile != inWorker {
-			say("note", fmt.Sprintf("The worker keeps AWS_PROFILE=%s. For another: %s", inWorker, another))
+			instead := ""
+			if pc.AWSProfile != "" {
+				instead = ", not " + pc.AWSProfile
+			}
+			say("note", fmt.Sprintf("The worker keeps AWS_PROFILE=%s%s. For another: %s", inWorker, instead, another))
 		}
 		pc.AWSProfile = inWorker
 	}

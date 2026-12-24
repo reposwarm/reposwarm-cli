@@ -307,7 +307,9 @@ version suffixes.`,
 			client, clientErr := getClient()
 			if clientErr == nil {
 				workerVars := config.WorkerEnvVars(&cfg.ProviderConfig, cfg.DefaultModel)
-				delete(workerVars, "AWS_PROFILE") // the worker's own can be another one
+				if env, err := workerEnvBehindAPI(client); err != nil || env["AWS_PROFILE"] != "" {
+					delete(workerVars, "AWS_PROFILE") // the worker's own can be another one
+				}
 				for k, v := range workerVars {
 					body := map[string]string{"value": v}
 					var resp any
