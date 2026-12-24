@@ -113,7 +113,7 @@ func checkPortFree(installDir, service, port string) error {
 	if !PortInUse("0.0.0.0", port) {
 		return nil
 	}
-	hint := "Stop that program, or choose another port with 'reposwarm config set', then start again"
+	hint := "If that program is yours to stop: kill <PID>. Or choose another port with 'reposwarm config set', then start again"
 	if service != "temporal" {
 		if strays := Strays(installDir, service); len(strays) > 0 {
 			hint = strings.Join(strays, "\n  ")
