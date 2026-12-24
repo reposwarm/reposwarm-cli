@@ -332,7 +332,7 @@ reposwarm config model pin
 reposwarm restart worker
 ```
 
-> **Keys and a switch:** in a Docker install the worker holds the keys of one provider at a time. A switch removes the others from `worker.env` and names them. An Anthropic key, a LiteLLM key or URL and an AWS profile given to `config provider setup` stay in the CLI config and come back when you switch back with `config provider set`. AWS access keys, a Bedrock API key and any key set with `config worker-env set` do not: set them again after you switch back, with `reposwarm config worker-env set <KEY> <value>`.
+> **Keys and a switch:** in a Docker install the worker holds the keys of one provider at a time. A switch removes the others from `worker.env` and names them. An Anthropic key, a LiteLLM key or URL and an AWS profile given to `config provider setup` stay in the CLI config and come back when you switch back with `config provider set`. AWS access keys, a Bedrock API key and any key set with `config worker-env set` do not: set them again after you switch back, with `reposwarm config worker-env set <KEY> <value>`. A LiteLLM proxy key is never kept as the Anthropic key: with no Anthropic key saved, a switch from LiteLLM to Anthropic leaves none, and the output says how to set one.
 
 ### 🔧 Configure Git Provider
 

@@ -344,6 +344,9 @@ Examples:
 				cfg2, cfgErr2 := config.Load()
 				isDocker := cfgErr2 == nil && isLocalInstall(cfg2) && getComposeDir(cfg2) != ""
 				if !isDocker {
+					if provider == string(config.ProviderAnthropic) {
+						dropProxyBehindAPI(client, workerVars["ANTHROPIC_API_KEY"] != "", false)
+					}
 					for k, v := range workerVars {
 						body := map[string]string{"value": v}
 						var resp any
@@ -723,6 +726,9 @@ switch removes the others from worker.env and names them:
 			var client *api.Client
 			client, clientErr = getClient()
 			if clientErr == nil {
+				if provider == string(config.ProviderAnthropic) {
+					dropProxyBehindAPI(client, workerVars["ANTHROPIC_API_KEY"] != "", bootstrap.IsDockerInstall(installDir))
+				}
 				for k, v := range workerVars {
 					body := map[string]string{"value": v}
 					var resp any
@@ -1142,6 +1148,12 @@ var providerExclusiveVars = map[string][]string{
 func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvider, oldProvider string, droppedPins map[string]string) error {
 	existing := readEnvLines(path)
 	removed := map[string]string{}
+	dropProxyKey := activeProvider == string(config.ProviderAnthropic) && holdsProxyKey(existing, oldProvider) &&
+		vars["ANTHROPIC_API_KEY"] == ""
+	if dropProxyKey {
+		removed["ANTHROPIC_API_KEY"] = existing["ANTHROPIC_API_KEY"]
+		delete(existing, "ANTHROPIC_API_KEY")
+	}
 
 	// Remove exclusive vars from other providers
 	if activeProvider != "" {
@@ -1186,6 +1198,9 @@ func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvid
 		return err
 	}
 	sayRemovedKeys(removed)
+	if dropProxyKey {
+		sayAnthropicKeyNeeded()
+	}
 	return nil
 }
 
