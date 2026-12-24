@@ -1189,6 +1189,7 @@ func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvid
 	removed := map[string]string{}
 	changed := activeProvider != oldProvider || activeProvider != providerInFile(existing)
 	toAnthropic := activeProvider == string(config.ProviderAnthropic)
+	hadKey := unquoted(existing["ANTHROPIC_API_KEY"]) != ""
 	hadProxyKey := toAnthropic && holdsProxyKey(existing)
 	keepsURL := toAnthropic && vars["ANTHROPIC_API_KEY"] == "" && holdsUnknownKey(existing)
 	if hadProxyKey {
@@ -1235,6 +1236,9 @@ func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvid
 	}
 
 	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0600); err != nil {
+		if toAnthropic && !hadKey {
+			sayAnthropicKeyNeeded()
+		}
 		return err
 	}
 	sayRemovedKeys(removed, activeProvider)

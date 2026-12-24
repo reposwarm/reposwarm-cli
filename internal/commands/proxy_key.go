@@ -46,11 +46,11 @@ func sayAnthropicKeyNeeded() {
 	switch saved := savedProviderConfig(); {
 	case saved.ProxyKey == "":
 	case saved.ProxyKey == saved.APIKey:
-		why = " The saved Anthropic key is also saved as the LiteLLM proxy key, so it is not used."
+		why = " The key saved for Anthropic is also saved as the LiteLLM proxy key, so it is not used. If you set the same key, the next switch to Anthropic removes it again."
 	default:
 		why = " The LiteLLM proxy key is not used for Anthropic."
 	}
-	say("warning", "The worker has no Anthropic key."+why+" Set one, then restart the worker:")
+	say("warning", "The CLI sees no Anthropic key in the worker env."+why+" Set one, then restart the worker:")
 	say("note", "  "+setAnthropicKeyCommand)
 }
 
@@ -117,7 +117,7 @@ func sayWhatASwitchLeaves(client *api.Client, oldProvider, provider string, vars
 		return
 	}
 	if provider == string(config.ProviderLiteLLM) && !hasURL {
-		say("warning", "LiteLLM has no URL, and without one its key can go to Anthropic. Set the URL first:")
+		say("warning", "The CLI sees no LiteLLM URL in the worker env, and without one the proxy key can go to Anthropic. Set the URL first:")
 		say("note", "  reposwarm config worker-env set ANTHROPIC_BASE_URL <proxy URL>")
 		if len(left) > 0 {
 			say("note", "Until then keep what the worker still has: "+strings.Join(left, ", ")+". After that, remove it with 'worker-env unset' and restart the worker")
