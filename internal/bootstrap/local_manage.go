@@ -11,8 +11,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"github.com/reposwarm/reposwarm-cli/internal/config"
 )
 
 // ServiceStatus holds runtime info about a locally managed service.
@@ -375,7 +373,7 @@ func LocalRestart(installDir string, service string, cfg *Config) error {
 		}
 	}
 	if service == "worker" {
-		if _, err := readWorkerEnv(installDir); err != nil {
+		if _, _, err := workerEnv(installDir, cfg); err != nil {
 			return fmt.Errorf("%w\n  The worker was not stopped", err)
 		}
 	}
@@ -461,9 +459,12 @@ func localStartWorker(installDir string, cfg *Config) error {
 		return fmt.Errorf("Python venv not found at %s (run 'reposwarm new --local' first)", pythonPath)
 	}
 
-	envFile, err := readWorkerEnv(installDir)
+	env, notes, err := workerEnv(installDir, cfg)
 	if err != nil {
 		return err
+	}
+	for _, note := range notes { // on stderr: with --json only the result goes to stdout
+		fmt.Fprintf(os.Stderr, "  ℹ %s\n", note)
 	}
 
 	logFile, err := os.Create(filepath.Join(workerDir, "worker.log"))
@@ -476,31 +477,11 @@ func localStartWorker(installDir string, cfg *Config) error {
 		workerModule = "src.worker"
 	}
 
-	settings := []string{
-		fmt.Sprintf("TEMPORAL_SERVER_URL=localhost:%s", orDefaultStr(cfg.TemporalPort, "7233")),
-		"TEMPORAL_NAMESPACE=default",
-		"TEMPORAL_TASK_QUEUE=investigate-task-queue",
-		fmt.Sprintf("AWS_REGION=%s", orDefaultStr(cfg.Region, "us-east-1")),
-		fmt.Sprintf("DYNAMODB_TABLE=%s", orDefaultStr(cfg.DynamoDBTable, "reposwarm-cache")),
-		fmt.Sprintf("DYNAMODB_TABLE_NAME=%s", orDefaultStr(cfg.DynamoDBTable, "reposwarm-cache")),
-		"DYNAMODB_ENDPOINT=http://localhost:8000",
-		fmt.Sprintf("DEFAULT_MODEL=%s", orDefaultStr(cfg.DefaultModel, config.DefaultModelID)),
-	}
-	// Add provider-specific env vars (CLAUDE_CODE_USE_BEDROCK, CLAUDE_PROVIDER, etc.)
-	for k, v := range cfg.ProviderEnvVars {
-		settings = slices.DeleteFunc(settings, func(kv string) bool { return strings.HasPrefix(kv, k+"=") })
-		settings = append(settings, fmt.Sprintf("%s=%s", k, v))
-	}
-	fromFile, notes := parseWorkerEnv(envFile, settings)
-	for _, note := range notes { // on stderr: with --json only the result goes to stdout
-		fmt.Fprintf(os.Stderr, "  ℹ %s\n", note)
-	}
-
 	startCmd := exec.Command(pythonPath, "-m", workerModule)
 	startCmd.Dir = workerDir
 	startCmd.Stdout = logFile
 	startCmd.Stderr = logFile
-	startCmd.Env = slices.Concat(os.Environ(), settings, fromFile) // the file wins, as in the API
+	startCmd.Env = env
 	err = launch(startCmd, filepath.Join(workerDir, "worker.pid"))
 	logFile.Close()
 	if err != nil {

@@ -695,6 +695,7 @@ func toBsConfig(cfg *config.Config) *bootstrap.Config {
 	}
 	// Include provider env vars so worker gets CLAUDE_CODE_USE_BEDROCK etc.
 	bsCfg.ProviderEnvVars = config.WorkerEnvVars(&cfg.ProviderConfig, cfg.EffectiveModel())
+	bsCfg.Provider = cfg.ProviderConfig
 	return bsCfg
 }
 

@@ -30,6 +30,7 @@ type Config struct {
 	BindAddress     string            // host IP for the API and web page ports ("" = 127.0.0.1)
 	MountAWSDir     string            // "off" never mounts ~/.aws into the worker; "" / "auto" when needed
 	ProviderEnvVars map[string]string // Provider-specific env vars (CLAUDE_CODE_USE_BEDROCK, CLAUDE_PROVIDER, etc.)
+	Provider        config.ProviderConfig // what the user saved; ProviderEnvVars can hold a key of the shell
 	ReplaceInstall  bool              // SetupLocal first removes the containers and data of the install in installDir
 }
 

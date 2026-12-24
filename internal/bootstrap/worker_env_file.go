@@ -29,37 +29,22 @@ var settingName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,63}$`)
 // parseWorkerEnv reads worker/.env as the API does when it starts the worker
 // (reposwarm-api, src/routes/services.ts and workers.ts): quotes stay, the last
 // of two lines wins, and a key that is not a setting of the worker is left out,
-// because it could make the worker's tools run a command. The notes tell which
-// keys were left out and which differ from given, never a value.
-func parseWorkerEnv(text string, given []string) (env, notes []string) {
-	vars := map[string]string{}
+// because it could make the worker's tools run a command.
+func parseWorkerEnv(text string) (env map[string]string, leftOut []string) {
+	env = map[string]string{}
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimFunc(line, blank)
 		if key, value, found := strings.Cut(line, "="); found && key != "" && line[0] != '#' {
-			vars[key] = strings.TrimFunc(value, blank)
+			env[key] = strings.TrimFunc(value, blank)
 		}
 	}
-	var leftOut, differ []string
-	for key, value := range vars {
+	for key, value := range env {
 		if !config.WorkerEnvKeyAllowed(key) || strings.ContainsFunc(value, breaksLine) {
 			leftOut = append(leftOut, key)
-			continue
-		}
-		env = append(env, key+"="+value)
-		sameKey := func(kv string) bool { return strings.HasPrefix(kv, key+"=") }
-		// The last two pick the provider, also when the config gives no value.
-		matters := slices.ContainsFunc(given, sameKey) || key == "CLAUDE_CODE_USE_BEDROCK" || key == "ANTHROPIC_BASE_URL"
-		if matters && !slices.Contains(given, key+"="+value) {
-			differ = append(differ, key)
+			delete(env, key)
 		}
 	}
-	if len(leftOut) > 0 {
-		notes = append(notes, "worker/.env: the worker does not get "+showNames(leftOut)+": not a setting that RepoSwarm passes on, or a control character in the value")
-	}
-	if len(differ) > 0 {
-		notes = append(notes, "worker/.env wins over 'reposwarm config' for "+showNames(differ)+". To use the config, delete the line there")
-	}
-	return env, notes
+	return env, leftOut
 }
 
 func showNames(keys []string) string {
