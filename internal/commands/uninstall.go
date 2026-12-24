@@ -159,7 +159,7 @@ Examples:
 				fmt.Println(mark)
 			}
 			for _, p := range stop {
-				step("Stopping the "+p.Service, func() []error { return []error{p.Stop()} })
+				step("Stopping the "+p.Service, func() []error { return []error{p.Stop(func(line string) { fmt.Printf("\n    %s ", line) })} })
 			}
 			if plan.Stack {
 				step("Removing the Docker containers and data", func() []error { return []error{bootstrap.RemoveStack(installDir)} })

@@ -45,16 +45,21 @@ type ServiceProcess struct {
 	Ours    bool // false: another program, or it cannot be told
 }
 
-// String names the process for a person: number and command.
-func (p process) String() string {
+// command is the command of the process, cut to a length that a person reads.
+func (p process) command() string {
 	args := []rune(p.args)
-	if len(args) == 0 {
-		return fmt.Sprintf("process %d", p.pid)
-	}
 	if len(args) > 80 {
 		args = append(args[:80], '…')
 	}
-	return fmt.Sprintf("process %d (%s)", p.pid, string(args))
+	return string(args)
+}
+
+// String names the process for a person: number and command.
+func (p process) String() string {
+	if p.args == "" {
+		return fmt.Sprintf("process %d", p.pid)
+	}
+	return fmt.Sprintf("process %d (%s)", p.pid, p.command())
 }
 
 // LeftAlone says that a process was not stopped, and how to stop it.
@@ -105,6 +110,50 @@ func workingDir(pid int) string {
 	return ""
 }
 
+// listensOn tells whether a process of this user listens on a TCP port.
+func (p process) listensOn(port string) bool {
+	if runtime.GOOS != "linux" {
+		out, _ := exec.Command("lsof", "-a", "-nP", "-p", strconv.Itoa(p.pid), "-iTCP:"+port, "-sTCP:LISTEN", "-t").Output()
+		return len(out) > 0
+	}
+	// lsof on Linux does not see a process with a name like "next-server (v16".
+	number, _ := strconv.Atoi(port)
+	sockets := map[string]bool{}
+	for _, table := range []string{"tcp", "tcp6"} {
+		data, _ := os.ReadFile(fmt.Sprintf("/proc/%d/net/%s", p.pid, table))
+		for _, line := range strings.Split(string(data), "\n") {
+			// 0: 0100007F:0BB8 00000000:0000 0A ... inode; 0A is LISTEN
+			f := strings.Fields(line)
+			if len(f) > 9 && f[3] == "0A" && strings.HasSuffix(f[1], fmt.Sprintf(":%04X", number)) {
+				sockets["socket:["+f[9]+"]"] = true
+			}
+		}
+	}
+	dir := fmt.Sprintf("/proc/%d/fd", p.pid)
+	return slices.ContainsFunc(names(dir), func(fd string) bool {
+		target, _ := os.Readlink(filepath.Join(dir, fd))
+		return sockets[target]
+	})
+}
+
+// ownPortHolder returns our own service that listens on a port, or nil.
+func ownPortHolder(installDir, port string, cfg *Config) *ServiceProcess {
+	for _, service := range SourceServices {
+		p := FindService(installDir, service, cfg)
+		if p == nil || !p.Ours {
+			continue
+		}
+		tree := map[int]process{p.pid: p.process}
+		_ = refresh(tree, service)
+		for _, q := range tree {
+			if q.listensOn(port) {
+				return p
+			}
+		}
+	}
+	return nil
+}
+
 // runsIn tells whether a process looks like the service and runs in its folder.
 func (p process) runsIn(installDir, service string) bool {
 	if !serviceCommand[service].MatchString(p.args) {
@@ -148,33 +197,59 @@ func FindService(installDir, service string, cfg *Config) *ServiceProcess {
 	return &ServiceProcess{p, service, ours}
 }
 
+// workerTime is how long the worker gets to end. After SIGTERM it finishes the
+// work it has or reports it as failed, which takes it up to 120 seconds
+// (shutdown_grace_seconds in investigate_worker.py). Work that is cut off is
+// tried again only after its timeout, up to 15 minutes later.
+var workerTime = 2 * time.Minute
+
+// stopStep is one try to end a service.
+type stopStep struct {
+	signal   syscall.Signal
+	wait     time.Duration
+	mainOnly bool // leave what the process started alone, while it runs
+}
+
 // Stop ends the process and what it started in its process group: first with SIGTERM, and
 // with SIGKILL when it hangs. A child with its own group lives on: the API
 // starts the worker and the UI that way, and a terminal has one too. Stop
-// refuses a process that is not ours.
-func (p *ServiceProcess) Stop() error {
+// refuses a process that is not ours. say gets a line for the person when the
+// worker takes its time.
+func (p *ServiceProcess) Stop(say func(string)) error {
 	if !p.Ours {
 		return errors.New(p.LeftAlone())
 	}
-	tree := map[int]process{p.pid: p.process}
 	// npm does not always pass a signal on, so each process gets its own.
-	for _, try := range []struct {
-		signal syscall.Signal
-		wait   time.Duration
-	}{{syscall.SIGTERM, 10 * time.Second}, {syscall.SIGKILL, 3 * time.Second}} {
+	steps := []stopStep{{syscall.SIGTERM, 10 * time.Second, false}, {syscall.SIGKILL, 3 * time.Second, false}}
+	if p.Service == "worker" { // it still needs the commands that it runs
+		steps = append([]stopStep{{syscall.SIGTERM, workerTime, true}}, steps...)
+	}
+	tree := map[int]process{p.pid: p.process}
+	for _, step := range steps {
 		signaled := map[int]bool{}
-		for end := time.Now().Add(try.wait); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		said := false
+		for begin := time.Now(); time.Since(begin) < step.wait; time.Sleep(100 * time.Millisecond) {
 			if err := refresh(tree, p.Service); err != nil {
 				return err
 			}
 			if len(tree) == 0 {
 				return nil
 			}
+			if _, runs := tree[p.pid]; step.mainOnly && !runs {
+				break
+			}
+			changing.Lock()
+			toldToEnd[p.Service] = true
 			for pid := range tree {
-				if !signaled[pid] { // once each: a second SIGTERM can cut a clean end short
-					_ = syscall.Kill(pid, try.signal)
+				if !signaled[pid] && (pid == p.pid || !step.mainOnly) { // once each: a second SIGTERM can cut a clean end short
+					_ = syscall.Kill(pid, step.signal)
 					signaled[pid] = true
 				}
+			}
+			changing.Unlock()
+			if step.mainOnly && !said && time.Since(begin) > time.Second {
+				say(fmt.Sprintf("The worker (PID %d) can finish the work it has. Waiting up to %.0f seconds for it...", p.pid, workerTime.Seconds()))
+				said = true
 			}
 		}
 	}
@@ -216,16 +291,16 @@ func refresh(tree map[int]process, service string) error {
 	return nil
 }
 
-// Strays names the processes that look like the service and run in its folder
-// but are not in its .pid file: an earlier stop can have left them, or a
-// person started them by hand. They are for the person to stop.
-func Strays(installDir, service string, cfg *Config) []string {
+// strays returns the processes that look like the service and run in its
+// folder but are not in its .pid file: an earlier stop can have left them, or a
+// person started them by hand.
+func strays(installDir, service string, cfg *Config) []process {
 	table, err := processTable()
 	if err != nil {
 		return nil
 	}
 	started := FindService(installDir, service, cfg)
-	var strays []string
+	var found []process
 	for _, p := range table {
 		// Its children have its folder too.
 		inTree := false
@@ -233,10 +308,19 @@ func Strays(installDir, service string, cfg *Config) []string {
 			inTree = q.pid == started.pid
 		}
 		if !inTree && p.runsIn(installDir, service) {
-			strays = append(strays, fmt.Sprintf("%s runs in %s but was not started by reposwarm, or was left by an earlier stop. If it is yours to stop: kill %d",
-				p, filepath.Join(installDir, service), p.pid))
+			found = append(found, p)
 		}
 	}
-	slices.Sort(strays)
-	return strays
+	slices.SortFunc(found, func(a, b process) int { return a.pid - b.pid })
+	return found
+}
+
+// Strays names the strays of a service. They are for the person to stop.
+func Strays(installDir, service string, cfg *Config) []string {
+	var lines []string
+	for _, p := range strays(installDir, service, cfg) {
+		lines = append(lines, fmt.Sprintf("%s runs in %s but was not started by reposwarm, or was left by an earlier stop. If it is yours to stop: kill %d",
+			p, filepath.Join(installDir, service), p.pid))
+	}
+	return lines
 }

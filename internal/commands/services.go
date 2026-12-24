@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,7 +38,8 @@ func resolveInstallDir(cfg *config.Config) (string, error) {
 			output.F.Info(fmt.Sprintf("[verbose] Checking candidate: %s", candidate))
 			output.F.Info(fmt.Sprintf("[verbose]   IsLocalInstall: %v, IsDockerInstall: %v", bootstrap.IsLocalInstall(candidate), bootstrap.IsDockerInstall(candidate)))
 		}
-		if bootstrap.IsLocalInstall(candidate) || bootstrap.IsDockerInstall(candidate) {
+		// Not only by the names of its folders: this can be a project of the user.
+		if bootstrap.IsInstallFolder(candidate, toBsConfig(cfg)) {
 			cfg.InstallDir = candidate
 			// cfg may hold env overrides, which are for this run only:
 			// save the new dir in a copy read from the file.
@@ -217,8 +219,22 @@ Examples:
 			// env_file changes. Local restart uses --force-recreate which applies new env vars.
 			cfg, cfgErr := config.Load()
 			isDocker := cfgErr == nil && (cfg.IsDockerInstall() || bootstrap.IsDockerInstall(cfg.EffectiveInstallDir()))
-			if isDocker {
+			if isDocker || slices.Contains(services, "worker") && runsOurWorker(cfg) {
 				local = true
+			}
+
+			// Before the API or this command stops anything.
+			if len(args) == 0 {
+				if err := checkPortsForRestart(cfg); err != nil {
+					if flagJSON {
+						var results []map[string]any
+						for _, svc := range services {
+							results = append(results, map[string]any{"service": svc, "status": "error", "error": err.Error(), "mode": "local"})
+						}
+						_ = output.JSON(results)
+					}
+					return err
+				}
 			}
 
 			// Try API first
@@ -287,6 +303,10 @@ Examples:
 			// makes the command fail.
 			var results []map[string]any
 			var failed []string
+			defer sayWhatRunsWhenBrokenOff(cfg, services)()
+			if len(args) == 0 {
+				services = restartOrder(cfg)
+			}
 			for _, svc := range services {
 				if err := restartLocalWithWait(svc, wait, timeout); err != nil {
 					failed = append(failed, svc)
@@ -362,6 +382,8 @@ Examples:
 			}
 
 			// Local fallback: start the process directly
+			cfg, _ := config.Load()
+			defer sayWhatRunsWhenBrokenOff(cfg, args)()
 			return startLocal(svc)
 		},
 	}
@@ -402,16 +424,21 @@ Examples:
 			// Try API first (unless --local)
 			var results []map[string]any
 			stoppedCount := 0
+			cfg, _ := config.Load()
+			defer sayWhatRunsWhenBrokenOff(cfg, services)()
 
 			for _, svc := range services {
 				result := map[string]any{"service": svc}
 
 				// Try API first (unless --local or stopping the API itself)
-				if !local && svc != "api" {
+				if !local && svc != "api" && !(svc == "worker" && runsOurWorker(cfg)) {
 					client, err := getClient()
 					if err == nil {
 						var resp map[string]any
-						if err := client.Post(ctx(), "/services/"+svc+"/stop", nil, &resp); err == nil {
+						bootstrap.ToldToEnd(svc, true)
+						err := client.Post(ctx(), "/services/"+svc+"/stop", nil, &resp)
+						bootstrap.ToldToEnd(svc, false)
+						if err == nil {
 							status, _ := resp["status"].(string)
 							result["status"] = status
 							if status == "stopped" {
@@ -529,6 +556,65 @@ func stopLocal(svc string) error {
 	return nil
 }
 
+// runsOurWorker tells whether the worker is a process on this machine. The API
+// would end it after 2 seconds; the CLI lets it finish its work.
+func runsOurWorker(cfg *config.Config) bool {
+	if cfg == nil {
+		return false
+	}
+	p := bootstrap.FindService(cfg.EffectiveInstallDir(), "worker", toBsConfig(cfg))
+	return p != nil && p.Ours
+}
+
+// sayWhatRunsWhenBrokenOff makes a Ctrl-C tell which of the services run. In a
+// Docker install a Ctrl-C ends the command as before.
+func sayWhatRunsWhenBrokenOff(cfg *config.Config, services []string) (done func()) {
+	if cfg == nil {
+		return func() {}
+	}
+	installDir, err := resolveInstallDir(cfg)
+	fromSource := func(service string) bool { return bootstrap.RunsFromSource(installDir, service) }
+	if err != nil || !slices.ContainsFunc(bootstrap.SourceServices, fromSource) {
+		return func() {}
+	}
+	bsCfg := toBsConfig(cfg)
+	return bootstrap.WhenBrokenOff(func() {
+		bootstrap.SayWhatRuns(os.Stderr, installDir, services, bsCfg)
+	})
+}
+
+// checkPortsForRestart returns an error when a restart of all services would
+// find the port of the API or the UI taken.
+func checkPortsForRestart(cfg *config.Config) error {
+	if cfg == nil {
+		return nil
+	}
+	installDir, err := resolveInstallDir(cfg)
+	if err != nil {
+		return nil // each service says so
+	}
+	return bootstrap.CheckPortsForRestart(installDir, toBsConfig(cfg))
+}
+
+// restartOrder returns all services in the order of a local restart. On an
+// install from source it also stops the UI: one that an earlier release started
+// can be on the port that the API needs.
+func restartOrder(cfg *config.Config) []string {
+	if cfg == nil {
+		return knownServices
+	}
+	installDir, err := resolveInstallDir(cfg)
+	fromSource := func(service string) bool { return bootstrap.RunsFromSource(installDir, service) }
+	if err != nil || !slices.ContainsFunc(bootstrap.SourceServices, fromSource) {
+		return knownServices
+	}
+	if fromSource("ui") {
+		_ = bootstrap.LocalStop(installDir, "ui", toBsConfig(cfg)) // when it does not stop, its restart says so
+	}
+	// The worker ends when it finds no Temporal, and can take minutes to stop.
+	return []string{"temporal", "api", "ui", "worker"}
+}
+
 // restartLocal restarts a service locally.
 func restartLocal(svc string) error {
 	return restartLocalWithWait(svc, false, 0)
@@ -554,7 +640,7 @@ func restartLocalWithWait(svc string, wait bool, timeout int) error {
 	}
 
 	// Wait for Docker container health if requested
-	if wait && (cfg.IsDockerInstall() || bootstrap.IsDockerInstall(installDir)) {
+	if wait && (cfg.IsDockerInstall() || bootstrap.IsDockerInstall(installDir)) && !bootstrap.RunsFromSource(installDir, svc) {
 		if !flagJSON {
 			output.F.Info(fmt.Sprintf("Waiting for %s to be healthy...", svc))
 		}
@@ -609,6 +695,7 @@ func toBsConfig(cfg *config.Config) *bootstrap.Config {
 	}
 	// Include provider env vars so worker gets CLAUDE_CODE_USE_BEDROCK etc.
 	bsCfg.ProviderEnvVars = config.WorkerEnvVars(&cfg.ProviderConfig, cfg.EffectiveModel())
+	bsCfg.Provider = cfg.ProviderConfig
 	return bsCfg
 }
 

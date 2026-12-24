@@ -287,6 +287,14 @@ func isServiceFolder(dir string, cfg *Config) bool {
 	})
 }
 
+// IsInstallFolder tells whether dir holds our stack or the code of a service.
+// A folder called "api" or "temporal" alone says nothing.
+func IsInstallFolder(dir string, cfg *Config) bool {
+	return IsOurInstall(dir) || slices.ContainsFunc(SourceServices, func(service string) bool {
+		return isServiceFolder(filepath.Join(dir, service), cfg)
+	})
+}
+
 // notOurClone returns why a service folder is not a clone that the installer
 // made and may be deleted, or "" when it is.
 func notOurClone(dir string, cfg *Config) string {
@@ -387,17 +395,34 @@ func isGenerated(dir, service, state, path string) bool {
 		service == "worker" && (base == "__pycache__" || strings.HasSuffix(base, ".egg-info"))
 }
 
+// ownProject returns the Docker project of the install. All installs share a
+// project name, so it is an error when the containers belong to another folder.
+func ownProject(composeDir string) (string, error) {
+	project := composeProject(composeDir)
+	if project == "" {
+		return "", errors.New("the Docker project name in docker-compose.yml or .env cannot be read, so its containers were left alone")
+	}
+	if other := otherProjectFolder(project, composeDir); other != "" {
+		return "", fmt.Errorf("the containers of the Docker project %q were started from %s, so they and their data were left alone", project, other)
+	}
+	return project, nil
+}
+
+// composeOwn runs docker compose on our own compose file and project. -p and
+// -f win over COMPOSE_PROJECT_NAME and COMPOSE_FILE in the shell, and over
+// another compose file in the folder.
+func composeOwn(composeDir, project string, args ...string) (string, error) {
+	out, err := DockerCombined(composeDir, append([]string{"compose", "-p", project, "-f", "docker-compose.yml"}, args...)...)
+	return strings.TrimSpace(string(out)), err
+}
+
 // RemoveStack removes the containers and data of the install in installDir.
 func RemoveStack(installDir string) error {
 	composeDir := filepath.Join(installDir, ComposeSubDir)
-	project := composeProject(composeDir)
-	if project == "" {
-		return errors.New("the Docker project name in docker-compose.yml or .env cannot be read, so its containers were left alone")
+	project, err := ownProject(composeDir)
+	if err != nil {
+		return err
 	}
-	if other := otherProjectFolder(project, composeDir); other != "" {
-		return fmt.Errorf("the containers of the Docker project %q were started from %s, so they and their data were left alone", project, other)
-	}
-	// -p and -f win over COMPOSE_PROJECT_NAME and COMPOSE_FILE in the shell.
 	services, added, err := ownServices(composeDir)
 	if err != nil {
 		return err
@@ -406,9 +431,8 @@ func RemoveStack(installDir string) error {
 	if added {
 		args = append([]string{"rm", "--stop", "--force"}, services...)
 	}
-	out, err := DockerCombined(composeDir, append([]string{"compose", "-p", project, "-f", "docker-compose.yml"}, args...)...)
-	if err != nil {
-		return fmt.Errorf("docker compose %s: %w\n%s\n    Containers and data can be left. To remove the containers and keep all data: docker compose -p %s down", args[0], err, strings.TrimSpace(string(out)), project)
+	if out, err := composeOwn(composeDir, project, args...); err != nil {
+		return fmt.Errorf("docker compose %s: %w\n%s\n    Containers and data can be left. To remove the containers and keep all data: docker compose -p %s down", args[0], err, out, project)
 	}
 	if !added { // it removes every container and volume of an old install, also what the user added
 		CleanupOldProjectContainers(composeDir)
@@ -554,6 +578,11 @@ func names(dir string) []string {
 func isFile(path string) bool {
 	info, err := os.Lstat(path)
 	return err == nil && info.Mode().IsRegular()
+}
+
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
 func isLink(path string) bool {

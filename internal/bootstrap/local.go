@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -31,6 +30,7 @@ type Config struct {
 	BindAddress     string            // host IP for the API and web page ports ("" = 127.0.0.1)
 	MountAWSDir     string            // "off" never mounts ~/.aws into the worker; "" / "auto" when needed
 	ProviderEnvVars map[string]string // Provider-specific env vars (CLAUDE_CODE_USE_BEDROCK, CLAUDE_PROVIDER, etc.)
+	Provider        config.ProviderConfig // what the user saved; ProviderEnvVars can hold a key of the shell
 	ReplaceInstall  bool              // SetupLocal first removes the containers and data of the install in installDir
 }
 
@@ -188,21 +188,6 @@ func SetupLocal(env *Environment, installDir string, cfg *Config, printer Printe
 	return result, nil
 }
 
-// killProcessOnPort attempts to kill any process listening on the given port.
-func killProcessOnPort(port string) {
-	// Use lsof to find the PID
-	out, err := exec.Command("lsof", "-ti", fmt.Sprintf("tcp:%s", port)).Output()
-	if err != nil || len(out) == 0 {
-		return // nothing listening
-	}
-	for _, pidStr := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if pidStr != "" {
-			exec.Command("kill", "-9", pidStr).Run()
-		}
-	}
-	// Give it a moment to release the port
-	time.Sleep(500 * time.Millisecond)
-}
 func setupDocker(installDir string, cfg *Config, token string, printer Printer, log *InstallLog, result *LocalSetupResult) error {
 	temporalDir := filepath.Join(installDir, ComposeSubDir)
 	// Check the settings before anything is stopped or written.

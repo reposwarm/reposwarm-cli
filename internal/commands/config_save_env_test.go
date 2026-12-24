@@ -165,7 +165,11 @@ func TestResolveInstallDirKeepsEnvOverridesOffDisk(t *testing.T) {
 		t.Run(f.name, func(t *testing.T) {
 			path, _ := envOverrideHome(t, envToken, f.file)
 			install := t.TempDir() // an install in the current directory, none in HOME
-			if err := os.Mkdir(filepath.Join(install, "api"), 0700); err != nil {
+			compose := filepath.Join(install, "temporal", "docker-compose.yml")
+			if err := os.Mkdir(filepath.Dir(compose), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(compose, []byte(ourCompose), 0600); err != nil {
 				t.Fatal(err)
 			}
 			t.Chdir(install)

@@ -1,16 +1,16 @@
 package bootstrap
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
+	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
-
-	"github.com/reposwarm/reposwarm-cli/internal/config"
 )
 
 // ServiceStatus holds runtime info about a locally managed service.
@@ -92,32 +92,13 @@ func LocalServiceStatus(installDir string, service string, cfg *Config) (*Servic
 		return status, nil
 	}
 
-	// Check PID file
-	svcDir := filepath.Join(installDir, info.Dir)
-	pidPath := filepath.Join(svcDir, info.PIDFile)
-	pidData, err := os.ReadFile(pidPath)
-	if err != nil {
-		return status, nil // Not running (no PID file)
+	// A process in the service's folder can be ours although it looks younger
+	// than its .pid file (the clock was changed), and without a command ps
+	// failed. Nothing is stopped here: a start says that the service runs.
+	if p := FindService(installDir, service, cfg); p != nil && (p.Ours || p.args == "" || p.runsIn(installDir, service)) {
+		status.Running = true
+		status.PID = p.pid
 	}
-
-	pid, err := strconv.Atoi(strings.TrimSpace(string(pidData)))
-	if err != nil {
-		return status, nil
-	}
-
-	// Check if process is alive
-	proc, err := os.FindProcess(pid)
-	if err != nil {
-		return status, nil
-	}
-	if err := proc.Signal(syscall.Signal(0)); err != nil {
-		// Process is dead, clean up stale PID file
-		os.Remove(pidPath)
-		return status, nil
-	}
-
-	status.Running = true
-	status.PID = pid
 	return status, nil
 }
 
@@ -126,16 +107,68 @@ func LocalServiceStatus(installDir string, service string, cfg *Config) (*Servic
 var DockerCombined = func(dir string, args ...string) ([]byte, error) {
 	cmd := exec.Command("docker", args...)
 	cmd.Dir = dir
-	return cmd.CombinedOutput()
+	out, err := cmd.CombinedOutput()
+	// A Ctrl-C ends docker too, sometimes before this program sees it.
+	if code := cmd.ProcessState.ExitCode(); cmd.ProcessState != nil && (code == -1 || code == 130) {
+		time.Sleep(time.Second)
+	}
+	return out, err
 }
 
-// FreePort ends what listens on a port before a start. Tests replace it, so
-// no test signals a process on the host.
-var FreePort = killProcessOnPort
+// checkPortFree returns an error that names the program on a port the service
+// needs. It stops nothing: the program can be the user's.
+func checkPortFree(installDir, service, port string, cfg *Config) error {
+	if !PortInUse("0.0.0.0", port) {
+		return nil
+	}
+	// Earlier releases started the UI without a port: it took the API's.
+	if p := ownPortHolder(installDir, port, cfg); p != nil && serviceMap[p.Service].Port(cfg) == port {
+		return fmt.Errorf("port %s is set for both the %s and the %s, so the %s was not started\n  Choose another port for one of them: reposwarm config set %sPort <port>", port, p.Service, service, service, service)
+	} else if p != nil {
+		return fmt.Errorf("port %s is in use by RepoSwarm's own %s (PID %d), so the %s was not started\n  Run: reposwarm stop %s, then reposwarm start %s, then reposwarm start %s", port, p.Service, p.pid, service, p.Service, service, p.Service)
+	}
+	return fmt.Errorf("port %s is in use by %s, so the %s was not started\n  If that program is yours to stop: kill <PID>. Or choose another port with 'reposwarm config set', then start again", port, portHolder(port), service)
+}
+
+var workerModule = regexp.MustCompile(`-m (src\.worker|worker\.main)\b`)
+
+// isOurStack tells whether the compose file is ours. Next to a clone of our
+// code one with Temporal in it is, also when the user edited it.
+func isOurStack(installDir string, cfg *Config) bool {
+	if IsOurInstall(installDir) {
+		return true
+	}
+	services, _, _ := ownServices(filepath.Join(installDir, ComposeSubDir))
+	return slices.Contains(services, "temporal") && IsInstallFolder(installDir, cfg)
+}
+
+// lockService keeps a second command from starting the same service: two
+// restarts would wait for one worker to end and then each start a new one. The
+// lock is on the service's folder, so it leaves no file.
+func lockService(installDir, service string) (release func(), err error) {
+	dir, err := os.Open(filepath.Join(installDir, service))
+	if err != nil {
+		return func() {}, nil // no folder yet: the start clones it or says so
+	}
+	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); errors.Is(err, syscall.EWOULDBLOCK) {
+		dir.Close()
+		return nil, fmt.Errorf("another reposwarm command is starting or restarting the %s; wait until it is done", service)
+	}
+	return func() { dir.Close() }, nil
+}
 
 // LocalStart starts a service locally by spawning the process directly.
 // This is the fallback when the API server is unreachable.
 func LocalStart(installDir string, service string, cfg *Config) error {
+	release, err := lockService(installDir, service)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return start(installDir, service, cfg)
+}
+
+func start(installDir string, service string, cfg *Config) error {
 	info, ok := serviceMap[service]
 	if !ok {
 		return fmt.Errorf("unknown service: %s", service)
@@ -185,6 +218,17 @@ func LocalStart(installDir string, service string, cfg *Config) error {
 		return fmt.Errorf("%s is already running (PID %d)", service, status.PID)
 	}
 
+	if service != "temporal" && !isServiceFolder(svcDir, cfg) {
+		return fmt.Errorf("%s is not a clone of RepoSwarm's %s, so nothing was started. If it is, name its git URL first: reposwarm config set %sRepoUrl <url>", svcDir, service, service)
+	}
+	if service == "worker" { // the api and the ui have a port to tell
+		for _, stray := range strays(installDir, service, cfg) {
+			if workerModule.MatchString(stray.args) {
+				return fmt.Errorf("the worker was not started, one runs already: %s. If it is yours to stop: kill %d", stray, stray.pid)
+			}
+		}
+	}
+
 	switch service {
 	case "temporal":
 		return localStartTemporal(installDir, cfg)
@@ -201,13 +245,25 @@ func LocalStart(installDir string, service string, cfg *Config) error {
 
 // LocalStop stops a locally running service.
 func LocalStop(installDir string, service string, cfg *Config) error {
+	goOn()
 	if service == "temporal" {
-		temporalDir := filepath.Join(installDir, ComposeSubDir)
-		cmd := exec.Command("docker", "compose", "stop")
-		cmd.Dir = temporalDir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("docker compose stop failed: %w\n%s", err, string(out))
+		composeDir := filepath.Join(installDir, ComposeSubDir)
+		if !isOurStack(installDir, cfg) {
+			return fmt.Errorf("no docker-compose.yml of RepoSwarm in %s; nothing was stopped", composeDir)
 		}
+		project, err := ownProject(composeDir)
+		if err != nil {
+			return err
+		}
+		services, _, err := ownServices(composeDir)
+		if err != nil {
+			return err
+		}
+		ToldToEnd(service, true)
+		if out, err := composeOwn(composeDir, project, append([]string{"stop"}, services...)...); err != nil {
+			return fmt.Errorf("docker compose stop failed: %w\n%s", err, out)
+		}
+		ToldToEnd(service, false)
 		return nil
 	}
 
@@ -216,40 +272,80 @@ func LocalStop(installDir string, service string, cfg *Config) error {
 		return fmt.Errorf("unknown service: %s", service)
 	}
 
-	svcDir := filepath.Join(installDir, info.Dir)
-	pidPath := filepath.Join(svcDir, info.PIDFile)
-	pidData, err := os.ReadFile(pidPath)
-	if err != nil {
-		return fmt.Errorf("%s is not running (no PID file)", service)
-	}
-
-	pid, err := strconv.Atoi(strings.TrimSpace(string(pidData)))
-	if err != nil {
+	pidPath := filepath.Join(installDir, info.Dir, info.PIDFile)
+	p := FindService(installDir, service, cfg)
+	if p == nil {
+		if strays := Strays(installDir, service, cfg); len(strays) > 0 {
+			return fmt.Errorf("%s has no running process in its PID file, but %s", service, strings.Join(strays, "; "))
+		}
+		if _, err := os.Stat(pidPath); err != nil {
+			return fmt.Errorf("%s is not running (no PID file)", service)
+		}
+		if dir := filepath.Dir(pidPath); !isServiceFolder(dir, cfg) {
+			return fmt.Errorf("%s is not running; %s is not a clone of RepoSwarm's %s and was left alone", service, dir, service)
+		}
 		os.Remove(pidPath)
-		return fmt.Errorf("invalid PID file for %s", service)
+		return nil // it ended by itself
 	}
-
-	proc, err := os.FindProcess(pid)
-	if err != nil {
-		os.Remove(pidPath)
-		return fmt.Errorf("%s process %d not found", service, pid)
-	}
-
-	if err := proc.Signal(syscall.SIGTERM); err != nil {
-		// Try SIGKILL
-		proc.Signal(syscall.SIGKILL)
+	// On stderr: with --json only the result goes to stdout.
+	if err := p.Stop(func(line string) { fmt.Fprintf(os.Stderr, "  ℹ %s\n", line) }); err != nil {
+		return err
 	}
 	os.Remove(pidPath)
 	return nil
 }
 
+// RunsFromSource tells whether a service is a process on the host. An old
+// install from source has a compose file too, for Temporal only.
+func RunsFromSource(installDir, service string) bool {
+	if !slices.Contains(SourceServices, service) || !isDir(filepath.Join(installDir, service)) {
+		return false
+	}
+	if !IsDockerInstall(installDir) {
+		return true
+	}
+	inDocker, _, err := ownServices(filepath.Join(installDir, ComposeSubDir))
+	return err == nil && !slices.Contains(inDocker, service)
+}
+
+// inDocker tells whether a restart of the service is for docker compose.
+func inDocker(installDir, service string) bool {
+	return IsDockerInstall(installDir) && !RunsFromSource(installDir, service)
+}
+
+// CheckPortsForRestart returns an error when a restart of all services would
+// stop the API or the UI and then find its port taken. Our own services do not
+// count: they are stopped first.
+func CheckPortsForRestart(installDir string, cfg *Config) error {
+	if inDocker(installDir, "api") && inDocker(installDir, "ui") {
+		return nil
+	}
+	if cfg.APIPort == cfg.UIPort {
+		return fmt.Errorf("port %s is set for both the api and the ui\n  Choose another port for one of them: reposwarm config set uiPort <port>\n  Nothing was stopped. To restart only one service: reposwarm restart worker", cfg.APIPort)
+	}
+	for _, service := range []string{"api", "ui"} {
+		port := serviceMap[service].Port(cfg)
+		if inDocker(installDir, service) || ownPortHolder(installDir, port, cfg) != nil {
+			continue
+		}
+		if err := checkPortFree(installDir, service, port, cfg); err != nil {
+			return fmt.Errorf("%w\n  Nothing was stopped. To restart only one service: reposwarm restart worker", err)
+		}
+	}
+	return nil
+}
+
 // LocalRestart stops then starts a service.
 func LocalRestart(installDir string, service string, cfg *Config) error {
+	goOn()
 	// Check if this is a Docker Compose install
 	composePath := filepath.Join(installDir, ComposeSubDir, "docker-compose.yml")
-	if _, err := os.Stat(composePath); err == nil {
+	if inDocker(installDir, service) {
 		// Docker install: use docker compose up -d --force-recreate
 		// (not "restart" — restart doesn't re-read env_file changes)
+		if !isOurStack(installDir, cfg) {
+			return fmt.Errorf("%s was not made by RepoSwarm; nothing was started", composePath)
+		}
 		composeDir := filepath.Join(installDir, ComposeSubDir)
 		release, err := beforeComposeUp(composeDir)
 		if err != nil {
@@ -263,9 +359,27 @@ func LocalRestart(installDir string, service string, cfg *Config) error {
 	}
 
 	// Source-based install: stop then start
+	release, err := lockService(installDir, service)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if service == "api" || service == "ui" {
+		port := serviceMap[service].Port(cfg)
+		if p := ownPortHolder(installDir, port, cfg); p == nil || p.Service != service {
+			if err := checkPortFree(installDir, service, port, cfg); err != nil {
+				return fmt.Errorf("%w\n  Nothing was stopped", err)
+			}
+		}
+	}
+	if service == "worker" {
+		if _, _, err := workerEnv(installDir, cfg); err != nil {
+			return fmt.Errorf("%w\n  The worker was not stopped", err)
+		}
+	}
 	LocalStop(installDir, service, cfg)
 	time.Sleep(1 * time.Second)
-	return LocalStart(installDir, service, cfg)
+	return start(installDir, service, cfg)
 }
 
 func localStartTemporal(installDir string, cfg *Config) error {
@@ -274,13 +388,18 @@ func localStartTemporal(installDir string, cfg *Config) error {
 	if _, err := os.Stat(composePath); os.IsNotExist(err) {
 		return fmt.Errorf("docker-compose.yml not found at %s", composePath)
 	}
+	if !isOurStack(installDir, cfg) {
+		return fmt.Errorf("%s was not made by RepoSwarm; nothing was started", composePath)
+	}
 
 	release, err := beforeComposeUp(temporalDir)
 	if err != nil {
 		return err
 	}
 	defer release()
-	FreePort(cfg.TemporalPort)
+	if err := checkPortFree(installDir, "temporal", cfg.TemporalPort, cfg); err != nil {
+		return err
+	}
 
 	if out, err := DockerCombined(temporalDir, "compose", "up", "-d"); err != nil {
 		return fmt.Errorf("docker compose up failed: %w\n%s", err, string(out))
@@ -291,7 +410,9 @@ func localStartTemporal(installDir string, cfg *Config) error {
 func localStartAPI(installDir string, cfg *Config) error {
 	apiDir := filepath.Join(installDir, "api")
 
-	killProcessOnPort(cfg.APIPort)
+	if err := checkPortFree(installDir, "api", orDefaultStr(cfg.APIPort, "3000"), cfg); err != nil {
+		return err
+	}
 
 	logFile, err := os.Create(filepath.Join(apiDir, "api.log"))
 	if err != nil {
@@ -317,14 +438,11 @@ func localStartAPI(installDir string, cfg *Config) error {
 		// No AWS key here: the API gives its DynamoDB Local client its own
 		// dummy, and real credentials come from the user's environment.
 	)
-	if err := startCmd.Start(); err != nil {
-		logFile.Close()
+	err = launch(startCmd, filepath.Join(apiDir, "api.pid"))
+	logFile.Close()
+	if err != nil {
 		return fmt.Errorf("starting API: %w", err)
 	}
-	logFile.Close()
-
-	pidFile := filepath.Join(apiDir, "api.pid")
-	os.WriteFile(pidFile, []byte(fmt.Sprintf("%d", startCmd.Process.Pid)), 0644)
 
 	// Wait for API to be ready
 	if err := waitForHTTP(fmt.Sprintf("http://localhost:%s/v1/health", orDefaultStr(cfg.APIPort, "3000")), 30*time.Second); err != nil {
@@ -336,14 +454,22 @@ func localStartAPI(installDir string, cfg *Config) error {
 func localStartWorker(installDir string, cfg *Config) error {
 	workerDir := filepath.Join(installDir, "worker")
 
-	logFile, err := os.Create(filepath.Join(workerDir, "worker.log"))
-	if err != nil {
-		return fmt.Errorf("creating log file: %w", err)
-	}
-
 	pythonPath := filepath.Join(workerDir, ".venv", "bin", "python")
 	if _, err := os.Stat(pythonPath); os.IsNotExist(err) {
 		return fmt.Errorf("Python venv not found at %s (run 'reposwarm new --local' first)", pythonPath)
+	}
+
+	env, notes, err := workerEnv(installDir, cfg)
+	if err != nil {
+		return err
+	}
+	for _, note := range notes { // on stderr: with --json only the result goes to stdout
+		fmt.Fprintf(os.Stderr, "  ℹ %s\n", note)
+	}
+
+	logFile, err := os.Create(filepath.Join(workerDir, "worker.log"))
+	if err != nil {
+		return fmt.Errorf("creating log file: %w", err)
 	}
 
 	workerModule := "worker.main"
@@ -355,35 +481,21 @@ func localStartWorker(installDir string, cfg *Config) error {
 	startCmd.Dir = workerDir
 	startCmd.Stdout = logFile
 	startCmd.Stderr = logFile
-	startCmd.Env = append(os.Environ(),
-		fmt.Sprintf("TEMPORAL_SERVER_URL=localhost:%s", orDefaultStr(cfg.TemporalPort, "7233")),
-		"TEMPORAL_NAMESPACE=default",
-		"TEMPORAL_TASK_QUEUE=investigate-task-queue",
-		fmt.Sprintf("AWS_REGION=%s", orDefaultStr(cfg.Region, "us-east-1")),
-		fmt.Sprintf("DYNAMODB_TABLE=%s", orDefaultStr(cfg.DynamoDBTable, "reposwarm-cache")),
-		fmt.Sprintf("DYNAMODB_TABLE_NAME=%s", orDefaultStr(cfg.DynamoDBTable, "reposwarm-cache")),
-		"DYNAMODB_ENDPOINT=http://localhost:8000",
-		fmt.Sprintf("DEFAULT_MODEL=%s", orDefaultStr(cfg.DefaultModel, config.DefaultModelID)),
-	)
-	// Add provider-specific env vars (CLAUDE_CODE_USE_BEDROCK, CLAUDE_PROVIDER, etc.)
-	for k, v := range cfg.ProviderEnvVars {
-		startCmd.Env = append(startCmd.Env, fmt.Sprintf("%s=%s", k, v))
-	}
-	if err := startCmd.Start(); err != nil {
-		logFile.Close()
+	startCmd.Env = env
+	err = launch(startCmd, filepath.Join(workerDir, "worker.pid"))
+	logFile.Close()
+	if err != nil {
 		return fmt.Errorf("starting worker: %w", err)
 	}
-	logFile.Close()
-
-	pidFile := filepath.Join(workerDir, "worker.pid")
-	os.WriteFile(pidFile, []byte(fmt.Sprintf("%d", startCmd.Process.Pid)), 0644)
 	return nil
 }
 
 func localStartUI(installDir string, cfg *Config) error {
 	uiDir := filepath.Join(installDir, "ui")
 
-	killProcessOnPort(orDefaultStr(cfg.UIPort, "3001"))
+	if err := checkPortFree(installDir, "ui", orDefaultStr(cfg.UIPort, "3001"), cfg); err != nil {
+		return err
+	}
 
 	logFile, err := os.Create(filepath.Join(uiDir, "ui.log"))
 	if err != nil {
@@ -394,14 +506,12 @@ func localStartUI(installDir string, cfg *Config) error {
 	startCmd.Dir = uiDir
 	startCmd.Stdout = logFile
 	startCmd.Stderr = logFile
-	if err := startCmd.Start(); err != nil {
-		logFile.Close()
+	startCmd.Env = append(os.Environ(), "PORT="+orDefaultStr(cfg.UIPort, "3001")) // next dev takes 3000 without it, the API's
+	err = launch(startCmd, filepath.Join(uiDir, "ui.pid"))
+	logFile.Close()
+	if err != nil {
 		return fmt.Errorf("starting UI: %w", err)
 	}
-	logFile.Close()
-
-	pidFile := filepath.Join(uiDir, "ui.pid")
-	os.WriteFile(pidFile, []byte(fmt.Sprintf("%d", startCmd.Process.Pid)), 0644)
 	return nil
 }
 
