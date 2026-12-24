@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -549,10 +550,13 @@ func restartOrder(cfg *config.Config) []string {
 		return knownServices
 	}
 	installDir, err := resolveInstallDir(cfg)
-	if err != nil || !bootstrap.RunsFromSource(installDir, "api") || !bootstrap.RunsFromSource(installDir, "ui") {
+	fromSource := func(service string) bool { return bootstrap.RunsFromSource(installDir, service) }
+	if err != nil || !slices.ContainsFunc(bootstrap.SourceServices, fromSource) {
 		return knownServices
 	}
-	_ = bootstrap.LocalStop(installDir, "ui", toBsConfig(cfg)) // when it does not stop, its restart says so
+	if fromSource("ui") {
+		_ = bootstrap.LocalStop(installDir, "ui", toBsConfig(cfg)) // when it does not stop, its restart says so
+	}
 	// The worker ends when it finds no Temporal, and can take minutes to stop.
 	return []string{"temporal", "api", "ui", "worker"}
 }

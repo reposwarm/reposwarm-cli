@@ -234,7 +234,7 @@ func start(installDir string, service string, cfg *Config) error {
 func LocalStop(installDir string, service string, cfg *Config) error {
 	if service == "temporal" {
 		composeDir := filepath.Join(installDir, ComposeSubDir)
-		if !IsOurInstall(installDir) {
+		if !IsInstallFolder(installDir, cfg) {
 			return fmt.Errorf("no docker-compose.yml of RepoSwarm in %s; nothing was stopped", composeDir)
 		}
 		project, err := ownProject(composeDir)
@@ -289,7 +289,7 @@ func RunsFromSource(installDir, service string) bool {
 		return true
 	}
 	inDocker, _, err := ownServices(filepath.Join(installDir, ComposeSubDir))
-	return err == nil && IsOurInstall(installDir) && !slices.Contains(inDocker, service)
+	return err == nil && !slices.Contains(inDocker, service)
 }
 
 // LocalRestart stops then starts a service.
@@ -299,7 +299,7 @@ func LocalRestart(installDir string, service string, cfg *Config) error {
 	if IsDockerInstall(installDir) && !RunsFromSource(installDir, service) {
 		// Docker install: use docker compose up -d --force-recreate
 		// (not "restart" — restart doesn't re-read env_file changes)
-		if !IsOurInstall(installDir) {
+		if !IsInstallFolder(installDir, cfg) {
 			return fmt.Errorf("%s was not made by RepoSwarm; nothing was started", composePath)
 		}
 		composeDir := filepath.Join(installDir, ComposeSubDir)
@@ -338,7 +338,7 @@ func localStartTemporal(installDir string, cfg *Config) error {
 	if _, err := os.Stat(composePath); os.IsNotExist(err) {
 		return fmt.Errorf("docker-compose.yml not found at %s", composePath)
 	}
-	if !IsOurInstall(installDir) {
+	if !IsInstallFolder(installDir, cfg) {
 		return fmt.Errorf("%s was not made by RepoSwarm; nothing was started", composePath)
 	}
 
