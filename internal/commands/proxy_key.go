@@ -53,7 +53,7 @@ func dropProxyBehindAPI(client *api.Client, oldProvider string, newKey, quiet bo
 	env, err := workerEnvBehindAPI(client)
 	if err != nil {
 		if wasLiteLLM || saved.ProxyURL != "" {
-			tell("Could not check the worker for LiteLLM settings, so it may still use the proxy. Run the same command again when the API works")
+			tell("Could not check the worker for LiteLLM settings, so it may still use the proxy. When the API works, look for ANTHROPIC_BASE_URL in: reposwarm config worker-env list")
 		}
 		return // both stay, so a proxy key still goes to the proxy
 	}
