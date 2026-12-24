@@ -81,7 +81,7 @@ reposwarm doctor                  # Full health check
 reposwarm show ui                 # Open the web UI
 ```
 
-Without a terminal (a script, CI), `new --local` starts the stack and skips the provider and git questions, so the saved provider stays. Configure both later with `reposwarm config provider setup --provider ...` and `reposwarm config worker-env set ...`.
+Without a terminal (a script, CI), `new --local` starts the stack and skips the provider and git questions, so a saved provider stays. Afterwards, set a provider with `reposwarm config provider setup --provider ...`, or give the new worker the saved one with `reposwarm config provider set <provider>`. For git, use `reposwarm config worker-env set ...`. Then run `reposwarm restart worker`.
 
 ### 🚀 First Time Setup (Remote Server)
 

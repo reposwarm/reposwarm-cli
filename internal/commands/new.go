@@ -210,8 +210,10 @@ Examples:
 							break
 						}
 					}
-				} else {
+				} else if stdinIsTerminal() {
 					output.F.Info("Skipped. Configure later: reposwarm config provider setup")
+				} else {
+					printProviderWithoutTerminal(cliCfg.ProviderConfig.Provider)
 				}
 
 				// ── Post-setup: Git provider + Arch-hub ──
@@ -732,6 +734,22 @@ func saidYes(reader *bufio.Reader, question string) bool {
 	}
 	answer = strings.ToLower(strings.TrimSpace(answer))
 	return answer == "" || answer == "y" || answer == "yes"
+}
+
+// printProviderWithoutTerminal says what became of the provider when nobody
+// could answer. The commands it names work without a terminal.
+func printProviderWithoutTerminal(saved config.Provider) {
+	if saved != "" {
+		output.F.Info(fmt.Sprintf("The saved provider was kept: %s", saved))
+		output.F.Info("To give it to the new worker:")
+		output.F.Info(fmt.Sprintf("  reposwarm config provider set %s", saved))
+		output.F.Info("  reposwarm restart worker")
+		return
+	}
+	output.F.Warning("No provider was set. Set one of these:")
+	output.F.Info("  reposwarm config provider setup --provider anthropic --api-key <key>")
+	output.F.Info("  reposwarm config provider setup --provider bedrock --region <region>")
+	output.F.Info("  reposwarm config provider setup --provider litellm --proxy-url <url>")
 }
 
 // setupDefaultLocalArchHub sets up a default local arch-hub directory at
