@@ -435,7 +435,10 @@ Examples:
 					client, err := getClient()
 					if err == nil {
 						var resp map[string]any
-						if err := client.Post(ctx(), "/services/"+svc+"/stop", nil, &resp); err == nil {
+						bootstrap.ToldToEnd(svc, true)
+						err := client.Post(ctx(), "/services/"+svc+"/stop", nil, &resp)
+						bootstrap.ToldToEnd(svc, false)
+						if err == nil {
 							status, _ := resp["status"].(string)
 							result["status"] = status
 							if status == "stopped" {
@@ -576,7 +579,7 @@ func sayWhatRunsWhenBrokenOff(cfg *config.Config, services []string) (done func(
 	}
 	bsCfg := toBsConfig(cfg)
 	return bootstrap.WhenBrokenOff(func() {
-		fmt.Fprint(os.Stderr, bootstrap.WhatRuns(installDir, services, bsCfg))
+		bootstrap.SayWhatRuns(os.Stderr, installDir, services, bsCfg)
 	})
 }
 

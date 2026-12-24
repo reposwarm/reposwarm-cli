@@ -2,12 +2,16 @@ package bootstrap
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 // changing is held while one step changes what runs. A broken-off command takes it
@@ -15,8 +19,15 @@ import (
 // .pid file, and no further one is started or stopped.
 var changing sync.Mutex
 
-// toldToEnd has the processes that got a signal from this command.
-var toldToEnd = map[int]bool{}
+// toldToEnd has the services that this command told to end.
+var toldToEnd = map[string]bool{}
+
+// ToldToEnd notes that a service is told to end, by docker or the API.
+func ToldToEnd(service string, told bool) {
+	changing.Lock()
+	defer changing.Unlock()
+	toldToEnd[service] = told
+}
 
 // goOn returns unless this command was broken off.
 func goOn() {
@@ -53,25 +64,46 @@ func WhenBrokenOff(say func()) (done func()) {
 	}
 }
 
-// WhatRuns tells which of the services run, for a person who broke a command off.
-func WhatRuns(installDir string, services []string, cfg *Config) string {
-	var b strings.Builder
-	b.WriteString("\n  Broken off. Now:\n")
+// SayWhatRuns tells which of the services run, for a person who broke a command
+// off. Temporal is last: docker can take its time, or hang.
+func SayWhatRuns(w io.Writer, installDir string, services []string, cfg *Config) {
+	fmt.Fprint(w, "\n  Broken off. Now:\n")
 	for _, service := range services {
-		status, err := LocalServiceStatus(installDir, service, cfg)
-		switch {
-		case err != nil: // worker-2 has no process of its own
-		case !status.Running:
-			fmt.Fprintf(&b, "    %s: does not run\n", service)
-		case toldToEnd[status.PID]:
-			fmt.Fprintf(&b, "    %s: runs (PID %d), but was told to end and will not be started again\n", service, status.PID)
-		case status.PID == 0:
-			fmt.Fprintf(&b, "    %s: runs\n", service)
-		default:
-			fmt.Fprintf(&b, "    %s: runs (PID %d)\n", service, status.PID)
+		if service != "temporal" {
+			status, err := LocalServiceStatus(installDir, service, cfg)
+			if err == nil { // worker-2 has no process of its own
+				fmt.Fprintf(w, "    %s: %s\n", service, status.words())
+			}
 		}
 	}
-	return b.String()
+	if !slices.Contains(services, "temporal") {
+		return
+	}
+	words := make(chan string, 1)
+	go func() {
+		status, _ := LocalServiceStatus(installDir, "temporal", cfg)
+		words <- status.words()
+	}()
+	select {
+	case text := <-words:
+		fmt.Fprintf(w, "    temporal: %s\n", text)
+	case <-time.After(3 * time.Second):
+		fmt.Fprintln(w, "    temporal: not known, docker does not answer")
+	}
+}
+
+func (s *ServiceStatus) words() string {
+	if !s.Running {
+		return "does not run"
+	}
+	text := "runs"
+	if s.PID != 0 {
+		text = fmt.Sprintf("runs (PID %d)", s.PID)
+	}
+	if toldToEnd[s.Name] {
+		text += ", but was told to end and will not be started again"
+	}
+	return text
 }
 
 // launch starts a service and writes its .pid file. The service gets a process
@@ -83,6 +115,7 @@ func launch(cmd *exec.Cmd, pidFile string) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	delete(toldToEnd, strings.TrimSuffix(filepath.Base(pidFile), ".pid"))
 	os.WriteFile(pidFile, []byte(fmt.Sprintf("%d", cmd.Process.Pid)), 0644)
 	return nil
 }

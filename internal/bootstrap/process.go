@@ -239,11 +239,11 @@ func (p *ServiceProcess) Stop(say func(string)) error {
 				break
 			}
 			changing.Lock()
+			toldToEnd[p.Service] = true
 			for pid := range tree {
 				if !signaled[pid] && (pid == p.pid || !step.mainOnly) { // once each: a second SIGTERM can cut a clean end short
 					_ = syscall.Kill(pid, step.signal)
 					signaled[pid] = true
-					toldToEnd[pid] = true
 				}
 			}
 			changing.Unlock()

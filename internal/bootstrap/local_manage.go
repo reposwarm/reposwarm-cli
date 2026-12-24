@@ -109,7 +109,12 @@ func LocalServiceStatus(installDir string, service string, cfg *Config) (*Servic
 var DockerCombined = func(dir string, args ...string) ([]byte, error) {
 	cmd := exec.Command("docker", args...)
 	cmd.Dir = dir
-	return cmd.CombinedOutput()
+	out, err := cmd.CombinedOutput()
+	// A Ctrl-C ends docker too, sometimes before this program sees it.
+	if code := cmd.ProcessState.ExitCode(); cmd.ProcessState != nil && (code == -1 || code == 130) {
+		time.Sleep(time.Second)
+	}
+	return out, err
 }
 
 // checkPortFree returns an error that names the program on a port the service
@@ -256,9 +261,11 @@ func LocalStop(installDir string, service string, cfg *Config) error {
 		if err != nil {
 			return err
 		}
+		ToldToEnd(service, true)
 		if out, err := composeOwn(composeDir, project, append([]string{"stop"}, services...)...); err != nil {
 			return fmt.Errorf("docker compose stop failed: %w\n%s", err, out)
 		}
+		ToldToEnd(service, false)
 		return nil
 	}
 
@@ -316,7 +323,7 @@ func CheckPortsForRestart(installDir string, cfg *Config) error {
 		return nil
 	}
 	if cfg.APIPort == cfg.UIPort {
-		return fmt.Errorf("port %s is set for both the api and the ui\n  Choose another port for one of them: reposwarm config set uiPort <port>\n  Nothing was stopped", cfg.APIPort)
+		return fmt.Errorf("port %s is set for both the api and the ui\n  Choose another port for one of them: reposwarm config set uiPort <port>\n  Nothing was stopped. To restart only one service: reposwarm restart worker", cfg.APIPort)
 	}
 	for _, service := range []string{"api", "ui"} {
 		port := serviceMap[service].Port(cfg)
@@ -324,7 +331,7 @@ func CheckPortsForRestart(installDir string, cfg *Config) error {
 			continue
 		}
 		if err := checkPortFree(installDir, service, port, cfg); err != nil {
-			return fmt.Errorf("%w\n  Nothing was stopped", err)
+			return fmt.Errorf("%w\n  Nothing was stopped. To restart only one service: reposwarm restart worker", err)
 		}
 	}
 	return nil
@@ -365,6 +372,11 @@ func LocalRestart(installDir string, service string, cfg *Config) error {
 			if err := checkPortFree(installDir, service, port, cfg); err != nil {
 				return fmt.Errorf("%w\n  Nothing was stopped", err)
 			}
+		}
+	}
+	if service == "worker" {
+		if _, err := readWorkerEnv(installDir); err != nil {
+			return fmt.Errorf("%w\n  The worker was not stopped", err)
 		}
 	}
 	LocalStop(installDir, service, cfg)
@@ -449,6 +461,11 @@ func localStartWorker(installDir string, cfg *Config) error {
 		return fmt.Errorf("Python venv not found at %s (run 'reposwarm new --local' first)", pythonPath)
 	}
 
+	envFile, err := readWorkerEnv(installDir)
+	if err != nil {
+		return err
+	}
+
 	logFile, err := os.Create(filepath.Join(workerDir, "worker.log"))
 	if err != nil {
 		return fmt.Errorf("creating log file: %w", err)
@@ -459,11 +476,7 @@ func localStartWorker(installDir string, cfg *Config) error {
 		workerModule = "src.worker"
 	}
 
-	startCmd := exec.Command(pythonPath, "-m", workerModule)
-	startCmd.Dir = workerDir
-	startCmd.Stdout = logFile
-	startCmd.Stderr = logFile
-	startCmd.Env = append(os.Environ(),
+	settings := []string{
 		fmt.Sprintf("TEMPORAL_SERVER_URL=localhost:%s", orDefaultStr(cfg.TemporalPort, "7233")),
 		"TEMPORAL_NAMESPACE=default",
 		"TEMPORAL_TASK_QUEUE=investigate-task-queue",
@@ -472,17 +485,22 @@ func localStartWorker(installDir string, cfg *Config) error {
 		fmt.Sprintf("DYNAMODB_TABLE_NAME=%s", orDefaultStr(cfg.DynamoDBTable, "reposwarm-cache")),
 		"DYNAMODB_ENDPOINT=http://localhost:8000",
 		fmt.Sprintf("DEFAULT_MODEL=%s", orDefaultStr(cfg.DefaultModel, config.DefaultModelID)),
-	)
+	}
 	// Add provider-specific env vars (CLAUDE_CODE_USE_BEDROCK, CLAUDE_PROVIDER, etc.)
 	for k, v := range cfg.ProviderEnvVars {
-		startCmd.Env = append(startCmd.Env, fmt.Sprintf("%s=%s", k, v))
+		settings = slices.DeleteFunc(settings, func(kv string) bool { return strings.HasPrefix(kv, k+"=") })
+		settings = append(settings, fmt.Sprintf("%s=%s", k, v))
 	}
-	fromFile, err := workerEnvFile(filepath.Join(workerDir, ".env"), cfg)
-	if err != nil {
-		logFile.Close()
-		return err
+	fromFile, notes := parseWorkerEnv(envFile, settings)
+	for _, note := range notes { // on stderr: with --json only the result goes to stdout
+		fmt.Fprintf(os.Stderr, "  ℹ %s\n", note)
 	}
-	startCmd.Env = append(startCmd.Env, fromFile...) // last, so it wins, as in the API
+
+	startCmd := exec.Command(pythonPath, "-m", workerModule)
+	startCmd.Dir = workerDir
+	startCmd.Stdout = logFile
+	startCmd.Stderr = logFile
+	startCmd.Env = slices.Concat(os.Environ(), settings, fromFile) // the file wins, as in the API
 	err = launch(startCmd, filepath.Join(workerDir, "worker.pid"))
 	logFile.Close()
 	if err != nil {
