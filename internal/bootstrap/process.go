@@ -45,16 +45,21 @@ type ServiceProcess struct {
 	Ours    bool // false: another program, or it cannot be told
 }
 
-// String names the process for a person: number and command.
-func (p process) String() string {
+// command is the command of the process, cut to a length that a person reads.
+func (p process) command() string {
 	args := []rune(p.args)
-	if len(args) == 0 {
-		return fmt.Sprintf("process %d", p.pid)
-	}
 	if len(args) > 80 {
 		args = append(args[:80], '…')
 	}
-	return fmt.Sprintf("process %d (%s)", p.pid, string(args))
+	return string(args)
+}
+
+// String names the process for a person: number and command.
+func (p process) String() string {
+	if p.args == "" {
+		return fmt.Sprintf("process %d", p.pid)
+	}
+	return fmt.Sprintf("process %d (%s)", p.pid, p.command())
 }
 
 // LeftAlone says that a process was not stopped, and how to stop it.

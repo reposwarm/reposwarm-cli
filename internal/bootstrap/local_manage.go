@@ -117,7 +117,9 @@ func checkPortFree(installDir, service, port string, cfg *Config) error {
 		return nil
 	}
 	// Earlier releases started the UI without a port: it took the API's.
-	if p := ownPortHolder(installDir, port, cfg); p != nil {
+	if p := ownPortHolder(installDir, port, cfg); p != nil && serviceMap[p.Service].Port(cfg) == port {
+		return fmt.Errorf("port %s is set for both the %s and the %s, so the %s was not started\n  Choose another port for one of them: reposwarm config set %sPort <port>", port, p.Service, service, service, service)
+	} else if p != nil {
 		return fmt.Errorf("port %s is in use by RepoSwarm's own %s (PID %d), so the %s was not started\n  Run: reposwarm stop %s, then reposwarm start %s, then reposwarm start %s", port, p.Service, p.pid, service, p.Service, service, p.Service)
 	}
 	return fmt.Errorf("port %s is in use by %s, so the %s was not started\n  If that program is yours to stop: kill <PID>. Or choose another port with 'reposwarm config set', then start again", port, portHolder(port), service)

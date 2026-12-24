@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -128,6 +129,14 @@ func portHolder(port string) string {
 			pid = line[1:]
 		} else if strings.HasPrefix(line, "c") {
 			return fmt.Sprintf("%s (PID %s)", line[1:], pid)
+		}
+	}
+	if runtime.GOOS == "linux" { // lsof there does not see a name like "next-server (v16"
+		table, _ := processTable()
+		for _, p := range table {
+			if p.listensOn(port) {
+				return fmt.Sprintf("%s (PID %d)", p.command(), p.pid)
+			}
 		}
 	}
 	return "a program that could not be named (lsof is missing, or it runs as another user)"
