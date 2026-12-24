@@ -191,7 +191,7 @@ Examples:
 			}
 
 			// Apply to config
-			oldProvider, oldPins := cfg.EffectiveProvider(), cfg.ProviderConfig.ModelPins
+			oldProvider := cfg.EffectiveProvider()
 			if config.Provider(provider) != oldProvider {
 				cfg.ProviderConfig.SmallModel = config.ModelForProvider(cfg.ProviderConfig.SmallModel, oldProvider, config.Provider(provider), nil)
 			}
@@ -247,7 +247,9 @@ Examples:
 			cfg.DefaultModel, cfg.ModelChosen = resolved, modelChosen
 
 			// Clear old pins from different provider, then optionally re-pin
+			var droppedPins map[string]string
 			if !pin {
+				droppedPins = cfg.ProviderConfig.ModelPins
 				cfg.ProviderConfig.ModelPins = nil
 			}
 			if pin {
@@ -295,7 +297,7 @@ Examples:
 				composeDir := getComposeDir(cfgLocal)
 				if composeDir != "" {
 					workerEnvPath := filepath.Join(composeDir, "worker.env")
-					if err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider, string(oldProvider), oldPins); err != nil {
+					if err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider, string(oldProvider), droppedPins); err != nil {
 						syncErrs = append(syncErrs, fmt.Sprintf("%s: %v", workerEnvPath, err))
 						if !flagJSON {
 							output.F.Warning(fmt.Sprintf("Could not write worker.env: %v", err))
@@ -653,6 +655,14 @@ func newProviderSetCmd() *cobra.Command {
 			if bootstrap.IsDockerInstall(installDir) {
 				composeDir := filepath.Join(installDir, bootstrap.ComposeSubDir)
 				workerEnvPath := filepath.Join(composeDir, "worker.env")
+				if !setPinFlag {
+					// A pin line that is already there may be set by hand.
+					for key := range readEnvLines(workerEnvPath) {
+						if _, isPin := pinLineAlias(key); isPin {
+							delete(workerVars, key)
+						}
+					}
+				}
 				if err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider, string(oldProvider), droppedPins); err != nil {
 					if !flagJSON {
 						output.F.Warning(fmt.Sprintf("Could not write worker.env: %v", err))
@@ -1108,28 +1118,11 @@ var providerExclusiveVars = map[string][]string{
 // them, otherwise those in droppedPins (alias to model ID).
 // Other existing vars not in the new map are preserved.
 func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvider, oldProvider string, droppedPins map[string]string) error {
-	existing := make(map[string]string)
-
-	// Read existing file if present
-	if data, err := os.ReadFile(path); err == nil {
-		for _, line := range strings.Split(string(data), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" || strings.HasPrefix(line, "#") {
-				continue
-			}
-			if i := strings.Index(line, "="); i > 0 {
-				existing[line[:i]] = line[i+1:]
-			}
-		}
-	}
+	existing := readEnvLines(path)
 
 	// Remove exclusive vars from other providers
 	if activeProvider != "" {
-		// 'config set provider' does not update this file: it can still be
-		// Bedrock's when the config is not.
-		switched := activeProvider != oldProvider ||
-			(activeProvider != "bedrock" && existing["CLAUDE_CODE_USE_BEDROCK"] != "")
-		removeStalePins(existing, switched, droppedPins)
+		removeStalePins(existing, activeProvider, oldProvider, droppedPins)
 
 		for prov, exclusiveKeys := range providerExclusiveVars {
 			if prov == activeProvider {
@@ -1163,18 +1156,48 @@ func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvid
 	return os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0600)
 }
 
-// removeStalePins deletes the ANTHROPIC_DEFAULT_<ALIAS>_MODEL values: all of
-// them after a change of provider, otherwise only those that still hold a
-// dropped pin. Another value was set by hand and stays.
-func removeStalePins(env map[string]string, switched bool, droppedPins map[string]string) {
-	for key, value := range env {
-		alias, isPin := strings.CutPrefix(key, "ANTHROPIC_DEFAULT_")
-		alias, isModel := strings.CutSuffix(alias, "_MODEL")
-		if !isPin || !isModel {
+// readEnvLines reads the KEY=value lines of an env file. A file that cannot be
+// read counts as empty.
+func readEnvLines(path string) map[string]string {
+	env := make(map[string]string)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return env
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		dropped, wasDropped := droppedPins[strings.ToLower(alias)]
-		if switched || (wasDropped && dropped == value) {
+		if i := strings.Index(line, "="); i > 0 {
+			env[line[:i]] = line[i+1:]
+		}
+	}
+	return env
+}
+
+// pinLineAlias returns the alias of an ANTHROPIC_DEFAULT_<ALIAS>_MODEL key.
+func pinLineAlias(key string) (alias string, isPin bool) {
+	rest, hasPrefix := strings.CutPrefix(key, "ANTHROPIC_DEFAULT_")
+	alias, hasSuffix := strings.CutSuffix(rest, "_MODEL")
+	return strings.ToLower(alias), hasPrefix && hasSuffix
+}
+
+// removeStalePins deletes the pin lines that no longer hold: all of them after
+// a change of provider, otherwise those that still hold a dropped pin. Any
+// other value was set by hand and stays.
+func removeStalePins(env map[string]string, activeProvider, oldProvider string, droppedPins map[string]string) {
+	// 'config set provider' does not update the file: it can still hold
+	// Bedrock's pins when the config names another provider already.
+	leftByBedrock := activeProvider != "bedrock" && env["CLAUDE_CODE_USE_BEDROCK"] != ""
+	for key, value := range env {
+		alias, isPin := pinLineAlias(key)
+		if !isPin {
+			continue
+		}
+		dropped, wasDropped := droppedPins[alias]
+		if activeProvider != oldProvider || (wasDropped && dropped == value) ||
+			(leftByBedrock && !pinFitsProvider(value, config.ProviderAnthropic)) {
 			delete(env, key)
 		}
 	}
