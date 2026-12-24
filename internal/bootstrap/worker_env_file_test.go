@@ -28,3 +28,12 @@ func TestWorkerEnvFileIsReadAsTheAPIReadsIt(t *testing.T) {
 		}
 	}
 }
+
+// After a switch to Anthropic the config gives no Bedrock setting, but an old
+// one in the file still sends the work to Bedrock.
+func TestWorkerEnvFileThatPicksAnotherProviderIsNamed(t *testing.T) {
+	_, notes := parseWorkerEnv("CLAUDE_CODE_USE_BEDROCK=1\nANTHROPIC_BASE_URL=http://proxy\nGITHUB_TOKEN=x\n", []string{"ANTHROPIC_MODEL=m"})
+	if len(notes) != 1 || !strings.Contains(notes[0], "for ANTHROPIC_BASE_URL, CLAUDE_CODE_USE_BEDROCK.") {
+		t.Errorf("notes = %q", notes)
+	}
+}
