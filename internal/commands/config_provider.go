@@ -790,7 +790,7 @@ func pinFitsProvider(id string, provider config.Provider) bool {
 	case config.ProviderBedrock:
 		return !strings.HasPrefix(id, "claude-")
 	case config.ProviderAnthropic:
-		return !strings.Contains(id, "anthropic.claude-")
+		return !strings.HasPrefix(id, "arn:") && !strings.Contains(id, "anthropic.claude-")
 	}
 	return true // a LiteLLM proxy names its own models
 }
