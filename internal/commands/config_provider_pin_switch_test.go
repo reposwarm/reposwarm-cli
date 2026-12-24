@@ -131,33 +131,45 @@ func TestConfigSetSameProviderKeepsModelAndPins(t *testing.T) {
 // auth method is changed. The saved pins are still right and must stay. Only
 // a real switch drops them.
 func TestProviderSetDropsPinsOnlyOnASwitch(t *testing.T) {
+	const bedrockPin, anthropicPin = "us.anthropic.claude-sonnet-4-6", "claude-sonnet-4-6"
+	const inferenceProfile = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc"
 	tests := []struct {
 		name     string
 		saved    string
+		pin      string
 		args     []string
 		wantPins bool
 	}{
-		{"a new region", "bedrock", []string{"bedrock", "--region", "us-west-2"}, true},
-		{"a new auth method", "bedrock", []string{"bedrock", "--auth-method", "profile"}, true},
-		{"a new model", "bedrock", []string{"bedrock", "--model", "opus"}, true},
-		{"nothing new", "bedrock", []string{"bedrock"}, true},
-		{"no saved provider means anthropic", "", []string{"anthropic"}, true},
-		{"a switch", "bedrock", []string{"anthropic"}, false},
-		{"a switch from no saved provider", "", []string{"bedrock"}, false},
+		{"a new region", "bedrock", bedrockPin, []string{"bedrock", "--region", "us-west-2"}, true},
+		{"a new auth method", "bedrock", bedrockPin, []string{"bedrock", "--auth-method", "profile"}, true},
+		{"a new model", "bedrock", bedrockPin, []string{"bedrock", "--model", "opus"}, true},
+		{"nothing new", "bedrock", bedrockPin, []string{"bedrock"}, true},
+		{"an inference profile", "bedrock", inferenceProfile, []string{"bedrock"}, true},
+		{"litellm, its own name", "litellm", "my-proxy-model", []string{"litellm"}, true},
+		{"litellm, an Anthropic ID", "litellm", anthropicPin, []string{"litellm"}, true},
+		{"litellm, a Bedrock ID", "litellm", bedrockPin, []string{"litellm"}, true},
+		{"no saved provider means anthropic", "", anthropicPin, []string{"anthropic"}, true},
+		{"a switch", "bedrock", bedrockPin, []string{"anthropic"}, false},
+		{"a switch to litellm", "bedrock", bedrockPin, []string{"litellm"}, false},
+		{"a switch from no saved provider", "", anthropicPin, []string{"bedrock"}, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			newRecordingServer(t, 200, map[string]any{
 				"providerConfig": map[string]any{
 					"provider":  tc.saved,
-					"modelPins": map[string]string{"sonnet": "my-pinned-id"},
+					"modelPins": map[string]string{"sonnet": tc.pin},
 				},
 			})
-			if _, err := runCmd(t, append([]string{"config", "provider", "set"}, tc.args...)...); err != nil {
+			out, err := runCmd(t, append([]string{"config", "provider", "set"}, tc.args...)...)
+			if err != nil {
 				t.Fatal(err)
 			}
+			if strings.Contains(out, "Dropped model pins") {
+				t.Errorf("a warning about a pin the provider can use:\n%s", out)
+			}
 			pins := loadTestConfig(t).ProviderConfig.ModelPins
-			if tc.wantPins && pins["sonnet"] != "my-pinned-id" {
+			if tc.wantPins && pins["sonnet"] != tc.pin {
 				t.Errorf("saved pins = %v, want them unchanged", pins)
 			}
 			if !tc.wantPins && len(pins) != 0 {
@@ -175,17 +187,19 @@ func TestProviderSetDropsPinsTheProviderCannotUse(t *testing.T) {
 		name     string
 		provider string
 		badPin   string
+		goodPin  string
 	}{
-		{"an Anthropic ID on bedrock", "bedrock", "claude-sonnet-5-5"},
-		{"a Bedrock ID on anthropic", "anthropic", "us.anthropic.claude-sonnet-5-5"},
-		{"a retired model", "bedrock", "us.anthropic.claude-3-5-haiku-20241022-v1:0"},
+		{"an Anthropic ID on bedrock", "bedrock", "claude-sonnet-5-5", "us.anthropic.claude-opus-4-6-v1"},
+		{"a Bedrock ID on anthropic", "anthropic", "us.anthropic.claude-sonnet-5-5", "claude-opus-4-6"},
+		{"a retired model", "bedrock", "us.anthropic.claude-3-5-haiku-20241022-v1:0", "us.anthropic.claude-opus-4-6-v1"},
+		{"a retired model on litellm", "litellm", "claude-3-5-haiku-20241022", "my-proxy-model"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			newRecordingServer(t, 200, map[string]any{
 				"providerConfig": map[string]any{
 					"provider":  tc.provider,
-					"modelPins": map[string]string{"sonnet": tc.badPin, "opus": "my-pinned-id"},
+					"modelPins": map[string]string{"sonnet": tc.badPin, "opus": tc.goodPin},
 				},
 			})
 			out, err := runCmd(t, "config", "provider", "set", tc.provider, "--model", "sonnet")
@@ -194,7 +208,7 @@ func TestProviderSetDropsPinsTheProviderCannotUse(t *testing.T) {
 			}
 			cfg := loadTestConfig(t)
 			pins := cfg.ProviderConfig.ModelPins
-			if _, ok := pins["sonnet"]; ok || pins["opus"] != "my-pinned-id" {
+			if _, ok := pins["sonnet"]; ok || pins["opus"] != tc.goodPin {
 				t.Errorf("saved pins = %v, want only opus", pins)
 			}
 			if want := config.ResolveModel("sonnet", config.Provider(tc.provider), nil); cfg.DefaultModel != want {
@@ -259,5 +273,25 @@ func TestProviderSetSameProviderKeepsTheChosenModel(t *testing.T) {
 				t.Errorf("saved defaultModel = %q, want %q", got, tc.wantModel)
 			}
 		})
+	}
+}
+
+// --pin writes a fresh set, so a dropped pin needs no warning.
+func TestProviderSetWithPinReplacesABadPinQuietly(t *testing.T) {
+	newRecordingServer(t, 200, map[string]any{
+		"providerConfig": map[string]any{
+			"provider":  "bedrock",
+			"modelPins": map[string]string{"sonnet": "claude-sonnet-5-5"},
+		},
+	})
+	out, err := runCmd(t, "config", "provider", "set", "bedrock", "--pin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "Dropped model pins") {
+		t.Errorf("a warning about a pin that was replaced:\n%s", out)
+	}
+	if got := loadTestConfig(t).ProviderConfig.ModelPins["sonnet"]; got != "us.anthropic.claude-sonnet-5-5" {
+		t.Errorf("saved sonnet pin = %q, want the Bedrock ID", got)
 	}
 }
