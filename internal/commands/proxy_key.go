@@ -1,6 +1,8 @@
 package commands
 
 import (
+	"strings"
+
 	"github.com/reposwarm/reposwarm-cli/internal/api"
 	"github.com/reposwarm/reposwarm-cli/internal/config"
 )
@@ -15,7 +17,7 @@ import (
 // one ('config set provider' changes only the config). Any other URL and key
 // were set by hand for something else.
 func holdsProxyKey(env map[string]string, oldProvider string) bool {
-	key, url := env["ANTHROPIC_API_KEY"], env["ANTHROPIC_BASE_URL"]
+	key, url := strings.Trim(env["ANTHROPIC_API_KEY"], `"'`), strings.Trim(env["ANTHROPIC_BASE_URL"], `"'`)
 	if key == "" {
 		return false
 	}
@@ -46,19 +48,21 @@ func dropProxyBehindAPI(client *api.Client, oldProvider string, newKey, quiet bo
 			say("warning", msg)
 		}
 	}
+	saved := savedProviderConfig()
+	wasLiteLLM := oldProvider == string(config.ProviderLiteLLM)
 	env, err := workerEnvBehindAPI(client)
 	if err != nil {
-		if oldProvider == string(config.ProviderLiteLLM) {
+		if wasLiteLLM || saved.ProxyURL != "" {
 			tell("Could not check the worker for LiteLLM settings, so it may still use the proxy. Run the same command again when the API works")
 		}
 		return // both stay, so a proxy key still goes to the proxy
 	}
 	key, hasKey := env["ANTHROPIC_API_KEY"]
-	_, hasURL := env["ANTHROPIC_BASE_URL"]
-	savedKey := savedProviderConfig().ProxyKey
-	isProxyKey := hasKey && savedKey != "" && key == maskedByAPI(savedKey)
-	if !hasURL && !isProxyKey {
-		return
+	url, hasURL := env["ANTHROPIC_BASE_URL"]
+	isProxyKey := hasKey && saved.ProxyKey != "" && key == maskedByAPI(saved.ProxyKey)
+	isProxyURL := hasURL && (wasLiteLLM || (saved.ProxyURL != "" && url == maskedByAPI(saved.ProxyURL)))
+	if !isProxyURL && !isProxyKey {
+		return // a URL set by hand for something else stays, as holdsProxyKey says
 	}
 	if hasKey && !isProxyKey && !newKey {
 		// Without Docker a switch to a proxy leaves the user's Anthropic key.
@@ -69,6 +73,7 @@ func dropProxyBehindAPI(client *api.Client, oldProvider string, newKey, quiet bo
 	}
 
 	// The key first: without its URL it would go to Anthropic.
+	var removed []string
 	for _, name := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"} {
 		if _, ok := env[name]; !ok {
 			continue
@@ -82,8 +87,13 @@ func dropProxyBehindAPI(client *api.Client, oldProvider string, newKey, quiet bo
 			tell("Could not remove the LiteLLM settings, so the worker still uses the proxy. Run: " + fix)
 			return
 		}
+		removed = append(removed, name)
 	}
-	if hasKey && !newKey && !quiet {
+	if quiet {
+		return
+	}
+	say("note", "Removed the LiteLLM settings from the worker env: "+strings.Join(removed, ", "))
+	if hasKey && !newKey {
 		sayAnthropicKeyNeeded()
 	}
 }

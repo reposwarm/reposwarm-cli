@@ -1163,19 +1163,16 @@ func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvid
 		removeStalePins(existing, activeProvider, oldProvider, droppedPins)
 
 		for prov, exclusiveKeys := range providerExclusiveVars {
-			if prov == activeProvider {
-				continue
-			}
 			for _, key := range exclusiveKeys {
-				// Only remove if the new vars don't explicitly set this key
-				newValue, inNew := vars[key]
 				value, ok := existing[key]
-				if ok && !inNew {
-					delete(existing, key)
-				}
-				// A proxy key can take the place of an Anthropic key
-				if ok && value != newValue && (!inNew || changed) {
+				if newValue, inNew := vars[key]; inNew {
+					// A switch can replace a value the user set by hand
+					if changed && ok && value != newValue {
+						removed[key] = value
+					}
+				} else if ok && prov != activeProvider {
 					removed[key] = value
+					delete(existing, key)
 				}
 			}
 		}
