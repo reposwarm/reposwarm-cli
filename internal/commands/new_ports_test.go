@@ -23,7 +23,7 @@ func stubPortTools(t *testing.T) string {
 	stubs := map[string]string{
 		"lsof":   "case \"$1\" in -ti) echo 4242;; *) printf 'p4242\\ncnode\\n';; esac\n",
 		"kill":   "echo \"$*\" >> '" + logs + "/kill.log'\n",
-		"docker": "echo \"$*\" >> '" + logs + "/docker.log'\ncase \"$*\" in 'compose ps --services'*) printf 'api\\nui\\n';; ps*) ;; *) echo '{\"State\":\"running\",\"Health\":\"healthy\"}';; esac\n",
+		"docker": "echo \"$*\" >> '" + logs + "/docker.log'\ncase \"$*\" in 'compose ps --services --status running --status restarting') printf 'api\\nui\\n';; ps*) ;; *) echo '{\"State\":\"running\",\"Health\":\"healthy\"}';; esac\n",
 	}
 	for name, body := range stubs {
 		if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), name), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
@@ -140,5 +140,52 @@ func TestNewLocalStopsItsOwnStackBeforeThePortCheck(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
 		t.Errorf("something was written: %v", entries)
+	}
+}
+
+// Two services cannot share a port. The set-up says so before it changes
+// anything, not docker after it.
+func TestNewLocalStopsAtAPortUsedTwice(t *testing.T) {
+	savedBedrockConfig(t)
+	cfg := loadTestConfig(t)
+	cfg.APIPort = "5432"
+	if err := config.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	fakeHTTP(t, func(*http.Request) int { return 200 })
+	stubDocker(t)
+	stdinFrom(t, "y\n")
+	dir := filepath.Join(t.TempDir(), "install")
+
+	_, err := runCmd(t, "new", "--local", "--dir", dir)
+
+	if err == nil || !strings.Contains(err.Error(), "port 5432 (PostgreSQL): the API server has this port too") {
+		t.Errorf("error = %v, want one that names both services", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("%s was made although the set-up stopped", dir)
+	}
+}
+
+// docker compose takes API_PORT from the shell before our .env: the API
+// would get a port that nobody checked.
+func TestNewLocalUsesThePortsOfTheConfig(t *testing.T) {
+	savedBedrockConfig(t)
+	t.Setenv("API_PORT", "9000")
+	t.Setenv("UI_PORT", "9001")
+	fakeHTTP(t, func(*http.Request) int { return 200 })
+	stubDocker(t)
+	log := filepath.Join(t.TempDir(), "docker.log")
+	stub := "#!/bin/sh\necho \"$* [$API_PORT$UI_PORT]\" >> '" + log + "'\n[ \"$1\" = ps ] || echo '{\"State\":\"running\",\"Health\":\"healthy\"}'\n"
+	if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), "docker"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stdinFrom(t, "")
+	if _, err := runCmd(t, "new", "--local", "--dir", filepath.Join(t.TempDir(), "install")); err != nil {
+		t.Fatal(err)
+	}
+	docker, _ := os.ReadFile(log)
+	if !strings.Contains(string(docker), "compose up -d []\n") {
+		t.Errorf("docker compose saw the ports of the shell:\n%s", docker)
 	}
 }
