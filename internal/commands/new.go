@@ -181,11 +181,7 @@ Examples:
 				fmt.Println()
 
 				reader := bufio.NewReader(os.Stdin)
-				fmt.Print("  Configure provider now? [Y/n] ")
-				answer, _ := reader.ReadString('\n')
-				answer = strings.TrimSpace(answer)
-
-				if answer == "" || strings.ToLower(answer) == "y" || strings.ToLower(answer) == "yes" {
+				if saidYes(reader, "Configure provider now?") {
 					// Run provider setup inline (calls the same flow as 'config provider setup')
 					// NOTE: We call RunE directly instead of Execute() because cobra's Execute()
 					// re-parses os.Args from the root, picking up "new" as a subcommand of "provider".
@@ -199,10 +195,7 @@ Examples:
 							} else {
 								// Ask about worker restart
 								fmt.Println()
-								fmt.Print("  Restart worker to apply new settings? [Y/n] ")
-								restartAnswer, _ := reader.ReadString('\n')
-								restartAnswer = strings.TrimSpace(restartAnswer)
-								if restartAnswer == "" || strings.ToLower(restartAnswer) == "y" {
+								if saidYes(reader, "Restart worker to apply new settings?") {
 									fmt.Print("  Restarting worker... ")
 									restartCmd := newRestartCmd()
 									restartCmd.SetArgs([]string{"worker"})
@@ -228,11 +221,7 @@ Examples:
 				output.F.Info("You'll need a GitHub token and a target repo.")
 				fmt.Println()
 
-				fmt.Print("  Configure git provider + arch-hub now? [Y/n] ")
-				gitAnswer, _ := reader.ReadString('\n')
-				gitAnswer = strings.TrimSpace(gitAnswer)
-
-				if gitAnswer == "" || strings.ToLower(gitAnswer) == "y" || strings.ToLower(gitAnswer) == "yes" {
+				if saidYes(reader, "Configure git provider + arch-hub now?") {
 					setupArchHub(reader, cliCfg)
 				} else {
 					output.F.Info("Skipped. Configure later:")
@@ -726,6 +715,23 @@ func (p *spinnerPrinter) Printf(format string, args ...any) {
 	fmt.Printf(format, args...)
 }
 
+// saidYes asks a [Y/n] question. Enter is a yes only from a person at a
+// terminal: a script, a pipe and the end of input (Ctrl-D) are a no.
+func saidYes(reader *bufio.Reader, question string) bool {
+	fmt.Printf("  %s [Y/n] ", question)
+	if !stdinIsTerminal() {
+		fmt.Println("no (stdin is not a terminal)")
+		return false
+	}
+	answer, err := reader.ReadString('\n')
+	if err != nil {
+		fmt.Println() // end the prompt's line
+		return false
+	}
+	answer = strings.ToLower(strings.TrimSpace(answer))
+	return answer == "" || answer == "y" || answer == "yes"
+}
+
 // setupDefaultLocalArchHub sets up a default local arch-hub directory at
 // ~/.reposwarm/arch-hub/ for --local installs that don't specify --arch-hub-url.
 // Returns the absolute host path of the arch-hub directory.
@@ -932,10 +938,7 @@ repoName:
 					case resp.StatusCode == 404:
 						output.F.Warning(fmt.Sprintf("Repo '%s' not found", ownerRepo))
 						fmt.Println()
-						fmt.Print("  Create it now? [Y/n] ")
-						create, _ := reader.ReadString('\n')
-						create = strings.TrimSpace(create)
-						if create == "" || strings.ToLower(create) == "y" {
+						if saidYes(reader, "Create it now?") {
 							createArchHubRepo(ownerRepo, token)
 						}
 					case resp.StatusCode == 401 || resp.StatusCode == 403:
