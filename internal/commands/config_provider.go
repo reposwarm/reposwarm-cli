@@ -463,6 +463,10 @@ Examples:
 				return fmt.Errorf("saving config: %w", err)
 			}
 
+			if clientErr != nil && !(cfgErr == nil && isLocalInstall(cfgLocal) && getComposeDir(cfgLocal) != "") {
+				sayWhatASwitchLeaves(nil, string(oldProvider), provider, workerVars, clientErr)
+			}
+
 			syncErr := error(nil)
 			if len(syncErrs) > 0 {
 				sort.Strings(syncErrs)
@@ -812,6 +816,10 @@ switch removes the others from worker.env and names them:
 					}
 				}
 			}
+			}
+
+			if clientErr != nil && !bootstrap.IsDockerInstall(installDir) {
+				sayWhatASwitchLeaves(nil, string(oldProvider), provider, workerVars, clientErr)
 			}
 
 			if flagJSON && !checkFlag {
@@ -1230,7 +1238,7 @@ func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvid
 		return err
 	}
 	sayRemovedKeys(removed, activeProvider)
-	if hadProxyKey && vars["ANTHROPIC_API_KEY"] == "" {
+	if toAnthropic && unquoted(existing["ANTHROPIC_API_KEY"]) == "" {
 		sayAnthropicKeyNeeded()
 	}
 	if keepsURL {

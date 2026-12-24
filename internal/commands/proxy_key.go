@@ -39,18 +39,31 @@ const (
 	clearProxyKeyCommand   = "reposwarm config set proxyKey ''"
 )
 
+// sayAnthropicKeyNeeded follows a switch to Anthropic that left the worker with
+// no key.
 func sayAnthropicKeyNeeded() {
-	say("warning", "The LiteLLM proxy key is not used for Anthropic. Set an Anthropic key, then restart the worker:")
+	why := ""
+	switch saved := savedProviderConfig(); {
+	case saved.ProxyKey == "":
+	case saved.ProxyKey == saved.APIKey:
+		why = " The saved Anthropic key is also saved as the LiteLLM proxy key, so it is not used."
+	default:
+		why = " The LiteLLM proxy key is not used for Anthropic."
+	}
+	say("warning", "The worker has no Anthropic key."+why+" Set one, then restart the worker:")
 	say("note", "  "+setAnthropicKeyCommand)
 }
 
-// sayWhatASwitchLeaves follows a switch without Docker, after vars were sent.
-// writeErr says that not all of them arrived.
+// sayWhatASwitchLeaves follows a provider command without Docker, after vars were
+// sent. writeErr says that not all of them arrived; client is nil when there is
+// no API.
 // The API shows its values masked, so the CLI cannot tell whose a key is and
 // removes none: it names what the other providers left there, and the commands
 // that finish the switch.
 func sayWhatASwitchLeaves(client *api.Client, oldProvider, provider string, vars map[string]string, writeErr error) {
-	if oldProvider == provider {
+	isSwitch := oldProvider != provider
+	needsKey := provider == string(config.ProviderAnthropic) && (vars["ANTHROPIC_API_KEY"] == "" || writeErr != nil)
+	if !isSwitch && !needsKey {
 		return
 	}
 	var env struct {
@@ -60,17 +73,28 @@ func sayWhatASwitchLeaves(client *api.Client, oldProvider, provider string, vars
 			Set    bool   `json:"set"`
 		} `json:"entries"`
 	}
-	if err := client.Get(ctx(), "/workers/worker-1/env", &env); err != nil {
-		say("warning", fmt.Sprintf("Could not look for settings of %s that the worker still has: %v. When the API works, see what is there: reposwarm config worker-env list", oldProvider, err))
+	err := writeErr
+	if client != nil {
+		err = client.Get(ctx(), "/workers/worker-1/env", &env)
+	}
+	if err != nil {
+		if client != nil && isSwitch {
+			say("warning", fmt.Sprintf("Could not look for settings of %s that the worker still has: %v. When the API works, see what is there: reposwarm config worker-env list", oldProvider, err))
+		}
+		if needsKey {
+			say("warning", "The CLI cannot see whether the worker has an Anthropic key. If it has none, set one when the API works:")
+			say("note", "  "+setAnthropicKeyCommand)
+		}
 		return
 	}
 	var left []string
-	hasKey := false
+	hasKey, hasURL := false, false
 	for _, entry := range env.Entries {
 		if !entry.Set || entry.Source != ".env" { // the API cannot remove one of its own environment
 			continue
 		}
 		hasKey = hasKey || entry.Key == "ANTHROPIC_API_KEY"
+		hasURL = hasURL || entry.Key == "ANTHROPIC_BASE_URL"
 		if _, isNew := vars[entry.Key]; isNew {
 			continue
 		}
@@ -82,12 +106,23 @@ func sayWhatASwitchLeaves(client *api.Client, oldProvider, provider string, vars
 	}
 	slices.Sort(left)
 
-	// The key first: without the URL it would go to Anthropic.
-	needsKey := provider == string(config.ProviderAnthropic) && (vars["ANTHROPIC_API_KEY"] == "" || writeErr != nil) && hasKey &&
-		(oldProvider == string(config.ProviderLiteLLM) || slices.Contains(left, "ANTHROPIC_BASE_URL"))
-	if needsKey {
-		say("warning", "ANTHROPIC_API_KEY in the worker env may be the LiteLLM proxy's key. Set your Anthropic key first:")
+	// The key first: the one that is there would go to Anthropic.
+	if needsKey && !hasKey {
+		sayAnthropicKeyNeeded()
+	} else if needsKey && isSwitch {
+		say("warning", "ANTHROPIC_API_KEY in the worker env may be a LiteLLM proxy's key. If it is not your Anthropic key, set that first:")
 		say("note", "  "+setAnthropicKeyCommand)
+	}
+	if !isSwitch {
+		return
+	}
+	if provider == string(config.ProviderLiteLLM) && !hasURL {
+		say("warning", "LiteLLM has no URL, and without one its key can go to Anthropic. Set the URL first:")
+		say("note", "  reposwarm config worker-env set ANTHROPIC_BASE_URL <proxy URL>")
+		if len(left) > 0 {
+			say("note", "Until then keep what the worker still has: "+strings.Join(left, ", ")+". After that, remove it with 'worker-env unset' and restart the worker")
+		}
+		return
 	}
 	if len(left) > 0 {
 		say("warning", "Still in the worker env, so the worker may keep using it: "+strings.Join(left, ", ")+". Nothing was removed. To remove what you do not need, then restart the worker:")
