@@ -83,7 +83,7 @@ func dropOldCredentials(composeDir string, client *api.Client, saved, chosen con
 		dropFromWorkerAPI(client, keys)
 	}
 	if len(removed) > 0 {
-		say("note", "Removed the old AWS credentials from the worker env: "+strings.Join(removed, ", "))
+		say("note", "Removed the old AWS credentials from the worker env: "+strings.Join(removed, ", ")+". The CLI keeps no copy of an AWS key or token")
 	}
 	if len(left) > 0 {
 		say("warning", "Old AWS credentials were not removed, so the worker may still use them. Remove each one that is set, then restart the worker:")
