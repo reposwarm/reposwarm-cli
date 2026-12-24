@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/reposwarm/reposwarm-cli/internal/config"
 )
@@ -197,4 +198,65 @@ func TestWorkerEnvFileThatPicksAnotherProviderIsNamed(t *testing.T) {
 	if !strings.Contains(said, "for ANTHROPIC_BASE_URL, CLAUDE_CODE_USE_BEDROCK.") {
 		t.Errorf("said %q", said)
 	}
+}
+
+// Start and restart both use the rule, and a restart asks it before the worker is stopped.
+func TestStartAndRestartUseTheProviderInConfig(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Setenv("ANTHROPIC_BASE_URL", "")
+	dir := t.TempDir()
+	write := func(name, text string, mode os.FileMode) {
+		t.Helper()
+		path := filepath.Join(dir, "worker", name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".git/config", "[remote \"origin\"]\n\turl = https://github.com/reposwarm/reposwarm.git\n", 0o644)
+	write(".git/HEAD", "ref: refs/heads/main\n", 0o644)
+	write("src/worker.py", "", 0o644)
+	write(".env", fileURL+fileKey, 0o600)
+	write(".venv/bin/python", "#!/bin/sh\necho \"$ANTHROPIC_BASE_URL $ANTHROPIC_API_KEY.\" > got\nwhile :; do sleep 0.1; done\n", 0o755)
+	with := func(saved config.ProviderConfig) *Config {
+		return &Config{Provider: saved, ProviderEnvVars: config.WorkerEnvVars(&saved, "m")}
+	}
+	wantGot := func(want string) {
+		t.Helper()
+		got := ""
+		for end := time.Now().Add(5 * time.Second); got != want+".\n" && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			data, _ := os.ReadFile(filepath.Join(dir, "worker", "got"))
+			got = string(data)
+		}
+		if got != want+".\n" {
+			t.Errorf("the worker got %q, want %q", got, want)
+		}
+	}
+	pid := func() int {
+		status, _ := LocalServiceStatus(dir, "worker", &Config{})
+		return status.PID
+	}
+
+	if err := LocalStart(dir, "worker", with(config.ProviderConfig{Provider: config.ProviderLiteLLM, ProxyURL: "px", ProxyKey: "pk"})); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = LocalStop(dir, "worker", &Config{}) })
+	wantGot("px pk")
+
+	before := pid()
+	err := LocalRestart(dir, "worker", with(config.ProviderConfig{Provider: config.ProviderAnthropic}))
+	if err == nil || !strings.Contains(err.Error(), "The worker was not stopped") || !strings.Contains(err.Error(), "ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL") || strings.Contains(err.Error(), "v-") {
+		t.Errorf("err = %v", err)
+	}
+	if before == 0 || pid() != before {
+		t.Errorf("PID %d, then %d", before, pid())
+	}
+
+	if err := LocalRestart(dir, "worker", with(config.ProviderConfig{Provider: config.ProviderAnthropic, APIKey: "own"})); err != nil {
+		t.Fatal(err)
+	}
+	wantGot(" own")
 }

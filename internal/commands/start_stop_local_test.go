@@ -709,63 +709,6 @@ func TestRestartWithAnUnreadableEnvFileKeepsTheWorker(t *testing.T) {
 	}
 }
 
-// The key of one provider must not meet the URL of another: worker/.env can
-// hold what was right before a provider switch.
-func TestWorkerKeyAndURLAreOfOneProvider(t *testing.T) {
-	tests := []struct{ name, provider, file, want string }{
-		{"to a proxy", `{"provider":"litellm","proxyUrl":"http://new","proxyKey":"proxy-key"}`, "ANTHROPIC_API_KEY=old-key\n", "http://new proxy-key"},
-		{"from a proxy", `{"provider":"anthropic","apiKey":"own-key"}`, "ANTHROPIC_BASE_URL=http://old\n", " own-key"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			s := sourceInstall(t)
-			s.write(".reposwarm", "config.json", `{"providerConfig":`+tt.provider+`}`)
-			s.write(".reposwarm/worker", "src/worker.py", "")
-			s.write(".reposwarm/worker", ".env", tt.file)
-			python := s.write(".reposwarm/worker", ".venv/bin/python", "#!/bin/sh\necho \"$ANTHROPIC_BASE_URL $ANTHROPIC_API_KEY.\" > ../../got\n")
-			if err := os.Chmod(python, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			for _, command := range []string{"start", "restart"} {
-				out := s.run("", nil, command, "worker", "--local")
-				got := ""
-				for end := time.Now().Add(5 * time.Second); !strings.HasSuffix(got, ".\n") && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
-					data, _ := os.ReadFile(filepath.Join(s.home, "got"))
-					got = string(data)
-				}
-				if got != tt.want+".\n" {
-					t.Errorf("%s: the worker got %q, want %q; output:\n%s", command, got, tt.want, out)
-				}
-				if strings.Contains(out, "http://") || strings.Contains(out, "-key") {
-					t.Errorf("%s: a value is shown:\n%s", command, out)
-				}
-				_ = os.Remove(filepath.Join(s.home, "got"))
-			}
-		})
-	}
-}
-
-// The file has a key, but next to the URL of a proxy: it is not Anthropic's.
-func TestRestartThatFindsNoKeyKeepsTheWorker(t *testing.T) {
-	s := sourceInstall(t)
-	s.write(".reposwarm", "config.json", `{"providerConfig":{"provider":"anthropic"}}`)
-	s.write(".reposwarm/worker", ".env", "ANTHROPIC_BASE_URL=http://old\nANTHROPIC_API_KEY=proxy-key\n")
-	worker := s.program(".reposwarm/worker", runs)
-	s.write(".reposwarm/worker", "worker.pid", fmt.Sprint(worker.Process.Pid))
-	out := s.run("", nil, "restart", "worker", "--local")
-	if !alive(worker) || !strings.Contains(out, "exit status 1") {
-		t.Errorf("alive = %v; output:\n%s", alive(worker), out)
-	}
-	for _, want := range []string{"The worker was not stopped", "ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL", "--api-key"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("no %q in:\n%s", want, out)
-		}
-	}
-	if strings.Contains(out, "http://old") || strings.Contains(out, "proxy-key") {
-		t.Errorf("a value is shown:\n%s", out)
-	}
-}
-
 func TestCtrlCWhileTemporalStops(t *testing.T) {
 	for name, ps := range map[string]string{"docker answers": "echo running", "docker hangs": "exec sleep 60"} {
 		t.Run(name, func(t *testing.T) {
