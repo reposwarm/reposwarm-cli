@@ -13,7 +13,8 @@ func TestWriteComposeEnv(t *testing.T) {
 	}{
 		{"no file", "", "eu-west-1", "AWS_REGION=eu-west-1\n", false},
 		{"other lines stay", "# note\nA=b\n\nC=$D\n", "eu-west-1", "# note\nA=b\n\nC=$D\nAWS_REGION=eu-west-1\n", false},
-		{"every old line goes", "AWS_REGION=a\nA=b\nexport AWS_REGION=c\n", "eu-west-1", "A=b\nAWS_REGION=eu-west-1\n", false},
+		{"every old line goes", "AWS_REGION=a\nA=b\nexport AWS_REGION=c\n", "eu-west-1", "AWS_REGION=eu-west-1\nA=b\n", false},
+		{"a later line uses it", "AWS_REGION=a\nURL=https://x.$AWS_REGION.y\n", "eu-west-1", "AWS_REGION=eu-west-1\nURL=https://x.$AWS_REGION.y\n", false},
 		{"windows line ends", "A=b\r\n", "eu-west-1", "A=b\r\nAWS_REGION=eu-west-1\r\n", false},
 		{"removed", "A=b\nAWS_REGION=a\n", "", "A=b\n", false},
 		{"a value over two lines", "A=\"b\nc\"\n", "eu-west-1", "A=\"b\nc\"\n", true},
