@@ -82,6 +82,10 @@ func TestProviderSwitchRemovesOldPinsFromWorkerEnv(t *testing.T) {
 			{"config", "set", "provider", "anthropic"},
 			{"config", "provider", "set", "anthropic"},
 		}},
+		{"config set provider, then set litellm", pinAndSync, [][]string{
+			{"config", "set", "provider", "litellm"},
+			{"config", "provider", "set", "litellm"},
+		}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -131,8 +135,10 @@ func TestSameProviderRemovesOnlyDroppedPinsFromWorkerEnv(t *testing.T) {
 			map[string]string{opusLine: good}},
 		{"a dropped pin, no worker.env", map[string]string{"sonnet": bad, "opus": good}, "", set,
 			map[string]string{opusLine: good}},
-		{"a line set by hand", nil, sonnetLine + "=" + hand + "\n", set,
+		{"a line set by hand", nil, "CLAUDE_CODE_USE_BEDROCK=1\n" + sonnetLine + "=" + hand + "\n", set,
 			map[string]string{sonnetLine: hand}},
+		{"a line set by hand over a kept pin", map[string]string{"sonnet": "us.anthropic.claude-sonnet-5-5", "opus": good}, sonnetLine + "=" + hand + "\n", set,
+			map[string]string{sonnetLine: hand, opusLine: good}},
 		{"a line set by hand over a dropped pin", map[string]string{"sonnet": bad}, sonnetLine + "=" + hand + "\n", set,
 			map[string]string{sonnetLine: hand}},
 		{"setup clears its pins", map[string]string{"opus": good}, opusLine + "=" + good + "\n" + haikuLine + "=" + hand + "\n", setup,
@@ -146,6 +152,79 @@ func TestSameProviderRemovesOnlyDroppedPinsFromWorkerEnv(t *testing.T) {
 			}
 			if got := pinLines(t, path); !maps.Equal(got, tc.want) {
 				t.Errorf("pins in worker.env = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// --pin asks for a fresh set, so it replaces a line set by hand too.
+func TestPinFlagReplacesALineInWorkerEnv(t *testing.T) {
+	path := dockerInstallWithEnv(t, map[string]any{"provider": "bedrock"}, sonnetLine+"=us.anthropic.claude-sonnet-4-6\n")
+	if _, err := runCmd(t, "config", "provider", "set", "bedrock", "--pin"); err != nil {
+		t.Fatal(err)
+	}
+	if got := pinLines(t, path)[sonnetLine]; got != "us.anthropic.claude-sonnet-5-5" {
+		t.Errorf("sonnet pin in worker.env = %q, want the fresh one", got)
+	}
+}
+
+// --check compares worker.env with what was written. A line that was left
+// alone is not missing.
+func TestProviderCheckAcceptsALineSetByHand(t *testing.T) {
+	dockerInstallWithEnv(t, map[string]any{
+		"provider":  "bedrock",
+		"modelPins": map[string]string{"sonnet": "us.anthropic.claude-sonnet-5-5"},
+	}, sonnetLine+"=us.anthropic.claude-sonnet-4-6\n")
+	out, err := runCmd(t, "config", "provider", "set", "bedrock", "--check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "missing vars") {
+		t.Errorf("the check fails on a line set by hand:\n%s", out)
+	}
+}
+
+// The provider in the config decides what a change is, also when the file
+// has no Bedrock values to show it.
+func TestSwitchToBedrockRemovesOldPinLines(t *testing.T) {
+	for _, command := range [][]string{
+		{"config", "provider", "set", "bedrock"},
+		{"config", "provider", "setup", "--provider", "bedrock"},
+	} {
+		t.Run(command[2], func(t *testing.T) {
+			path := dockerInstallWithEnv(t, map[string]any{"provider": "anthropic"}, sonnetLine+"=claude-sonnet-4-6\n")
+			if _, err := runCmd(t, command...); err != nil {
+				t.Fatal(err)
+			}
+			if got := pinLines(t, path); len(got) != 0 {
+				t.Errorf("old pins are left in worker.env: %v", got)
+			}
+		})
+	}
+}
+
+// These lines fit the provider in the config, so they stay.
+func TestAnthropicKeepsItsOwnPinLines(t *testing.T) {
+	const line = "claude-sonnet-5-5"
+	tests := []struct {
+		name      string
+		pins      map[string]string
+		workerEnv string
+		args      []string
+	}{
+		{"the file still has Bedrock's values", nil, "CLAUDE_CODE_USE_BEDROCK=1\n",
+			[]string{"config", "provider", "set", "anthropic"}},
+		{"setup --pin pins the same ID again", map[string]string{"sonnet": line}, "",
+			[]string{"config", "provider", "setup", "--provider", "anthropic", "--api-key", "k", "--pin"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := dockerInstallWithEnv(t, map[string]any{"provider": "anthropic", "modelPins": tc.pins}, tc.workerEnv+sonnetLine+"="+line+"\n")
+			if _, err := runCmd(t, tc.args...); err != nil {
+				t.Fatal(err)
+			}
+			if got := pinLines(t, path)[sonnetLine]; got != line {
+				t.Errorf("sonnet pin in worker.env = %q, want %q", got, line)
 			}
 		})
 	}
