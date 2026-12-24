@@ -219,7 +219,7 @@ Examples:
 			// env_file changes. Local restart uses --force-recreate which applies new env vars.
 			cfg, cfgErr := config.Load()
 			isDocker := cfgErr == nil && (cfg.IsDockerInstall() || bootstrap.IsDockerInstall(cfg.EffectiveInstallDir()))
-			if isDocker {
+			if isDocker || slices.Contains(services, "worker") && runsOurWorker(cfg) {
 				local = true
 			}
 
@@ -407,12 +407,13 @@ Examples:
 			// Try API first (unless --local)
 			var results []map[string]any
 			stoppedCount := 0
+			cfg, _ := config.Load()
 
 			for _, svc := range services {
 				result := map[string]any{"service": svc}
 
 				// Try API first (unless --local or stopping the API itself)
-				if !local && svc != "api" {
+				if !local && svc != "api" && !(svc == "worker" && runsOurWorker(cfg)) {
 					client, err := getClient()
 					if err == nil {
 						var resp map[string]any
@@ -540,6 +541,16 @@ func stopLocal(svc string) error {
 	}
 	output.Successf("%s stopped (local)", svc)
 	return nil
+}
+
+// runsOurWorker tells whether the worker is a process on this machine. The API
+// would end it after 2 seconds; the CLI lets it finish its work.
+func runsOurWorker(cfg *config.Config) bool {
+	if cfg == nil {
+		return false
+	}
+	p := bootstrap.FindService(cfg.EffectiveInstallDir(), "worker", toBsConfig(cfg))
+	return p != nil && p.Ours
 }
 
 // restartOrder returns all services in the order of a local restart. On an
