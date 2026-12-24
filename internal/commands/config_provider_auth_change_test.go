@@ -63,6 +63,8 @@ var authChanges = []authChange{
 	{"set: same method, old name", "long-term-keys", allOld, setBedrock("--auth-method", "access-keys"), allOld},
 	{"set: no method", "access-keys", allOld, setBedrock("--region", "eu-west-1"), allOld},
 
+	{"setup: api-keys to half a new pair", "api-keys", oldPair + "AWS_BEARER_TOKEN_BEDROCK=BK\n", setupBedrock("--auth-method", "access-keys", "--aws-key", "AKNEW"),
+		"AWS_ACCESS_KEY_ID=AKNEW\nAWS_SECRET_ACCESS_KEY=SKOLD\nAWS_BEARER_TOKEN_BEDROCK=BK\n"},
 	// Without a credential for the new method the old one is all there is.
 	{"set: keys to api-keys, no Bedrock key", "access-keys", oldPair + oldToken, setBedrock("--auth-method", "api-keys", "--check"), oldPair + oldToken},
 	{"set: keys to profile, no profile", "access-keys", oldPair, setBedrock("--auth-method", "profile"), oldPair},
@@ -102,6 +104,16 @@ func envOf(text string) map[string]string {
 	return env
 }
 
+// mountAWSFolder writes a docker-compose.yml that gives the worker ~/.aws.
+func mountAWSFolder(t *testing.T, workerEnvPath string) {
+	t.Helper()
+	compose := strings.TrimSuffix(workerEnvPath, "worker.env") + "docker-compose.yml"
+	mounted := "services:\n  worker:\n    volumes:\n      - type: bind\n        source: \"/h/.aws\"\n        target: /home/app/.aws\n"
+	if err := os.WriteFile(compose, []byte(mounted), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAuthMethodChangeDropsOldCredentialsFromWorkerEnv(t *testing.T) {
 	tests := append(slices.Clone(authChanges),
 		// The token belongs to this pair; giving the pair again changes nothing.
@@ -115,6 +127,7 @@ func TestAuthMethodChangeDropsOldCredentialsFromWorkerEnv(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			path := dockerInstallWithEnv(t, map[string]any{"provider": "bedrock", "bedrockAuth": tc.saved}, "GITHUB_TOKEN=ghp_FAKE\n"+tc.env)
+			mountAWSFolder(t, path)
 			out, err := runCmd(t, tc.args...)
 			if err != nil {
 				t.Fatal(err)
@@ -244,6 +257,9 @@ func TestAuthMethodChangeDropsOldCredentialsBehindTheAPI(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, want := awsCredentials(stored()), envOf(tc.want)
+			if tc.name == "set: keys to api-keys" { // DynamoDB needs the pair
+				want = envOf(tc.env)
+			}
 			if !maps.Equal(got, want) {
 				t.Errorf("credentials behind the API = %v, want %v", got, want)
 			}
@@ -321,6 +337,30 @@ func TestAFailedNewCredentialKeepsTheOldOnes(t *testing.T) {
 	}
 }
 
+// A profile set by hand is not replaced by the saved one when none is given.
+func TestSetupKeepsAProfileSetByHand(t *testing.T) {
+	saved := map[string]any{"provider": "bedrock", "bedrockAuth": "profile", "awsProfile": "corp"}
+	path := dockerInstallWithEnv(t, saved, "AWS_PROFILE=team\n")
+	if _, err := runCmd(t, setupBedrock("--model", "opus")...); err != nil {
+		t.Fatal(err)
+	}
+	if got := readEnvLines(path)["AWS_PROFILE"]; got != "team" {
+		t.Errorf("AWS_PROFILE = %q, want team", got)
+	}
+}
+
+// Naming the method once more does not make the missing key appear.
+func TestAMissingCredentialIsNamedEveryTime(t *testing.T) {
+	dockerInstallWithEnv(t, map[string]any{"provider": "bedrock", "bedrockAuth": "api-keys"}, "")
+	out, err := runCmd(t, setBedrock("--auth-method", "api-keys", "--check")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "worker-env set AWS_BEARER_TOKEN_BEDROCK") {
+		t.Errorf("the output does not name the missing key:\n%s", out)
+	}
+}
+
 func TestAMissingCredentialIsNamedWithTheCommandThatSetsIt(t *testing.T) {
 	for method, want := range map[string]string{
 		"api-keys": "reposwarm config worker-env set AWS_BEARER_TOKEN_BEDROCK",
@@ -358,6 +398,7 @@ func TestWizardAuthQuestion(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			path := dockerInstallWithEnv(t, map[string]any{"provider": "bedrock", "bedrockAuth": tc.saved, "awsProfile": tc.profile}, tc.env)
+			mountAWSFolder(t, path)
 			atATerminal(t)
 			stdinFrom(t, tc.typed)
 			out, err := runCmd(t, "config", "provider", "setup")
@@ -452,11 +493,11 @@ func TestProfileAuthSaysWhenTheWorkerHasNoAWSFolder(t *testing.T) {
 			t.Errorf("%v: the output does not say how ~/.aws gets to the worker:\n%s", args, out)
 		}
 
-		compose := strings.TrimSuffix(path, "worker.env") + "docker-compose.yml"
-		mounted := "services:\n  worker:\n    volumes:\n      - type: bind\n        source: \"/h/.aws\"\n        target: /home/app/.aws\n"
-		if err := os.WriteFile(compose, []byte(mounted), 0o644); err != nil {
-			t.Fatal(err)
+		if got := awsCredentials(readEnvLines(path)); got["AWS_ACCESS_KEY_ID"] == "" {
+			t.Errorf("%v: the keys went although the profile cannot work: %v", args, got)
 		}
+
+		mountAWSFolder(t, path)
 		if out, _ = runCmd(t, args...); strings.Contains(out, "reposwarm upgrade all") {
 			t.Errorf("%v: the folder is mounted, but the output asks for an upgrade:\n%s", args, out)
 		}
