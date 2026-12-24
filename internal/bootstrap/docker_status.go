@@ -54,7 +54,7 @@ func IsOurInstall(installDir string) bool {
 		return false
 	}
 	text := string(data)
-	if strings.Contains(text, "ghcr.io/reposwarm/") || strings.Contains(text, "container_name: reposwarm-") {
+	if strings.Contains(text, "image: ghcr.io/reposwarm/") || strings.Contains(text, "container_name: reposwarm-") {
 		return true
 	}
 	// The first releases ran only Temporal in Docker and named RepoSwarm nowhere.

@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -10,24 +11,84 @@ import (
 	"time"
 )
 
-// checkNoForeignFiles refuses an installDir where the set-up would write over
-// a compose file or .env that RepoSwarm did not make.
-func checkNoForeignFiles(installDir string) error {
-	if IsOurInstall(installDir) {
+// checkInstallFolder refuses an installDir where the set-up would write over a
+// file that RepoSwarm did not make, or would stop or remove containers that
+// were started from another folder.
+func checkInstallFolder(installDir string) error {
+	composeDir := filepath.Join(installDir, ComposeSubDir)
+	// docker compose takes these names too, the first two before ours.
+	foreign := []string{"compose.yaml", "compose.yml", "docker-compose.yaml"}
+	ours := IsOurInstall(installDir)
+	if !ours {
+		foreign = append(foreign, "docker-compose.yml")
+		if data, err := os.ReadFile(filepath.Join(composeDir, ".env")); err != nil || !isOurEnv(data) || !strings.Contains(string(data), "API_BEARER_TOKEN=") {
+			foreign = append(foreign, ".env")
+		}
+	}
+	for _, name := range foreign {
+		path := filepath.Join(composeDir, name)
+		if _, err := os.Lstat(path); err == nil { // Lstat: a link to nowhere is a file of the user too
+			return fmt.Errorf("%s was not made by RepoSwarm; nothing was changed. Move it away, or choose another folder with --dir", path)
+		}
+	}
+	if !ours {
 		return nil
 	}
-	composePath := filepath.Join(installDir, ComposeSubDir, "docker-compose.yml")
-	envPath := filepath.Join(installDir, ComposeSubDir, ".env")
-	foreign := ""
-	if _, err := os.Stat(composePath); !os.IsNotExist(err) {
-		foreign = composePath
-	} else if env, err := os.ReadFile(envPath); !os.IsNotExist(err) && !strings.Contains(string(env), "API_BEARER_TOKEN=") {
-		foreign = envPath
+	if other := otherProjectFolder(composeDir); other != "" {
+		return fmt.Errorf("the containers of the install in %s were started from %s, and Docker cannot tell the two apart; nothing was changed. Use --dir with the folder they were started from, or remove them there first", installDir, other)
 	}
-	if foreign == "" {
-		return nil
+	return nil
+}
+
+// isOurEnv tells whether a .env has only the lines that the set-up writes.
+func isOurEnv(data []byte) bool {
+	for _, line := range strings.Split(string(data), "\n") {
+		key, _, _ := strings.Cut(strings.TrimSpace(line), "=")
+		switch key {
+		case "", "API_BEARER_TOKEN", "API_PORT", "UI_PORT", "AWS_REGION":
+		default:
+			return false
+		}
 	}
-	return fmt.Errorf("%s was not made by RepoSwarm and would be overwritten; nothing was changed. Move it away, or choose another folder with --dir", foreign)
+	return true
+}
+
+// otherProjectFolder returns the folder of containers that have the project
+// name of composeDir but were started from another folder, or "". Every
+// install is the project "reposwarm" (the oldest ones "temporal"), so
+// docker compose in composeDir would stop and remove those too.
+func otherProjectFolder(composeDir string) string {
+	own, err := os.Stat(composeDir)
+	if err != nil {
+		return ""
+	}
+	data, _ := os.ReadFile(filepath.Join(composeDir, "docker-compose.yml"))
+	project := ComposeSubDir
+	if strings.Contains("\n"+string(data), "\nname: reposwarm") {
+		project = "reposwarm"
+	}
+	out, _ := exec.Command("docker", "ps", "-a", "--filter", "label=com.docker.compose.project="+project,
+		"--format", `{{.Label "com.docker.compose.project.working_dir"}}`).Output()
+	for _, dir := range strings.Split(string(out), "\n") {
+		// A folder that is gone was moved or deleted: nobody uses it.
+		if info, err := os.Stat(dir); err == nil && !os.SameFile(info, own) {
+			return dir
+		}
+	}
+	return ""
+}
+
+// setAside renames a file that the set-up writes again and returns its new
+// path, or "" when there is no such file.
+func setAside(path string) (string, error) {
+	if _, err := os.Lstat(path); err != nil {
+		return "", nil
+	}
+	backup := path + ".bak." + time.Now().UTC().Format("20060102T150405Z")
+	if err := os.Rename(path, backup); err != nil {
+		return "", fmt.Errorf("keeping the old %s: %w", filepath.Base(path), err)
+	}
+	return backup, nil
 }
 
 // removeOldStack removes the containers and volumes of the install in
@@ -49,12 +110,11 @@ func removeOldStack(installDir string, log *InstallLog) (string, error) {
 		}
 	}
 	// worker.env can hold tokens that exist nowhere else.
-	workerEnv := filepath.Join(composeDir, "worker.env")
-	if _, err := os.Lstat(workerEnv); err == nil {
-		backup := workerEnv + ".bak." + time.Now().UTC().Format("20060102T150405Z")
-		if err := os.Rename(workerEnv, backup); err != nil {
-			return "", fmt.Errorf("keeping the old worker.env: %w", err)
-		}
+	backup, err := setAside(filepath.Join(composeDir, "worker.env"))
+	if err != nil {
+		return "", err
+	}
+	if backup != "" {
 		kept = append(kept, "the old worker.env as "+backup)
 	}
 	msg := "Old containers and their data removed. Kept: " + strings.Join(kept, ", ")

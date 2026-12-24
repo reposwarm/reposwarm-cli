@@ -64,8 +64,12 @@ type Printer interface {
 func SetupLocal(env *Environment, installDir string, cfg *Config, printer Printer) (*LocalSetupResult, error) {
 	result := &LocalSetupResult{InstallDir: installDir}
 
+	// These would point every docker compose call at another project.
+	os.Unsetenv("COMPOSE_FILE")
+	os.Unsetenv("COMPOSE_PROJECT_NAME")
+
 	// Before anything is written, stopped or removed.
-	if err := checkNoForeignFiles(installDir); err != nil {
+	if err := checkInstallFolder(installDir); err != nil {
 		result.Steps = append(result.Steps, LocalStepResult{"install-folder", "fail", err.Error()})
 		return result, err
 	}
@@ -352,6 +356,13 @@ func writeLocalStackFiles(temporalDir, bind string, cfg *Config, token string, g
 		envVars = append(envVars, "AWS_REGION="+v)
 	}
 	envPath := filepath.Join(temporalDir, ".env")
+	if old, err := os.ReadFile(envPath); err == nil && !isOurEnv(old) {
+		backup, err := setAside(envPath)
+		if err != nil {
+			return err
+		}
+		printer.Info("The old .env has lines of yours. It was kept as " + backup)
+	}
 	if err := writeFileAtomic(envPath, []byte(strings.Join(envVars, "\n")+"\n"), 0600); err != nil {
 		return fmt.Errorf("writing .env: %w", err)
 	}

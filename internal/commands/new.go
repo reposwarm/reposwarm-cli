@@ -58,11 +58,14 @@ Examples:
 			// --local mode: automated setup
 			if localMode {
 				// Check if there's already a local install
+				cliCfg, err := config.Load()
+				if err != nil {
+					return fmt.Errorf("%w; nothing was changed. Repair ~/.reposwarm/config.json or move it away", err)
+				}
 				keep, replace := detectExistingInstall(dir, flagJSON, flagAgent, forceMode)
 				if keep {
 					return nil
 				}
-				cliCfg, _ := config.Load()
 				bsCfg := &bootstrap.Config{
 					WorkerRepoURL:  cliCfg.EffectiveWorkerRepoURL(),
 					APIRepoURL:     cliCfg.EffectiveAPIRepoURL(),
@@ -555,10 +558,8 @@ func detectExistingInstall(dir string, jsonMode, agentMode, forceMode bool) (kee
 	fmt.Println()
 	fmt.Print("  Your choice (d/k): ")
 
-	var choice string
-	fmt.Scanln(&choice)
-
-	switch strings.ToLower(strings.TrimSpace(choice)) {
+	choice, _ := readAnswer()
+	switch choice {
 	case "d", "destroy":
 		return false, true
 	default:
@@ -626,9 +627,11 @@ func showPlanAndConfirm(plan *bootstrap.Plan, env *bootstrap.Environment, force 
 
 	// Confirm
 	fmt.Printf("  %s ", output.Bold("Ready to go? [Y/n]"))
-	var choice string
-	fmt.Scanln(&choice)
-	choice = strings.ToLower(strings.TrimSpace(choice))
+	choice, err := readAnswer()
+	if choice == "" && err != nil && plan.ReplaceInstall {
+		fmt.Println("no (end of input; --force replaces the install without asking)")
+		return false
+	}
 	return choice == "" || choice == "y" || choice == "yes"
 }
 
@@ -689,6 +692,21 @@ func (p *spinnerPrinter) Printf(format string, args ...any) {
 		p.current = nil
 	}
 	fmt.Printf(format, args...)
+}
+
+// readAnswer reads one line from stdin, in lower case. It takes no byte after
+// the line: the next question has its own reader.
+func readAnswer() (string, error) {
+	var line []byte
+	b := make([]byte, 1)
+	for {
+		n, err := os.Stdin.Read(b)
+		if n == 1 && b[0] != '\n' {
+			line = append(line, b[0])
+			continue
+		}
+		return strings.ToLower(strings.TrimSpace(string(line))), err
+	}
 }
 
 // saidYes asks a [Y/n] question. Enter is a yes only from a person at a
