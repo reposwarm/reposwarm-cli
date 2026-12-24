@@ -196,7 +196,7 @@ func TestNewLocalLeavesAWorkerEnv(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := freshNewLocal(t, "\nn\nn\n", tc.terminal, "") // ready, provider, git
+			dir, _ := freshNewLocal(t, "\nn\nn\n", tc.terminal, "") // ready, provider, git
 			path := filepath.Join(dir, bootstrap.ComposeSubDir, "worker.env")
 			info, err := os.Stat(path)
 			if err != nil {
@@ -226,7 +226,7 @@ func TestNewLocalLeavesAWorkerEnv(t *testing.T) {
 // A worker.env that is already there keeps every byte.
 func TestNewLocalLeavesAnExistingWorkerEnvAlone(t *testing.T) {
 	const before = "# mine\nGITHUB_TOKEN=ghp_FAKE\n\nB=2\nA=1"
-	dir := freshNewLocal(t, "", false, before)
+	dir, _ := freshNewLocal(t, "", false, before)
 	got, err := os.ReadFile(filepath.Join(dir, bootstrap.ComposeSubDir, "worker.env"))
 	if err != nil {
 		t.Fatal(err)
@@ -236,10 +236,36 @@ func TestNewLocalLeavesAnExistingWorkerEnvAlone(t *testing.T) {
 	}
 }
 
+// "Restart worker?" does what the answer says.
+func TestNewLocalRestartsTheWorkerOnlyOnAYes(t *testing.T) {
+	const restarting = "Restarting worker..."
+	tests := []struct {
+		name        string
+		answer      string
+		wantRestart bool
+	}{
+		{"y", "y\n", true},
+		{"n", "n\n", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Answers: ready, provider, restart, git. The wizard has its own
+			// reader, finds the input used up and takes its defaults.
+			_, out := freshNewLocal(t, "\ny\n"+tc.answer+"n\n", true, "")
+			if !strings.Contains(out, "Restart worker to apply new settings?") {
+				t.Fatalf("the question was not asked:\n%s", out)
+			}
+			if got := strings.Contains(out, restarting); got != tc.wantRestart {
+				t.Errorf("restarted = %v, want %v:\n%s", got, tc.wantRestart, out)
+			}
+		})
+	}
+}
+
 // freshNewLocal runs `new --local` with nothing saved and no AWS keys in the
-// shell, and returns the install directory. A workerEnv other than "" is
+// shell, and returns the install directory and the output. A workerEnv other than "" is
 // there before the run.
-func freshNewLocal(t *testing.T, typed string, terminal bool, workerEnv string) string {
+func freshNewLocal(t *testing.T, typed string, terminal bool, workerEnv string) (dir, out string) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("ANTHROPIC_API_KEY", "")
@@ -253,7 +279,7 @@ func freshNewLocal(t *testing.T, typed string, terminal bool, workerEnv string) 
 	if terminal {
 		atATerminal(t)
 	}
-	dir := filepath.Join(t.TempDir(), "install")
+	dir = filepath.Join(t.TempDir(), "install")
 	if workerEnv != "" {
 		composeDir := filepath.Join(dir, bootstrap.ComposeSubDir)
 		if err := os.MkdirAll(composeDir, 0o755); err != nil {
@@ -263,10 +289,11 @@ func freshNewLocal(t *testing.T, typed string, terminal bool, workerEnv string) 
 			t.Fatal(err)
 		}
 	}
-	if out, err := runCmd(t, "new", "--local", "--dir", dir); err != nil {
+	out, err := runCmd(t, "new", "--local", "--dir", dir)
+	if err != nil {
 		t.Fatalf("new --local: %v\n%s", err, out)
 	}
-	return dir
+	return dir, out
 }
 
 // stubDocker leaves a PATH with a docker that starts nothing and says all
