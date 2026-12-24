@@ -50,14 +50,14 @@ func IsDockerInstall(installDir string) bool {
 // that RepoSwarm wrote. A user can have a "temporal" folder too.
 func IsOurInstall(installDir string) bool {
 	data, err := os.ReadFile(filepath.Join(installDir, ComposeSubDir, "docker-compose.yml"))
-	if err != nil {
-		return false
-	}
+	return err == nil && isOurCompose(data)
+}
+
+// isOurCompose tells whether RepoSwarm wrote a compose file. Every release
+// wrote these two lines. One of our images alone does not make a file of the
+// user ours.
+func isOurCompose(data []byte) bool {
 	text := string(data)
-	if strings.Contains(text, "image: ghcr.io/reposwarm/") || strings.Contains(text, "container_name: reposwarm-") {
-		return true
-	}
-	// The first releases ran only Temporal in Docker and named RepoSwarm nowhere.
 	return strings.Contains(text, "SKIP_DEFAULT_NAMESPACE_CREATION=false") &&
 		strings.Contains(text, "temporal-data:/var/lib/postgresql/data")
 }

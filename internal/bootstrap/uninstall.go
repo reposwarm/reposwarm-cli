@@ -1,9 +1,11 @@
 package bootstrap
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"io"
-	"maps"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,7 +54,7 @@ func PlanRemoval(installDir, configDir string, keepConfig bool, cfg *Config) *Re
 
 	composeDir := filepath.Join(installDir, ComposeSubDir)
 	compose, err := os.ReadFile(filepath.Join(composeDir, "docker-compose.yml"))
-	r.Stack = isInstallerCompose(compose)
+	r.Stack = isOurCompose(compose)
 	if r.Stack {
 		r.Added = addedToCompose(compose)
 	}
@@ -115,7 +117,7 @@ func (r *Removal) planComposeDir(dir string, keepConfig bool) {
 		path := filepath.Join(dir, name)
 		data, _ := os.ReadFile(path)
 		switch {
-		case composeName.MatchString(name) && isInstallerCompose(data) && len(addedToCompose(data)) == 0:
+		case composeName.MatchString(name) && isOurCompose(data) && len(addedToCompose(data)) == 0:
 			r.addFile(path)
 		case name == ".upgrade.lock":
 			r.addFile(path)
@@ -155,8 +157,8 @@ func (r *Removal) planClone(dir string, keepConfig bool) {
 		r.keep(dir, reason)
 		return
 	}
-	if keepConfig && filepath.Base(dir) == "worker" && isFile(filepath.Join(dir, ".env")) {
-		r.keep(dir, "--keep-config; .env in it can hold keys")
+	if keepConfig && (isFile(filepath.Join(dir, ".env")) || isFile(filepath.Join(dir, ".env.local"))) {
+		r.keep(dir, "--keep-config; its .env can hold keys")
 		return
 	}
 	r.Clones = append(r.Clones, dir)
@@ -252,8 +254,29 @@ func cloneGit(dir string, args ...string) (string, error) {
 	return string(out), err
 }
 
+// originURL returns where a service folder was cloned from.
+func originURL(dir string) (string, error) {
+	url, err := cloneGit(dir, "config", "--get", "remote.origin.url")
+	return strings.TrimSpace(url), err
+}
+
+// repoName is the last part of the URL of our repositories, also of a fork, a
+// mirror or an ssh alias.
+var repoName = regexp.MustCompile(`[/:](reposwarm(-api|-ui)?|repo-swarm)(\.git)?/?$`)
+
+// isServiceFolder tells whether RepoSwarm's code is in a service folder, so
+// that what the .pid file there names is a service of RepoSwarm. The user can
+// have a folder called "api" too.
+func isServiceFolder(dir string, cfg *Config) bool {
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
+		return false
+	}
+	url, err := originURL(dir)
+	return err == nil && (repoName.MatchString(url) || url == serviceRepoURL(filepath.Base(dir), cfg))
+}
+
 // notOurClone returns why a service folder is not a clone that the installer
-// made, or "" when it is.
+// made and may be deleted, or "" when it is.
 func notOurClone(dir string, cfg *Config) string {
 	service := filepath.Base(dir)
 	// The installer made the log at the first start. A clone without it is the
@@ -262,11 +285,11 @@ func notOurClone(dir string, cfg *Config) string {
 	if isLink(dir) || err != nil || !info.IsDir() || !isFile(filepath.Join(dir, service+".log")) {
 		return "not made by RepoSwarm"
 	}
-	url, err := cloneGit(dir, "config", "--get", "remote.origin.url")
+	url, err := originURL(dir)
 	if err != nil {
 		return fmt.Sprintf("git could not tell where it comes from: %v", err)
 	}
-	if url = strings.TrimSpace(url); !ourRepos.MatchString(url) && url != serviceRepoURL(service, cfg) {
+	if !ourRepos.MatchString(url) && url != serviceRepoURL(service, cfg) {
 		return "a clone of " + url
 	}
 	return ""
@@ -283,7 +306,7 @@ func whyKeepClone(dir string, cfg *Config) string {
 		return "a process that is not certainly RepoSwarm's can be using it"
 	}
 	git := func(args ...string) (string, error) { return cloneGit(dir, args...) }
-	commits, err := git("rev-list", "-n1", "--all", "HEAD", "--not", "--remotes")
+	commits, err := git("rev-list", "-n1", "--all", "--reflog", "HEAD", "--not", "--remotes")
 	if commits != "" {
 		return "has commits, or a git stash, that are nowhere else"
 	}
@@ -317,6 +340,21 @@ func whyKeepClone(dir string, cfg *Config) string {
 	return ""
 }
 
+var nextBlock = regexp.MustCompile(`(?s)<!-- BEGIN:nextjs-agent-[a-z-]+ -->.*?<!-- END:nextjs-agent-[a-z-]+ -->`)
+
+// holdsNoFile tells whether path is a folder with only folders in it.
+func holdsNoFile(path string) bool {
+	if info, err := os.Lstat(path); err != nil || !info.IsDir() {
+		return false
+	}
+	return filepath.WalkDir(path, func(_ string, e fs.DirEntry, err error) error {
+		if err == nil && !e.IsDir() {
+			err = fs.ErrExist
+		}
+		return err
+	}) == nil
+}
+
 // isGenerated tells whether a line of git status is not the user's work.
 func isGenerated(dir, service, state, path string) bool {
 	if state != "??" && state != "!!" {
@@ -325,10 +363,12 @@ func isGenerated(dir, service, state, path string) bool {
 	if isLink(filepath.Join(dir, path)) {
 		return false
 	}
-	if service == "ui" && path == "AGENTS.md" { // next dev writes it
+	if service == "ui" && path == "AGENTS.md" { // next dev writes these blocks
 		data, _ := os.ReadFile(filepath.Join(dir, path))
-		text := strings.TrimSpace(string(data))
-		return strings.HasPrefix(text, "<!-- BEGIN:nextjs-agent-rules -->") && strings.HasSuffix(text, "<!-- END:nextjs-agent-rules -->")
+		return len(bytes.TrimSpace(nextBlock.ReplaceAll(data, nil))) == 0
+	}
+	if holdsNoFile(filepath.Join(dir, path)) { // the worker leaves an empty temp folder
+		return true
 	}
 	base := filepath.Base(path)
 	return slices.Contains(generated[service], path) ||
@@ -339,23 +379,20 @@ func isGenerated(dir, service, state, path string) bool {
 func RemoveStack(installDir string) error {
 	composeDir := filepath.Join(installDir, ComposeSubDir)
 	project := composeProject(composeDir)
+	if project == "" {
+		return errors.New("the name in docker-compose.yml cannot be read, so its containers were left alone")
+	}
 	if other := otherProjectFolder(project, composeDir); other != "" {
 		return fmt.Errorf("the containers of the Docker project %q were started from %s, so they and their data were left alone", project, other)
 	}
 	// -p and -f win over COMPOSE_PROJECT_NAME and COMPOSE_FILE in the shell.
+	services, added, err := ownServices(composeDir)
+	if err != nil {
+		return err
+	}
 	args := []string{"down", "-v"}
-	compose, _ := os.ReadFile(filepath.Join(composeDir, "docker-compose.yml"))
-	if len(addedToCompose(compose)) > 0 {
-		services, _, err := composeNames(compose)
-		if err != nil {
-			return fmt.Errorf("docker-compose.yml: %w; its containers were left alone", err)
-		}
-		args = []string{"rm", "--stop", "--force"}
-		for _, name := range services {
-			if slices.Contains(composeServices, name) {
-				args = append(args, name)
-			}
-		}
+	if added {
+		args = append([]string{"rm", "--stop", "--force"}, services...)
 	}
 	out, err := DockerCombined(composeDir, append([]string{"compose", "-p", project, "-f", "docker-compose.yml"}, args...)...)
 	if err != nil {
@@ -365,13 +402,37 @@ func RemoveStack(installDir string) error {
 	return nil
 }
 
+// ownServices returns our services in the compose file, and whether the user
+// added something to it.
+func ownServices(composeDir string) (services []string, added bool, err error) {
+	data, err := os.ReadFile(filepath.Join(composeDir, "docker-compose.yml"))
+	if err != nil {
+		return nil, false, err
+	}
+	file, err := readComposeNames(data)
+	if err != nil {
+		return nil, false, fmt.Errorf("docker-compose.yml: %w; its containers were left alone", err)
+	}
+	for _, name := range composeServices {
+		if _, ok := file.Services[name]; ok {
+			services = append(services, name)
+		}
+	}
+	if len(services) == 0 {
+		return nil, false, errors.New("docker-compose.yml has no service of RepoSwarm; its containers were left alone")
+	}
+	return services, len(addedToCompose(data)) > 0, nil
+}
+
 var (
-	composeNameLine = regexp.MustCompile(`(?m)^name:\s*["']?([a-z0-9][a-z0-9_-]*)`)
+	composeNameLine = regexp.MustCompile(`(?m)^name:\s*["']?([a-z0-9][a-z0-9_-]*)["']?\s*(#.*)?$`)
+	anyNameLine     = regexp.MustCompile(`(?m)^["']?name["']?\s*:`)
 	envProjectLine  = regexp.MustCompile(`(?m)^\s*COMPOSE_PROJECT_NAME\s*=\s*["']?([a-z0-9][a-z0-9_-]*)`)
 )
 
 // composeProject returns the Docker project of the compose file, found the way
-// docker compose finds it: .env, then the name in the file, then the folder.
+// docker compose finds it: .env, then the name in the file, then the folder. It
+// is "" when the name has a variable in it.
 func composeProject(composeDir string) string {
 	env, _ := os.ReadFile(filepath.Join(composeDir, ".env"))
 	compose, _ := os.ReadFile(filepath.Join(composeDir, "docker-compose.yml"))
@@ -381,16 +442,10 @@ func composeProject(composeDir string) string {
 	if m := composeNameLine.FindSubmatch(compose); m != nil {
 		return string(m[1])
 	}
+	if anyNameLine.Match(compose) {
+		return ""
+	}
 	return ComposeSubDir
-}
-
-// isInstallerCompose tells whether the installer wrote a compose file. Every
-// release wrote these two lines. One of our images alone does not make a file
-// of the user ours.
-func isInstallerCompose(data []byte) bool {
-	text := string(data)
-	return strings.Contains(text, "SKIP_DEFAULT_NAMESPACE_CREATION=false") &&
-		strings.Contains(text, "temporal-data:/var/lib/postgresql/data")
 }
 
 // What the compose files of all releases had.
@@ -399,32 +454,44 @@ var (
 	composeVolumes  = []string{"temporal-data", "dynamodb-data", "config-data", "askbox-output", "askbox-arch-hub"}
 )
 
-// composeNames returns the names of the services and volumes in a compose file.
-func composeNames(data []byte) (services, volumes []string, err error) {
-	var file struct {
-		Services, Volumes map[string]any
-	}
-	err = yaml.Unmarshal(data, &file)
-	return slices.Sorted(maps.Keys(file.Services)), slices.Sorted(maps.Keys(file.Volumes)), err
+type composeNames struct {
+	Services map[string]any
+	Volumes  map[string]map[string]any
+	Rest     map[string]any `yaml:",inline"`
 }
 
-// addedToCompose names the services and volumes that no release wrote.
+func readComposeNames(data []byte) (file composeNames, err error) {
+	err = yaml.Unmarshal(data, &file)
+	return file, err
+}
+
+// addedToCompose names what no release wrote: services, volumes, and other
+// parts such as include, which brings in more of them.
 func addedToCompose(data []byte) []string {
-	services, volumes, err := composeNames(data)
+	file, err := readComposeNames(data)
 	if err != nil {
 		return []string{"text that cannot be read"}
 	}
 	var added []string
-	for _, name := range services {
+	for name := range file.Services {
 		if !slices.Contains(composeServices, name) {
 			added = append(added, "the service "+name)
 		}
 	}
-	for _, name := range volumes {
-		if !slices.Contains(composeVolumes, name) {
+	for name, options := range file.Volumes {
+		if !slices.Contains(composeVolumes, name) || len(options) > 0 { // options can name another volume
 			added = append(added, "the volume "+name)
 		}
 	}
+	for key := range file.Rest {
+		if key != "name" && key != "version" {
+			added = append(added, key)
+		}
+	}
+	if anyNameLine.Match(data) && !composeNameLine.Match(data) {
+		added = append(added, "a name with a variable")
+	}
+	slices.Sort(added)
 	return added
 }
 

@@ -29,6 +29,7 @@ var serviceCommand = map[string]*regexp.Regexp{
 // process is one row of the process table.
 type process struct {
 	pid, ppid int
+	group     int // what one command started; a program with its own terminal or life has its own
 	started   time.Time
 	args      string
 }
@@ -60,7 +61,7 @@ func (p ServiceProcess) LeftAlone() string {
 
 // processTable returns the live processes by number.
 func processTable() (map[int]process, error) {
-	cmd := exec.Command("ps", "-A", "-ww", "-o", "pid=,ppid=,stat=,lstart=,args=")
+	cmd := exec.Command("ps", "-A", "-ww", "-o", "pid=,ppid=,pgid=,stat=,lstart=,args=")
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "TZ=UTC")
 	out, err := cmd.Output()
 	if err != nil {
@@ -68,18 +69,19 @@ func processTable() (map[int]process, error) {
 	}
 	table := map[int]process{}
 	for _, line := range strings.Split(string(out), "\n") {
-		// 12 1 Ss Thu Dec 24 08:57:00 2026 npm start
+		// 12 1 12 Ss Thu Dec 24 08:57:00 2026 npm start
 		f := strings.Fields(line)
-		if len(f) < 8 || strings.HasPrefix(f[2], "Z") { // Z: ended, not yet collected
+		if len(f) < 9 || strings.HasPrefix(f[3], "Z") { // Z: ended, not yet collected
 			continue
 		}
 		pid, _ := strconv.Atoi(f[0])
 		ppid, _ := strconv.Atoi(f[1])
-		started, err := time.Parse("Jan 2 15:04:05 2006", strings.Join(f[4:8], " "))
+		group, _ := strconv.Atoi(f[2])
+		started, err := time.Parse("Jan 2 15:04:05 2006", strings.Join(f[5:9], " "))
 		if err != nil {
 			return nil, fmt.Errorf("listing processes: %w", err)
 		}
-		table[pid] = process{pid, ppid, started, strings.Join(f[8:], " ")}
+		table[pid] = process{pid, ppid, group, started, strings.Join(f[9:], " ")}
 	}
 	return table, nil
 }
@@ -113,7 +115,7 @@ func (p process) runsIn(installDir, service string) bool {
 // .pid file, or nil. The system gives the number of an ended process to
 // another program later, so the process is ours only when it looks like the
 // service, runs in its folder and began before the file was written, and the
-// folder is RepoSwarm's clone: the user can have an "api" folder too.
+// folder has RepoSwarm's code.
 func FindService(installDir, service string, cfg *Config) *ServiceProcess {
 	path := filepath.Join(installDir, service, service+".pid")
 	data, err := os.ReadFile(path)
@@ -138,12 +140,14 @@ func FindService(installDir, service string, cfg *Config) *ServiceProcess {
 	info, err := os.Stat(path)
 	// A minute of slack: the clock can have been corrected since.
 	ours := err == nil && p.started.Before(info.ModTime().Add(time.Minute)) && p.runsIn(installDir, service) &&
-		notOurClone(filepath.Join(installDir, service), cfg) == ""
+		isServiceFolder(filepath.Join(installDir, service), cfg)
 	return &ServiceProcess{p, service, ours}
 }
 
-// Stop ends the process and everything it started: first with SIGTERM, and
-// with SIGKILL when it hangs. It refuses a process that is not ours.
+// Stop ends the process and what it started in its process group: first with SIGTERM, and
+// with SIGKILL when it hangs. A child with its own group lives on: the API
+// starts the worker and the UI that way, and a terminal has one too. Stop
+// refuses a process that is not ours.
 func (p *ServiceProcess) Stop() error {
 	if !p.Ours {
 		return errors.New(p.LeftAlone())
@@ -178,23 +182,23 @@ func (p *ServiceProcess) Stop() error {
 
 // refresh drops the processes that ended from the tree and adds what the
 // others started since. The start time tells a process from a later one with
-// the same number.
+// the same number; it moves a little when the clock is corrected.
 func refresh(tree map[int]process) error {
 	table, err := processTable()
 	if err != nil {
 		return err
 	}
 	for pid, p := range tree {
-		if now, ok := table[pid]; !ok || !now.started.Equal(p.started) {
+		if now, ok := table[pid]; !ok || now.started.Sub(p.started).Abs() > 5*time.Second {
 			delete(tree, pid)
 		}
 	}
 	for grown := true; grown; {
 		grown = false
 		for pid, p := range table {
-			_, parent := tree[p.ppid]
+			parent, ok := tree[p.ppid]
 			_, known := tree[pid]
-			if parent && !known && pid != os.Getpid() {
+			if ok && !known && p.group == parent.group && pid != os.Getpid() {
 				tree[pid] = p
 				grown = true
 			}
