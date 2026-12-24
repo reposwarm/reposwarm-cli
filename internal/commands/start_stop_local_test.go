@@ -182,7 +182,7 @@ func TestStartDoesNotStartASecondWorker(t *testing.T) {
 // The API starts the worker; stopping the API must not end an investigation.
 func TestStopAPILeavesTheWorkerItStarted(t *testing.T) {
 	s := sourceInstall(t)
-	cmd := s.program(".reposwarm/api", "set -m; sh -c '"+runs+"' & echo $! > ../../child.pid; wait")
+	cmd := s.program(".reposwarm/api", ownGroups+"sh -c '"+runs+"' & echo $! > ../../child.pid; wait")
 	s.write(".reposwarm/api", "api.pid", fmt.Sprint(cmd.Process.Pid))
 	data, _ := os.ReadFile(filepath.Join(s.home, "child.pid"))
 	child, err := strconv.Atoi(strings.TrimSpace(string(data)))
