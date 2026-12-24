@@ -191,8 +191,9 @@ Examples:
 			}
 
 			// Apply to config
-			if old := cfg.EffectiveProvider(); config.Provider(provider) != old {
-				cfg.ProviderConfig.SmallModel = config.ModelForProvider(cfg.ProviderConfig.SmallModel, old, config.Provider(provider), nil)
+			oldProvider, oldPins := cfg.EffectiveProvider(), cfg.ProviderConfig.ModelPins
+			if config.Provider(provider) != oldProvider {
+				cfg.ProviderConfig.SmallModel = config.ModelForProvider(cfg.ProviderConfig.SmallModel, oldProvider, config.Provider(provider), nil)
 			}
 			cfg.ProviderConfig.Provider = config.Provider(provider)
 
@@ -294,7 +295,7 @@ Examples:
 				composeDir := getComposeDir(cfgLocal)
 				if composeDir != "" {
 					workerEnvPath := filepath.Join(composeDir, "worker.env")
-					if err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider); err != nil {
+					if err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider, string(oldProvider), oldPins); err != nil {
 						syncErrs = append(syncErrs, fmt.Sprintf("%s: %v", workerEnvPath, err))
 						if !flagJSON {
 							output.F.Warning(fmt.Sprintf("Could not write worker.env: %v", err))
@@ -585,14 +586,16 @@ func newProviderSetCmd() *cobra.Command {
 				cfg.ProviderConfig.ModelPins = nil
 			}
 			pins := cfg.ProviderConfig.ModelPins
-			var droppedPins []string
+			droppedPins := map[string]string{}
+			var droppedNames []string
 			for alias, id := range pins {
 				if !pinFitsProvider(id, config.Provider(provider)) {
 					delete(pins, alias)
-					droppedPins = append(droppedPins, alias+"="+id)
+					droppedPins[alias] = id
+					droppedNames = append(droppedNames, alias+"="+id)
 				}
 			}
-			sort.Strings(droppedPins)
+			sort.Strings(droppedNames)
 
 			// Re-resolve default model for new provider
 			if setModel != "" {
@@ -650,7 +653,7 @@ func newProviderSetCmd() *cobra.Command {
 			if bootstrap.IsDockerInstall(installDir) {
 				composeDir := filepath.Join(installDir, bootstrap.ComposeSubDir)
 				workerEnvPath := filepath.Join(composeDir, "worker.env")
-				if err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider); err != nil {
+				if err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider, string(oldProvider), droppedPins); err != nil {
 					if !flagJSON {
 						output.F.Warning(fmt.Sprintf("Could not write worker.env: %v", err))
 					}
@@ -752,12 +755,12 @@ func newProviderSetCmd() *cobra.Command {
 
 			if !flagJSON {
 				output.Successf("Switched to %s (model: %s)", provider, cfg.DefaultModel)
-				if len(droppedPins) > 0 && !setPinFlag {
+				if len(droppedNames) > 0 && !setPinFlag {
 					next := "Pin again: reposwarm config model pin"
 					if len(pins) > 0 {
 						next = "The other pins were kept." // pinning again would overwrite them
 					}
-					output.F.Warning(fmt.Sprintf("Dropped model pins %s cannot use: %s. %s", provider, strings.Join(droppedPins, ", "), next))
+					output.F.Warning(fmt.Sprintf("Dropped model pins %s cannot use: %s. %s", provider, strings.Join(droppedNames, ", "), next))
 				}
 				if clientErr == nil {
 					output.F.Warning("Restart worker to apply: reposwarm restart worker")
@@ -1088,7 +1091,7 @@ func verifyWrittenWorkerEnv(envPath string, expected map[string]string) (bool, [
 // writeWorkerEnv writes/merges env vars to a worker.env file.
 // Existing vars not in the new map are preserved.
 func writeWorkerEnv(path string, vars map[string]string) error {
-	return writeWorkerEnvForProvider(path, vars, "")
+	return writeWorkerEnvForProvider(path, vars, "", "", nil)
 }
 
 // providerExclusiveVars maps provider-specific env vars that should be removed
@@ -1100,9 +1103,11 @@ var providerExclusiveVars = map[string][]string{
 }
 
 // writeWorkerEnvForProvider writes/merges env vars to a worker.env file.
-// If activeProvider is set, removes exclusive vars from other providers.
-// Existing vars not in the new map and not exclusive to other providers are preserved.
-func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvider string) error {
+// If activeProvider is set, removes exclusive vars from other providers, and
+// the model pins that no longer hold: after a change from oldProvider all of
+// them, otherwise those in droppedPins (alias to model ID).
+// Other existing vars not in the new map are preserved.
+func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvider, oldProvider string, droppedPins map[string]string) error {
 	existing := make(map[string]string)
 
 	// Read existing file if present
@@ -1120,6 +1125,12 @@ func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvid
 
 	// Remove exclusive vars from other providers
 	if activeProvider != "" {
+		// 'config set provider' does not update this file: it can still be
+		// Bedrock's when the config is not.
+		switched := activeProvider != oldProvider ||
+			(activeProvider != "bedrock" && existing["CLAUDE_CODE_USE_BEDROCK"] != "")
+		removeStalePins(existing, switched, droppedPins)
+
 		for prov, exclusiveKeys := range providerExclusiveVars {
 			if prov == activeProvider {
 				continue
@@ -1150,4 +1161,21 @@ func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvid
 	}
 
 	return os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0600)
+}
+
+// removeStalePins deletes the ANTHROPIC_DEFAULT_<ALIAS>_MODEL values: all of
+// them after a change of provider, otherwise only those that still hold a
+// dropped pin. Another value was set by hand and stays.
+func removeStalePins(env map[string]string, switched bool, droppedPins map[string]string) {
+	for key, value := range env {
+		alias, isPin := strings.CutPrefix(key, "ANTHROPIC_DEFAULT_")
+		alias, isModel := strings.CutSuffix(alias, "_MODEL")
+		if !isPin || !isModel {
+			continue
+		}
+		dropped, wasDropped := droppedPins[strings.ToLower(alias)]
+		if switched || (wasDropped && dropped == value) {
+			delete(env, key)
+		}
+	}
 }
