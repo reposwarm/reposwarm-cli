@@ -313,7 +313,7 @@ reposwarm config provider setup \
 #### Provider Management
 
 ```bash
-# Quick-switch provider (keeps other settings; a change of provider drops the model pins)
+# Quick-switch provider (keeps other settings; a change of provider drops the model pins, the same provider only those it cannot use)
 reposwarm config provider set bedrock
 reposwarm config provider set anthropic --check
 
