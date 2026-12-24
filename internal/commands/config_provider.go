@@ -196,6 +196,7 @@ Examples:
 
 			// Apply to config
 			oldProvider := cfg.EffectiveProvider()
+			savedAuth, chosenAuth := cfg.ProviderConfig.BedrockAuth, config.BedrockAuthMethod(authMethod)
 			if config.Provider(provider) != oldProvider {
 				cfg.ProviderConfig.SmallModel = config.ModelForProvider(cfg.ProviderConfig.SmallModel, oldProvider, config.Provider(provider), nil)
 			}
@@ -295,8 +296,30 @@ Examples:
 			workerRestarted := false
 			var syncErrs []string // worker env values that were not written
 
-			// For Docker Compose installs, write worker env to worker.env file
 			cfgLocal, cfgErr := config.Load()
+			dockerDir := "" // stays empty without Docker
+			if cfgErr == nil && isLocalInstall(cfgLocal) {
+				dockerDir = getComposeDir(cfgLocal)
+			}
+
+			// The old auth method's credentials go before the new ones are written
+			var oldCredentials []string // those still there
+			if config.Provider(provider) == config.ProviderBedrock {
+				given := map[string]string{} // the credentials the user gave now
+				for _, key := range bedrockCredentialKeys[chosenAuth] {
+					if value, ok := workerVars[key]; ok {
+						given[key] = value
+					}
+				}
+				oldCredentials = dropOldCredentials(dockerDir, client, savedAuth, chosenAuth, given)
+				if clientErr == nil {
+					for _, key := range oldCredentials {
+						syncErrs = append(syncErrs, key+": the old value was not removed")
+					}
+				}
+			}
+
+			// For Docker Compose installs, write worker env to worker.env file
 			if cfgErr == nil && isLocalInstall(cfgLocal) {
 				composeDir := getComposeDir(cfgLocal)
 				if composeDir != "" {
@@ -308,6 +331,9 @@ Examples:
 						}
 					} else if !flagJSON {
 						output.F.Success(fmt.Sprintf("Worker env vars written to %s", workerEnvPath))
+					}
+					if config.Provider(provider) == config.ProviderBedrock {
+						checkBedrockCredentials(composeDir, cfg.ProviderConfig.BedrockAuth)
 					}
 
 					// Auto-restart worker to pick up new env
@@ -444,7 +470,7 @@ Examples:
 			if len(syncErrs) > 0 {
 				sort.Strings(syncErrs)
 				syncErr = fmt.Errorf("worker env not updated (%d of %d values failed: %s); local config was saved but the worker was not fully updated. Retry: %s",
-					len(syncErrs), len(workerVars), strings.Join(syncErrs, "; "), setupRetryCommand(cmd))
+					len(syncErrs), len(workerVars)+len(oldCredentials), strings.Join(syncErrs, "; "), setupRetryCommand(cmd))
 			}
 
 			if flagJSON {
@@ -575,6 +601,7 @@ func newProviderSetCmd() *cobra.Command {
 			cfg.ProviderConfig.Provider = config.Provider(provider)
 
 			// Apply optional flags
+			savedAuth, chosenAuth := cfg.ProviderConfig.BedrockAuth, config.BedrockAuthMethod("")
 			if setRegion != "" {
 				cfg.ProviderConfig.AWSRegion = setRegion
 			}
@@ -583,7 +610,7 @@ func newProviderSetCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				cfg.ProviderConfig.BedrockAuth = auth
+				cfg.ProviderConfig.BedrockAuth, chosenAuth = auth, auth
 			}
 
 			// Pins hold the old provider's model IDs: a switch drops them, and
@@ -654,8 +681,17 @@ func newProviderSetCmd() *cobra.Command {
 				workerVars["GITHUB_TOKEN"] = setGitToken
 			}
 
-			// Write to worker.env file for Docker installs (offline fallback)
 			installDir := cfg.EffectiveInstallDir()
+			dockerDir := "" // stays empty without Docker
+			if bootstrap.IsDockerInstall(installDir) {
+				dockerDir = filepath.Join(installDir, bootstrap.ComposeSubDir)
+			}
+
+			// The old auth method's credentials go before the new values are written
+			apiClient, _ := getClient()
+			dropOldCredentials(dockerDir, apiClient, savedAuth, chosenAuth, nil)
+
+			// Write to worker.env file for Docker installs (offline fallback)
 			if bootstrap.IsDockerInstall(installDir) {
 				composeDir := filepath.Join(installDir, bootstrap.ComposeSubDir)
 				workerEnvPath := filepath.Join(composeDir, "worker.env")
@@ -675,6 +711,9 @@ func newProviderSetCmd() *cobra.Command {
 					if !flagJSON {
 						output.F.Success(fmt.Sprintf("Worker env vars written to %s", workerEnvPath))
 					}
+				}
+				if config.Provider(provider) == config.ProviderBedrock {
+					checkBedrockCredentials(composeDir, cfg.ProviderConfig.BedrockAuth)
 				}
 			} else if !setPinFlag {
 				// The API may hold a pin set by hand: only pinning sends pins.

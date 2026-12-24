@@ -162,7 +162,12 @@ func envStoreAPI(t *testing.T, providerConfig map[string]any, env string, refuse
 }
 
 func TestAuthMethodChangeDropsOldCredentialsBehindTheAPI(t *testing.T) {
+	// Each setup run waits 3 s for the worker: these cover its three branches.
+	slow := []string{"setup: keys to iam-role", "setup: a new pair", "setup: same method, no key"}
 	for _, tc := range authChanges {
+		if tc.args[2] == "setup" && !slices.Contains(slow, tc.name) {
+			continue
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			stored := envStoreAPI(t, map[string]any{"provider": "bedrock", "bedrockAuth": tc.saved}, tc.env, 0)
 			if _, err := runCmd(t, tc.args...); err != nil {

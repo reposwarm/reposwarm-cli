@@ -8,8 +8,8 @@ import (
 	"strings"
 )
 
-// awsContainerDir is where the worker image's user (app) reads ~/.aws.
-const awsContainerDir = "/home/app/.aws"
+// AWSContainerDir is where the worker image's user (app) reads ~/.aws.
+const AWSContainerDir = "/home/app/.aws"
 
 // hostAWSDir returns ~/.aws when it exists, else "".
 func hostAWSDir() string {
@@ -283,7 +283,7 @@ func awsMountItem(indent, awsDir string) []string {
 	return []string{
 		indent + "- type: bind",
 		indent + `  source: "` + src + `"`,
-		indent + "  target: " + awsContainerDir,
+		indent + "  target: " + AWSContainerDir,
 		indent + "  read_only: true",
 	}
 }
