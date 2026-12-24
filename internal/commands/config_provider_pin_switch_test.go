@@ -191,6 +191,8 @@ func TestProviderSetDropsPinsTheProviderCannotUse(t *testing.T) {
 	}{
 		{"an Anthropic ID on bedrock", "bedrock", "claude-sonnet-5-5", "us.anthropic.claude-opus-4-6-v1"},
 		{"a Bedrock ID on anthropic", "anthropic", "us.anthropic.claude-sonnet-5-5", "claude-opus-4-6"},
+		{"another region's Bedrock ID on anthropic", "anthropic", "eu.anthropic.claude-sonnet-5-5", "claude-opus-4-6"},
+		{"a Bedrock ARN on anthropic", "anthropic", "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc", "claude-opus-4-6"},
 		{"a retired model", "bedrock", "us.anthropic.claude-3-5-haiku-20241022-v1:0", "us.anthropic.claude-opus-4-6-v1"},
 		{"a retired model on litellm", "litellm", "claude-3-5-haiku-20241022", "my-proxy-model"},
 	}
