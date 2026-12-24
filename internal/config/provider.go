@@ -149,6 +149,9 @@ func ResolveModel(alias string, provider Provider, pins map[string]string) strin
 // is the ID a known alias has on the provider `from`. Any other model (a
 // custom ID, an ARN) is returned as it is.
 func ModelForProvider(model string, from, to Provider, pins map[string]string) string {
+	if model == "" {
+		return "" // must not match an alias that `from` has no ID for
+	}
 	// By name: when two aliases share an ID, the same one wins every time.
 	aliases := KnownAliases()
 	slices.SortFunc(aliases, func(a, b ModelAlias) int { return strings.Compare(a.Alias, b.Alias) })
