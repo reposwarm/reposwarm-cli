@@ -13,19 +13,25 @@ import (
 // variable, ANTHROPIC_API_KEY. It is a proxy key while ANTHROPIC_BASE_URL is
 // set: once that URL is gone, the worker would send it to Anthropic.
 
-// holdsProxyKey reports whether ANTHROPIC_API_KEY in a worker.env is the key
-// of a LiteLLM proxy: it is the saved proxy key, or it sits next to the URL of
-// one. A URL counts when the provider was litellm, or when it is the saved
-// one ('config set provider' changes only the config). Any other URL and key
-// were set by hand for something else.
-func holdsProxyKey(env map[string]string, oldProvider string) bool {
-	key, url := strings.Trim(env["ANTHROPIC_API_KEY"], `"'`), strings.Trim(env["ANTHROPIC_BASE_URL"], `"'`)
-	if key == "" {
-		return false
-	}
-	saved := savedProviderConfig()
-	return key == saved.ProxyKey ||
-		(url != "" && (oldProvider == string(config.ProviderLiteLLM) || url == saved.ProxyURL))
+// holdsProxyKey reports whether ANTHROPIC_API_KEY in a worker.env is the saved
+// key of the LiteLLM proxy.
+func holdsProxyKey(env map[string]string) bool {
+	key := unquoted(env["ANTHROPIC_API_KEY"])
+	return key != "" && key == savedProviderConfig().ProxyKey
+}
+
+// holdsUnknownKey reports whether another key sits next to a base URL. It can
+// be a newer key of that proxy, or the user's Anthropic key.
+func holdsUnknownKey(env map[string]string) bool {
+	return unquoted(env["ANTHROPIC_API_KEY"]) != "" && unquoted(env["ANTHROPIC_BASE_URL"]) != "" && !holdsProxyKey(env)
+}
+
+func unquoted(value string) string { return strings.Trim(value, `"'`) }
+
+func sayUnknownKeyStays() {
+	say("warning", "The worker still uses the URL in ANTHROPIC_BASE_URL. The CLI cannot tell whether ANTHROPIC_API_KEY belongs to it or is your Anthropic key, so both stay. To use Anthropic, set your Anthropic key if it is not that one yet, remove the URL, then restart the worker:")
+	say("note", "  "+setAnthropicKeyCommand)
+	say("note", "  reposwarm config worker-env unset ANTHROPIC_BASE_URL")
 }
 
 const (

@@ -234,9 +234,7 @@ Examples:
 				if apiKey != "" && apiKey == cfg.ProviderConfig.ProxyKey {
 					return fmt.Errorf("this key is saved as the LiteLLM proxy key, so it is not used for Anthropic; if it is your Anthropic key too, first run: %s", clearProxyKeyCommand)
 				}
-				if apiKey != "" {
-					cfg.ProviderConfig.APIKey = apiKey
-				}
+				cfg.ProviderConfig.APIKey = apiKey
 
 			case config.ProviderLiteLLM:
 				cfg.ProviderConfig.ProxyURL = proxyURL
@@ -1166,7 +1164,9 @@ func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvid
 	existing := readEnvLines(path)
 	removed := map[string]string{}
 	changed := activeProvider != oldProvider || activeProvider != providerInFile(existing)
-	hadProxyKey := activeProvider == string(config.ProviderAnthropic) && holdsProxyKey(existing, oldProvider)
+	toAnthropic := activeProvider == string(config.ProviderAnthropic)
+	hadProxyKey := toAnthropic && holdsProxyKey(existing)
+	keepsURL := toAnthropic && vars["ANTHROPIC_API_KEY"] == "" && holdsUnknownKey(existing)
 	if hadProxyKey {
 		if existing["ANTHROPIC_API_KEY"] != vars["ANTHROPIC_API_KEY"] {
 			removed["ANTHROPIC_API_KEY"] = existing["ANTHROPIC_API_KEY"]
@@ -1186,7 +1186,7 @@ func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvid
 					if changed && ok && value != newValue {
 						removed[key] = value
 					}
-				} else if ok && prov != activeProvider {
+				} else if ok && prov != activeProvider && !(keepsURL && key == "ANTHROPIC_BASE_URL") {
 					removed[key] = value
 					delete(existing, key)
 				}
@@ -1216,6 +1216,9 @@ func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvid
 	sayRemovedKeys(removed, activeProvider)
 	if hadProxyKey && vars["ANTHROPIC_API_KEY"] == "" {
 		sayAnthropicKeyNeeded()
+	}
+	if keepsURL {
+		sayUnknownKeyStays()
 	}
 	return nil
 }
