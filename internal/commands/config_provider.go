@@ -118,7 +118,8 @@ Examples:
 				switch config.Provider(provider) {
 				case config.ProviderBedrock:
 					if region == "" {
-						region = promptString(reader, "AWS Region", "us-east-1")
+						// Enter keeps the saved region, see below
+						region = promptString(reader, "AWS Region ["+orDefault(cfg.ProviderConfig.AWSRegion, "us-east-1")+"]", "")
 					}
 
 					// Ask for auth method. Enter keeps the saved one, with its
@@ -216,11 +217,12 @@ Examples:
 				cfg.ProviderConfig.SmallModel = config.ModelForProvider(cfg.ProviderConfig.SmallModel, oldProvider, config.Provider(provider), nil)
 			}
 			cfg.ProviderConfig.Provider = config.Provider(provider)
+			regionNamed := region != "" // by flag or typed at the prompt
 
 			switch config.Provider(provider) {
 			case config.ProviderBedrock:
 				if region == "" {
-					region = "us-east-1"
+					region = orDefault(cfg.ProviderConfig.AWSRegion, "us-east-1")
 				}
 				cfg.ProviderConfig.AWSRegion = region
 
@@ -344,6 +346,13 @@ Examples:
 			if cfgErr == nil && isLocalInstall(cfgLocal) {
 				composeDir := getComposeDir(cfgLocal)
 				if composeDir != "" {
+					if config.Provider(provider) == config.ProviderBedrock {
+						if regionNamed {
+							writeComposeVar(composeDir, "AWS_REGION", region)
+						} else {
+							sayOtherRegion(composeDir, region)
+						}
+					}
 					workerEnvPath := filepath.Join(composeDir, "worker.env")
 					err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider, string(oldProvider), droppedPins)
 					if err != nil {
@@ -722,6 +731,13 @@ func newProviderSetCmd() *cobra.Command {
 			if bootstrap.IsDockerInstall(installDir) {
 				composeDir := filepath.Join(installDir, bootstrap.ComposeSubDir)
 				workerEnvPath := filepath.Join(composeDir, "worker.env")
+				if config.Provider(provider) == config.ProviderBedrock {
+					if setRegion != "" {
+						writeComposeVar(composeDir, "AWS_REGION", setRegion)
+					} else {
+						sayOtherRegion(composeDir, workerVars["AWS_REGION"])
+					}
+				}
 				if !setPinFlag {
 					// A pin line that is already there may be set by hand.
 					for key := range readEnvLines(workerEnvPath) {
@@ -858,7 +874,7 @@ func newProviderSetCmd() *cobra.Command {
 					}
 					output.F.Warning(fmt.Sprintf("Dropped model pins %s cannot use: %s. %s", provider, strings.Join(droppedNames, ", "), next))
 				}
-				if clientErr == nil {
+				if clientErr == nil || bootstrap.IsDockerInstall(installDir) {
 					output.F.Warning("Restart worker to apply: reposwarm restart worker")
 				}
 			}

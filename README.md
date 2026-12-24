@@ -804,7 +804,7 @@ These are set automatically by `config provider setup` — you normally don't ne
 | Variable | When | Description |
 |----------|------|-------------|
 | `CLAUDE_CODE_USE_BEDROCK` | Bedrock | Set to `1` to enable Bedrock mode |
-| `AWS_REGION` | Bedrock | Required (Bedrock doesn't read `.aws/config`) |
+| `AWS_REGION` | Bedrock | Required (Bedrock doesn't read `.aws/config`). In a Docker install the containers take it from `temporal/.env`. A region you name (`--region`, the wizard, or `config worker-env set AWS_REGION`) is written there too; a command without one leaves that file alone. An `AWS_REGION` in the shell that starts them wins. The API container gets a new region after `reposwarm restart api` |
 | `ANTHROPIC_MODEL` | All | Primary model ID |
 | `ANTHROPIC_SMALL_FAST_MODEL` | All | Fast/cheap model for triage |
 | `ANTHROPIC_BASE_URL` | LiteLLM | Proxy endpoint URL |
