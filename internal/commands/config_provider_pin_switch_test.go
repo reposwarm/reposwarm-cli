@@ -271,8 +271,12 @@ func TestProviderSetSameProviderKeepsTheChosenModel(t *testing.T) {
 					t.Fatalf("%v: %v", step, err)
 				}
 			}
-			if got := loadTestConfig(t).DefaultModel; got != tc.wantModel {
-				t.Errorf("saved defaultModel = %q, want %q", got, tc.wantModel)
+			cfg := loadTestConfig(t)
+			if cfg.DefaultModel != tc.wantModel {
+				t.Errorf("saved defaultModel = %q, want %q", cfg.DefaultModel, tc.wantModel)
+			}
+			if !cfg.ModelChosen {
+				t.Error("the model no longer counts as the user's choice")
 			}
 		})
 	}
@@ -324,6 +328,9 @@ func TestProviderSetAdvisesToPinAgainOnlyWithNoPinLeft(t *testing.T) {
 			}
 			if got := strings.Contains(out, "reposwarm config model pin"); got != tc.wantAdvice {
 				t.Errorf("advice to pin again = %v, want %v:\n%s", got, tc.wantAdvice, out)
+			}
+			if got := strings.Contains(out, "The other pins were kept."); got == tc.wantAdvice {
+				t.Errorf("says that other pins were kept = %v, want %v:\n%s", got, !tc.wantAdvice, out)
 			}
 		})
 	}
