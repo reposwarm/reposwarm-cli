@@ -1,0 +1,221 @@
+package bootstrap
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// SourceServices are the services that the first releases ran as processes on
+// the host, each in its own folder with a .pid file. Docker runs them now.
+var SourceServices = []string{"api", "worker", "ui"}
+
+// serviceCommand is what the command of each service looks like.
+var serviceCommand = map[string]*regexp.Regexp{
+	"api":    regexp.MustCompile(`\b(npm|node)\b`),
+	"ui":     regexp.MustCompile(`\b(npm|node|next)\b`),
+	"worker": regexp.MustCompile(`(?i)python`),
+}
+
+// process is one row of the process table.
+type process struct {
+	pid, ppid int
+	started   time.Time
+	args      string
+}
+
+// ServiceProcess is the live process that has the number in a .pid file.
+type ServiceProcess struct {
+	process
+	Service string
+	Ours    bool // false: another program, or it cannot be told
+}
+
+// String names the process for a person: number and command.
+func (p process) String() string {
+	args := []rune(p.args)
+	if len(args) == 0 {
+		return fmt.Sprintf("process %d", p.pid)
+	}
+	if len(args) > 80 {
+		args = append(args[:80], '…')
+	}
+	return fmt.Sprintf("process %d (%s)", p.pid, string(args))
+}
+
+// LeftAlone says that a process was not stopped, and how to stop it.
+func (p ServiceProcess) LeftAlone() string {
+	return fmt.Sprintf("%s has the number in %s.pid but cannot be told to be RepoSwarm's %s, so it is left alone. If it is yours to stop: kill %d",
+		p.process, p.Service, p.Service, p.pid)
+}
+
+// processTable returns the live processes by number.
+func processTable() (map[int]process, error) {
+	cmd := exec.Command("ps", "-A", "-ww", "-o", "pid=,ppid=,stat=,lstart=,args=")
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "TZ=UTC")
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("listing processes: %w", err)
+	}
+	table := map[int]process{}
+	for _, line := range strings.Split(string(out), "\n") {
+		// 12 1 Ss Thu Dec 24 08:57:00 2026 npm start
+		f := strings.Fields(line)
+		if len(f) < 8 || strings.HasPrefix(f[2], "Z") { // Z: ended, not yet collected
+			continue
+		}
+		pid, _ := strconv.Atoi(f[0])
+		ppid, _ := strconv.Atoi(f[1])
+		started, err := time.Parse("Jan 2 15:04:05 2006", strings.Join(f[4:8], " "))
+		if err != nil {
+			return nil, fmt.Errorf("listing processes: %w", err)
+		}
+		table[pid] = process{pid, ppid, started, strings.Join(f[8:], " ")}
+	}
+	return table, nil
+}
+
+// workingDir returns the folder a process runs in, or "" when it cannot be read.
+func workingDir(pid int) string {
+	if runtime.GOOS == "linux" {
+		dir, _ := os.Readlink(fmt.Sprintf("/proc/%d/cwd", pid))
+		return dir
+	}
+	out, _ := exec.Command("lsof", "-a", "-p", strconv.Itoa(pid), "-d", "cwd", "-Fn").Output()
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(line, "n") {
+			return line[1:]
+		}
+	}
+	return ""
+}
+
+// runsIn tells whether a process looks like the service and runs in its folder.
+func (p process) runsIn(installDir, service string) bool {
+	if !serviceCommand[service].MatchString(p.args) {
+		return false
+	}
+	dir, err := os.Stat(workingDir(p.pid))
+	own, ownErr := os.Stat(filepath.Join(installDir, service))
+	return err == nil && ownErr == nil && os.SameFile(dir, own)
+}
+
+// FindService returns the live process that has the number in the service's
+// .pid file, or nil. The system gives the number of an ended process to
+// another program later, so the process is ours only when it looks like the
+// service, runs in its folder and began before the file was written.
+func FindService(installDir, service string) *ServiceProcess {
+	path := filepath.Join(installDir, service, service+".pid")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 1 {
+		return nil
+	}
+	table, err := processTable()
+	if err != nil {
+		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+			return nil
+		}
+		return &ServiceProcess{process{pid: pid}, service, false}
+	}
+	p, live := table[pid]
+	if !live {
+		return nil
+	}
+	info, err := os.Stat(path)
+	// A minute of slack: the clock can have been corrected since.
+	ours := err == nil && p.started.Before(info.ModTime().Add(time.Minute)) && p.runsIn(installDir, service)
+	return &ServiceProcess{p, service, ours}
+}
+
+// Stop ends the process and everything it started: first with SIGTERM, and
+// with SIGKILL when it hangs. It refuses a process that is not ours.
+func (p *ServiceProcess) Stop() error {
+	if !p.Ours {
+		return errors.New(p.LeftAlone())
+	}
+	table, err := processTable()
+	if err != nil {
+		return err
+	}
+	tree := []process{p.process}
+	for i := 0; i < len(tree); i++ { // tree grows while it is walked
+		for _, child := range table {
+			if child.ppid == tree[i].pid && child.pid != os.Getpid() {
+				tree = append(tree, child)
+			}
+		}
+	}
+	// npm does not always pass a signal on, so each process gets its own.
+	for _, try := range []struct {
+		signal syscall.Signal
+		wait   time.Duration
+	}{{syscall.SIGTERM, 10 * time.Second}, {syscall.SIGKILL, 3 * time.Second}} {
+		if tree, err = stillLive(tree); err != nil {
+			return err
+		}
+		for _, q := range tree {
+			_ = syscall.Kill(q.pid, try.signal)
+		}
+		for end := time.Now().Add(try.wait); len(tree) > 0 && time.Now().Before(end); {
+			time.Sleep(100 * time.Millisecond)
+			if tree, err = stillLive(tree); err != nil {
+				return err
+			}
+		}
+	}
+	if len(tree) > 0 {
+		return fmt.Errorf("the %s did not stop: %s. Stop it with: kill -9 %d", p.Service, tree[0], tree[0].pid)
+	}
+	return nil
+}
+
+// stillLive returns the processes that still run. The start time tells a
+// process from a later one with the same number.
+func stillLive(old []process) ([]process, error) {
+	table, err := processTable()
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(old), func(p process) bool {
+		now, ok := table[p.pid]
+		return !ok || !now.started.Equal(p.started)
+	}), nil
+}
+
+// Strays names the processes that look like the service and run in its folder
+// but are not in its .pid file: an earlier stop can have left them, or a
+// person started them by hand. They are for the person to stop.
+func Strays(installDir, service string) []string {
+	table, err := processTable()
+	if err != nil {
+		return nil
+	}
+	started := FindService(installDir, service)
+	var strays []string
+	for _, p := range table {
+		// Its children have its folder too.
+		inTree := false
+		for q, ok := p, started != nil; ok && !inTree && q.pid > 1; q, ok = table[q.ppid] {
+			inTree = q.pid == started.pid
+		}
+		if !inTree && p.runsIn(installDir, service) {
+			strays = append(strays, fmt.Sprintf("%s runs in %s but was not started by reposwarm, or was left by an earlier stop. If it is yours to stop: kill %d",
+				p, filepath.Join(installDir, service), p.pid))
+		}
+	}
+	slices.Sort(strays)
+	return strays
+}
