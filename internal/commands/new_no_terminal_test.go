@@ -107,8 +107,59 @@ func TestNewLocalWithoutATerminalKeepsTheProvider(t *testing.T) {
 			if strings.Contains(string(workerEnv), "ARCH_HUB") || strings.Contains(string(workerEnv), "ANTHROPIC") {
 				t.Errorf("provider or git settings were written with nobody to answer:\n%s", workerEnv)
 			}
-			if !strings.Contains(out, "reposwarm config provider setup") {
-				t.Errorf("the output does not say how to configure the provider later:\n%s", out)
+			if !strings.Contains(out, "The saved provider was kept: bedrock") {
+				t.Errorf("the output does not say that the saved provider was kept:\n%s", out)
+			}
+		})
+	}
+}
+
+// With no provider saved, `new --local` says so. The command it names must
+// work where it is printed: without a terminal that takes --provider.
+func TestNewLocalSaysHowToSetTheProvider(t *testing.T) {
+	const (
+		notSet      = "No provider was set"
+		withFlag    = "reposwarm config provider setup --provider "
+		interactive = "Skipped. Configure later: reposwarm config provider setup\n"
+	)
+	tests := []struct {
+		name     string
+		terminal bool
+		want     []string
+		wantNot  []string
+	}{
+		{"no terminal", false, []string{notSet, withFlag}, []string{interactive}},
+		{"a no at a terminal", true, []string{interactive}, []string{notSet, withFlag}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("ANTHROPIC_API_KEY", "")
+			t.Setenv("REPOSWARM_API_TOKEN", "")
+			fakeHTTP(t, func(*http.Request) int { return 200 })
+			stubDocker(t)
+			stdinFrom(t, "")
+			if tc.terminal {
+				atATerminal(t)
+			}
+
+			out, err := runCmd(t, "new", "--local", "--dir", filepath.Join(t.TempDir(), "install"))
+			if err != nil {
+				t.Fatalf("new --local: %v\n%s", err, out)
+			}
+
+			for _, text := range tc.want {
+				if !strings.Contains(out, text) {
+					t.Errorf("the output lacks %q:\n%s", text, out)
+				}
+			}
+			for _, text := range tc.wantNot {
+				if strings.Contains(out, text) {
+					t.Errorf("the output has %q:\n%s", text, out)
+				}
+			}
+			if got := loadTestConfig(t).ProviderConfig.Provider; got != "" {
+				t.Errorf("saved provider = %q, want none", got)
 			}
 		})
 	}
