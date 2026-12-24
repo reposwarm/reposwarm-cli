@@ -229,7 +229,7 @@ func setupDocker(installDir string, cfg *Config, token string, printer Printer, 
 		result.Steps = append(result.Steps, LocalStepResult{"old-install", "ok", msg})
 	}
 
-	if err := writeLocalStackFiles(temporalDir, bind, cfg, token, os.Getenv, hostAWSDir(), printer, log); err != nil {
+	if err := writeLocalStackFiles(temporalDir, bind, cfg, token, os.Getenv, hostAWSDir(), printer, log, result); err != nil {
 		return err
 	}
 
@@ -295,7 +295,7 @@ func checkStackSettings(cfg *Config) (string, error) {
 // only: token, ports, region; never a credential) and, when the shell has
 // real AWS credentials, worker.env. ~/.aws (awsDir) is mounted into the
 // worker only when its identity needs it and cfg.MountAWSDir is not "off".
-func writeLocalStackFiles(temporalDir, bind string, cfg *Config, token string, getenv func(string) string, awsDir string, printer Printer, log *InstallLog) error {
+func writeLocalStackFiles(temporalDir, bind string, cfg *Config, token string, getenv func(string) string, awsDir string, printer Printer, log *InstallLog, result *LocalSetupResult) error {
 	if !config.BindAddressIsLocalOnly(bind) {
 		printer.Warning(config.OpenBindWarning(bind))
 		log.Warning("bindAddress " + bind + " publishes the API and web page beyond this machine")
@@ -368,6 +368,7 @@ func writeLocalStackFiles(temporalDir, bind string, cfg *Config, token string, g
 			msg := "The old .env has lines of yours. It was kept as " + backup
 			printer.Success(msg)
 			log.Success(msg)
+			result.Steps = append(result.Steps, LocalStepResult{"old-env", "ok", msg})
 		}
 	}
 	if err := writeFileAtomic(envPath, []byte(strings.Join(envVars, "\n")+"\n"), 0600); err != nil {

@@ -555,7 +555,7 @@ func TestWriteLocalStackFiles_FreshInstall(t *testing.T) {
 			p := &recPrinter{}
 			log := NewInstallLog(dir)
 			defer log.Close()
-			err := writeLocalStackFiles(tdir, "127.0.0.1", &Config{APIPort: "3000", UIPort: "3001", MountAWSDir: c.mode}, "tok123", func(k string) string { return c.shell[k] }, awsDir, p, log)
+			err := writeLocalStackFiles(tdir, "127.0.0.1", &Config{APIPort: "3000", UIPort: "3001", MountAWSDir: c.mode}, "tok123", func(k string) string { return c.shell[k] }, awsDir, p, log, &LocalSetupResult{})
 			if err != nil {
 				t.Fatal(err)
 			}
