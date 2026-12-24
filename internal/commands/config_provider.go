@@ -200,10 +200,12 @@ Examples:
 				cfg.ProviderConfig.SmallModel = config.ModelForProvider(cfg.ProviderConfig.SmallModel, oldProvider, config.Provider(provider), nil)
 			}
 			cfg.ProviderConfig.Provider = config.Provider(provider)
+			regionChosen := false
 
 			switch config.Provider(provider) {
 			case config.ProviderBedrock:
-				if region == "" {
+				regionChosen = region != ""
+				if !regionChosen {
 					region = "us-east-1"
 				}
 				cfg.ProviderConfig.AWSRegion = region
@@ -301,6 +303,7 @@ Examples:
 				composeDir := getComposeDir(cfgLocal)
 				if composeDir != "" {
 					workerEnvPath := filepath.Join(composeDir, "worker.env")
+					regionBefore := readEnvLines(workerEnvPath)["AWS_REGION"]
 					if err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider, string(oldProvider), droppedPins); err != nil {
 						syncErrs = append(syncErrs, fmt.Sprintf("%s: %v", workerEnvPath, err))
 						if !flagJSON {
@@ -308,6 +311,9 @@ Examples:
 						}
 					} else if !flagJSON {
 						output.F.Success(fmt.Sprintf("Worker env vars written to %s", workerEnvPath))
+					}
+					if newRegion, ok := workerVars["AWS_REGION"]; ok {
+						syncComposeVar(composeDir, "AWS_REGION", regionBefore, newRegion, regionChosen)
 					}
 
 					// Auto-restart worker to pick up new env
@@ -659,6 +665,7 @@ func newProviderSetCmd() *cobra.Command {
 			if bootstrap.IsDockerInstall(installDir) {
 				composeDir := filepath.Join(installDir, bootstrap.ComposeSubDir)
 				workerEnvPath := filepath.Join(composeDir, "worker.env")
+				regionBefore := readEnvLines(workerEnvPath)["AWS_REGION"]
 				if !setPinFlag {
 					// A pin line that is already there may be set by hand.
 					for key := range readEnvLines(workerEnvPath) {
@@ -675,6 +682,9 @@ func newProviderSetCmd() *cobra.Command {
 					if !flagJSON {
 						output.F.Success(fmt.Sprintf("Worker env vars written to %s", workerEnvPath))
 					}
+				}
+				if newRegion, ok := workerVars["AWS_REGION"]; ok {
+					syncComposeVar(composeDir, "AWS_REGION", regionBefore, newRegion, setRegion != "")
 				}
 			} else if !setPinFlag {
 				// The API may hold a pin set by hand: only pinning sends pins.

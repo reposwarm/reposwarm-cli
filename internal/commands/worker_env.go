@@ -214,11 +214,13 @@ func newWorkerEnvSetCmd() *cobra.Command {
 				if envVars == nil {
 					envVars = make(map[string]string)
 				}
+				before := readEnvLines(envPath)[key]
 				envVars[key] = value
 
 				if err := writeWorkerEnvMap(envPath, envVars); err != nil {
 					return fmt.Errorf("writing worker.env: %w", err)
 				}
+				syncComposeVar(filepath.Dir(envPath), key, before, value, true)
 
 				// Also try to sync via API (best-effort, don't fail if it errors)
 				if client, clientErr := getClient(); clientErr == nil {
@@ -271,6 +273,9 @@ func newWorkerEnvSetCmd() *cobra.Command {
 					EnvFile string `json:"envFile"`
 				}
 				if err := client.Put(ctx(), "/workers/worker-1/env/"+api.PathSegment(key), body, &resp); err == nil {
+					if cfg, cfgErr := config.Load(); cfgErr == nil {
+						syncComposeVar(filepath.Join(cfg.EffectiveInstallDir(), bootstrap.ComposeSubDir), key, "", value, true)
+					}
 					if flagJSON {
 						return output.JSON(map[string]any{
 							"key": resp.Key, "value": resp.Value,
@@ -320,8 +325,10 @@ func newWorkerEnvUnsetCmd() *cobra.Command {
 					if ep := workerEnvFilePath(); ep != "" {
 						cfg, _ := config.Load()
 						if envVars, fErr := bootstrap.ReadWorkerEnvFile(cfg.EffectiveInstallDir()); fErr == nil {
+							before := readEnvLines(ep)[key]
 							delete(envVars, key)
 							_ = writeWorkerEnvMap(ep, envVars)
+							syncComposeVar(filepath.Dir(ep), key, before, "", false)
 						}
 					}
 					if flagJSON {
@@ -348,11 +355,13 @@ func newWorkerEnvUnsetCmd() *cobra.Command {
 			if envVars == nil {
 				envVars = make(map[string]string)
 			}
+			before := readEnvLines(envPath)[key]
 			delete(envVars, key)
 
 			if err := writeWorkerEnvMap(envPath, envVars); err != nil {
 				return fmt.Errorf("writing worker.env: %w", err)
 			}
+			syncComposeVar(filepath.Dir(envPath), key, before, "", false)
 
 			if flagJSON {
 				return output.JSON(map[string]any{"key": key, "removed": true, "source": "file"})

@@ -151,6 +151,24 @@ func TestRegionOutputSaysWhatIsLeftToDo(t *testing.T) {
 	})
 }
 
+// A fresh install can have no worker.env: 'worker-env set' then goes to the API.
+func TestRegionReachesTheContainersWithoutAWorkerEnv(t *testing.T) {
+	workerEnvAPI(t)
+	composeDir := filepath.Join(loadTestConfig(t).InstallDir, "temporal")
+	if err := os.MkdirAll(composeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(composeDir, "docker-compose.yml"), []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runCmd(t, "config", "worker-env", "set", "AWS_REGION", "eu-west-1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readEnvLines(filepath.Join(composeDir, ".env"))["AWS_REGION"]; got != "eu-west-1" {
+		t.Errorf("AWS_REGION in temporal/.env = %q, want eu-west-1", got)
+	}
+}
+
 // Without Docker nothing reads temporal/.env.
 func TestRegionWithoutDockerWritesNoDotEnv(t *testing.T) {
 	workerEnvAPI(t)
