@@ -64,6 +64,10 @@ func TestRegionReachesTheContainers(t *testing.T) {
 		// The same region in both files does not mean that the CLI chose it.
 		{"no region saved: one in both files stays", "", "AWS_REGION=eu-west-1\n", "AWS_REGION=eu-west-1\n", [][]string{append(set, "--model", "opus")}, "eu-west-1"},
 		{"setup --region, then setup without", "", "", "", [][]string{append(setup, "--region", "eu-west-1"), append(setup, "--model", "opus")}, "eu-west-1"},
+		{"setup --region us-east-1 is a choice", "", "", "AWS_REGION=us-east-2\n", [][]string{append(setup, "--region", "us-east-1")}, "us-east-1"},
+		// 'setup' saves us-east-1 when no region is named, so that one is no choice.
+		{"only the default is saved", "us-east-1", "AWS_REGION=eu-west-1\n", "AWS_REGION=eu-west-1\n", [][]string{append(set, "--model", "opus")}, "eu-west-1"},
+		{"a saved region, another one in .env", "eu-west-1", "AWS_REGION=eu-west-1\n", "AWS_REGION=us-east-2\n", [][]string{set}, "us-east-2"},
 		{"another provider changes nothing", "eu-west-1", "AWS_REGION=eu-west-1\n", "AWS_REGION=eu-west-1\n",
 			[][]string{{"config", "provider", "set", "anthropic", "--region", "us-west-2"}}, "eu-west-1"},
 		{"worker-env unset", "", "A=b\n", "", [][]string{
@@ -138,7 +142,7 @@ func TestRegionOutputSaysWhatIsLeftToDo(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(out, "us-east-2") || !strings.Contains(out, "--region us-east-1") {
+		if !strings.Contains(out, "us-east-2") || !strings.Contains(out, "--region us-east-1") || strings.Contains(out, restartAPI) {
 			t.Errorf("no word on the region that is really used:\n%s", out)
 		}
 	})
@@ -169,6 +173,24 @@ func TestRegionOutputSaysWhatIsLeftToDo(t *testing.T) {
 		out, _ := runCmd(t, region...)
 		if !strings.Contains(out, "docker-compose.yml sets AWS_REGION itself") || strings.Contains(out, restartAPI) {
 			t.Errorf("does not say that the region cannot arrive:\n%s", out)
+		}
+		for text, itself := range map[string]bool{
+			"  ui:\n      - AWS_REGION=${AWS_REGION:-us-east-1}\n  api:\n      - AWS_REGION=eu-central-1\n": true,
+			"      AWS_REGION: eu-central-1\n":                      true,
+			"      - AWS_REGION=eu-central-1 # was ${AWS_REGION}\n": true,
+			"      - AWS_REGION=$AWS_REGION\n":                      false,
+			"      AWS_REGION: \"${AWS_REGION:-us-east-1}\"\n":      false,
+			"      - AWS_REGION=eu-west-1\n":                        false, // the wanted one
+			"      # - AWS_REGION=eu-central-1\n":                   false,
+			"      - MY_AWS_REGION=eu-central-1\n":                  false,
+		} {
+			if err := os.WriteFile(compose, []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			out, _ := runCmd(t, region...)
+			if strings.Contains(out, "sets AWS_REGION itself") != itself {
+				t.Errorf("%q: says that the file sets it itself = %v, want %v", text, !itself, itself)
+			}
 		}
 	})
 
