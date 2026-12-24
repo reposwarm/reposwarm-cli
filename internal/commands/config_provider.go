@@ -753,7 +753,11 @@ func newProviderSetCmd() *cobra.Command {
 			if !flagJSON {
 				output.Successf("Switched to %s (model: %s)", provider, cfg.DefaultModel)
 				if len(droppedPins) > 0 && !setPinFlag {
-					output.F.Warning(fmt.Sprintf("Dropped model pins %s cannot use: %s. Pin again: reposwarm config model pin", provider, strings.Join(droppedPins, ", ")))
+					next := "Pin again: reposwarm config model pin"
+					if len(pins) > 0 {
+						next = "The other pins were kept." // pinning again would overwrite them
+					}
+					output.F.Warning(fmt.Sprintf("Dropped model pins %s cannot use: %s. %s", provider, strings.Join(droppedPins, ", "), next))
 				}
 				if clientErr == nil {
 					output.F.Warning("Restart worker to apply: reposwarm restart worker")
