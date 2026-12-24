@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -228,8 +229,12 @@ func TestUninstallRemovesAPlainInstallCompletely(t *testing.T) {
 			s.clone(dir, "worker", "https://github.com/royosherove/repo-swarm.git")
 			s.write(dir, "worker/__pycache__/x.pyc", "x")
 			s.clone(dir, "ui", "https://github.com/reposwarm/reposwarm-ui.git")
-			s.write(dir, "ui/AGENTS.md", "<!-- BEGIN:nextjs-agent-rules -->\nx\n<!-- END:nextjs-agent-rules -->\n") // next dev
-			if err := os.Mkdir(filepath.Join(s.home, ".reposwarm/arch-hub"), 0o755); err != nil {                   // the set-up makes it empty
+			// next dev writes these, and the worker leaves empty temp folders
+			s.write(dir, "ui/AGENTS.md", "<!-- BEGIN:nextjs-agent-rules -->\nx\n<!-- END:nextjs-agent-rules -->\n\n<!-- BEGIN:nextjs-agent-upgrade -->\nx\n<!-- END:nextjs-agent-upgrade -->\n")
+			if err := os.MkdirAll(filepath.Join(s.home, dir, "worker/temp/x"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(s.home, ".reposwarm/arch-hub"), 0o755); err != nil { // the set-up makes it empty
 				t.Fatal(err)
 			}
 
@@ -280,6 +285,11 @@ func TestUninstallKeepsWorkInAServiceFolder(t *testing.T) {
 			s.git("p/api", "commit", "-q", "--allow-empty", "-m", "mine")
 			s.git("p/api", "tag", "mine")
 			s.git("p/api", "checkout", "-q", "main")
+		},
+		"commit after a hard reset": func(s *sandbox) {
+			s.clone("p", "api", ours)
+			s.git("p/api", "commit", "-q", "--allow-empty", "-m", "mine")
+			s.git("p/api", "reset", "-q", "--hard", "HEAD^")
 		},
 		"stash": func(s *sandbox) {
 			s.clone("p", "api", ours)
@@ -343,8 +353,10 @@ func TestUninstallKeepConfig(t *testing.T) {
 	s.install(".reposwarm")
 	s.write(".reposwarm", "temporal/.env", "API_BEARER_TOKEN=x\nANTHROPIC_API_KEY=x\n")
 	s.clone(".reposwarm", "worker", "https://github.com/reposwarm/reposwarm.git")
+	s.clone(".reposwarm", "api", "https://github.com/reposwarm/reposwarm-api.git")
+	s.clone(".reposwarm", "ui", "https://github.com/reposwarm/reposwarm-ui.git")
 	out := s.run("", nil, "uninstall", "--force", "--keep-config")
-	s.wantThere(out, ".reposwarm/temporal/.env", ".reposwarm/worker/.env")
+	s.wantThere(out, ".reposwarm/temporal/.env", ".reposwarm/worker/.env", ".reposwarm/api/.env", ".reposwarm/ui/.env.local")
 }
 
 func TestUninstallChangesNothing(t *testing.T) {
@@ -413,22 +425,47 @@ func TestUninstallTouchesOnlyItsOwnDockerProject(t *testing.T) {
 		t.Errorf("docker: %s", s.dockerLog())
 	}
 
-	// A service of the user in our file: its container and all data stay.
+	// Something of the user in our file: its container and all data stay.
+	for name, compose := range map[string]string{
+		"volume":         ourCompose + "  my-data:\n",
+		"service":        strings.Replace(ourCompose, "services:\n", "services:\n  shop:\n    image: shop\n", 1),
+		"include":        ourCompose + "include:\n  - ../shop.yml\n",
+		"another volume": strings.Replace(ourCompose, "  temporal-data:\n", "  temporal-data:\n    name: shop-db\n", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.config("")
+			s.install(".reposwarm")
+			s.write(".reposwarm", "temporal/docker-compose.yml", compose)
+			out := s.run("", nil, "uninstall", "--force")
+			s.wantThere(out, ".reposwarm/temporal/docker-compose.yml", ".reposwarm/temporal/worker.env")
+			if log := s.dockerLog(); strings.Contains(log, "down") || !strings.Contains(log, "rm --stop --force postgres temporal api") {
+				t.Errorf("docker: %s", log)
+			}
+		})
+	}
+
+	// The project cannot be read: no other project is touched.
 	s = newSandbox(t)
 	s.config("")
 	s.install(".reposwarm")
-	s.write(".reposwarm", "temporal/docker-compose.yml", ourCompose+"  my-data:\n")
+	s.write(".reposwarm", "temporal/docker-compose.yml", strings.Replace(ourCompose, "name: reposwarm", "name: ${P:-reposwarm}", 1))
 	out = s.run("", nil, "uninstall", "--force")
-	s.wantThere(out, ".reposwarm/temporal/docker-compose.yml", ".reposwarm/temporal/worker.env")
-	if log := s.dockerLog(); strings.Contains(log, "down") || !strings.Contains(log, "rm --stop --force api postgres temporal") {
+	s.wantThere(out, ".reposwarm/temporal/docker-compose.yml")
+	if log := s.dockerLog(); log != "" {
 		t.Errorf("docker: %s", log)
 	}
 }
 
-// program starts a shell script that looks like python and runs in dir.
+// program starts a shell script that runs in dir and looks like python, or like
+// node in an api folder.
 func (s *sandbox) program(dir, script string) *exec.Cmd {
 	s.t.Helper()
-	path := s.write("tools", "python", "#!/bin/sh\n"+script)
+	name := "python"
+	if filepath.Base(dir) == "api" {
+		name = "node"
+	}
+	path := s.write("tools", name, "#!/bin/sh\n"+script)
 	if err := os.Chmod(path, 0o755); err != nil {
 		s.t.Fatal(err)
 	}
@@ -520,4 +557,33 @@ func TestUninstallStopsOnlyItsOwnProcesses(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The API starts the worker in a process group of its own. It is another
+// service, with its own .pid file.
+func TestUninstallLeavesAProgramThatHasItsOwnGroup(t *testing.T) {
+	s := newSandbox(t)
+	s.config("")
+	s.clone(".reposwarm", "worker", "git@github-work:me/reposwarm.git") // a fork through an ssh alias
+	cmd := s.program(".reposwarm/worker", "set -m; sh -c '"+runs+"' & echo $! > ../../child.pid; wait")
+	s.write(".reposwarm/worker", "worker.pid", fmt.Sprint(cmd.Process.Pid))
+	data, err := os.ReadFile(filepath.Join(s.home, "child.pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+
+	out := s.run("", nil, "uninstall", "--force")
+
+	if alive(cmd) {
+		t.Errorf("the worker still runs:\n%s", out)
+	}
+	if !lives(fmt.Sprint(child)) {
+		t.Errorf("the program with its own group was stopped:\n%s", out)
+	}
+	s.wantThere(out, ".reposwarm/worker/main.txt")
 }

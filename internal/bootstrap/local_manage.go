@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -90,9 +91,10 @@ func LocalServiceStatus(installDir string, service string, cfg *Config) (*Servic
 		return status, nil
 	}
 
-	// No command: ps failed, so the process is taken for ours. Nothing is
-	// stopped here, and a start says that the service runs already.
-	if p := FindService(installDir, service, cfg); p != nil && (p.Ours || p.args == "") {
+	// A process in the service's folder can be ours although it looks younger
+	// than its .pid file (the clock was changed), and without a command ps
+	// failed. Nothing is stopped here: a start says that the service runs.
+	if p := FindService(installDir, service, cfg); p != nil && (p.Ours || p.args == "" || p.runsIn(installDir, service)) {
 		status.Running = true
 		status.PID = p.pid
 	}
@@ -115,6 +117,8 @@ func checkPortFree(service, port string) error {
 	}
 	return fmt.Errorf("port %s is in use by %s, so the %s was not started\n  If that program is yours to stop: kill <PID>. Or choose another port with 'reposwarm config set', then start again", port, portHolder(port), service)
 }
+
+var workerModule = regexp.MustCompile(`-m (src\.worker|worker\.main)\b`)
 
 // LocalStart starts a service locally by spawning the process directly.
 // This is the fallback when the API server is unreachable.
@@ -168,9 +172,14 @@ func LocalStart(installDir string, service string, cfg *Config) error {
 		return fmt.Errorf("%s is already running (PID %d)", service, status.PID)
 	}
 
-	if service != "temporal" {
-		if strays := Strays(installDir, service, cfg); len(strays) > 0 {
-			return fmt.Errorf("the %s was not started, one runs already: %s", service, strings.Join(strays, "; "))
+	if service != "temporal" && !isServiceFolder(svcDir, cfg) {
+		return fmt.Errorf("%s is not a clone of RepoSwarm's %s, so nothing was started", svcDir, service)
+	}
+	if service == "worker" { // the api and the ui have a port to tell
+		for _, stray := range strays(installDir, service, cfg) {
+			if workerModule.MatchString(stray.args) {
+				return fmt.Errorf("the worker was not started, one runs already: %s. If it is yours to stop: kill %d", stray, stray.pid)
+			}
 		}
 	}
 
@@ -223,8 +232,8 @@ func LocalStop(installDir string, service string, cfg *Config) error {
 		if _, err := os.Stat(pidPath); err != nil {
 			return fmt.Errorf("%s is not running (no PID file)", service)
 		}
-		if reason := notOurClone(filepath.Dir(pidPath), cfg); reason != "" {
-			return fmt.Errorf("%s is not running, and %s was left alone: %s", service, filepath.Dir(pidPath), reason)
+		if dir := filepath.Dir(pidPath); !isServiceFolder(dir, cfg) {
+			return fmt.Errorf("%s is not running; %s is not a clone of RepoSwarm's %s and was left alone", service, dir, service)
 		}
 		os.Remove(pidPath)
 		return nil // it ended by itself

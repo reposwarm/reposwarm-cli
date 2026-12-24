@@ -429,7 +429,7 @@ It lists what it removes and what it keeps before it acts. It keeps, also with `
 - **Every file RepoSwarm did not make.** A folder is removed only when it is empty afterwards, so `--dir ~/projects` never costs you `~/projects`. Links, and the files behind them, stay too.
 - **Your results** in `~/.reposwarm/arch-hub`. Delete that folder yourself when you no longer need it.
 - **An `api`, `worker` or `ui` folder of an old install from source** when it holds a file, change, commit, tag or stash of yours, results in `temp/`, or a running program, or when `git` cannot tell. The reason is printed.
-- **`temporal/` and all data** when you added a service or volume to its `docker-compose.yml`. Only RepoSwarm's containers are removed then.
+- **`temporal/` and all data** when you added a service, a volume or an `include` to its `docker-compose.yml`. Only RepoSwarm's containers are removed then. Other edits in that file go with it.
 - **A process it cannot tell to be RepoSwarm's.** It prints the process and the command to stop it. Processes of an old install from source are stopped only when the `.pid` file, the folder and the start time all match.
 
 ### 🔧 Fix a Stuck Investigation (End-to-End)

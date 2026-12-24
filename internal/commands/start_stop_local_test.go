@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -119,7 +120,7 @@ func TestStopTemporalStopsOnlyItsOwnProject(t *testing.T) {
 	s.install(".reposwarm")
 	env := []string{"COMPOSE_PROJECT_NAME=mine", "COMPOSE_FILE=/mine.yml"}
 	s.run("", env, "stop", "temporal", "--local")
-	if !strings.Contains(s.dockerLog(), "compose -p reposwarm -f docker-compose.yml stop api postgres temporal") {
+	if !strings.Contains(s.dockerLog(), "compose -p reposwarm -f docker-compose.yml stop postgres temporal api") {
 		t.Errorf("docker: %s", s.dockerLog())
 	}
 
@@ -175,5 +176,55 @@ func TestStartDoesNotStartASecondWorker(t *testing.T) {
 	out := s.run("", nil, "start", "worker", "--local")
 	if !strings.Contains(out, fmt.Sprintf("kill %d", cmd.Process.Pid)) {
 		t.Errorf("the running worker is not named:\n%s", out)
+	}
+}
+
+// The API starts the worker; stopping the API must not end an investigation.
+func TestStopAPILeavesTheWorkerItStarted(t *testing.T) {
+	s := sourceInstall(t)
+	cmd := s.program(".reposwarm/api", "set -m; sh -c '"+runs+"' & echo $! > ../../child.pid; wait")
+	s.write(".reposwarm/api", "api.pid", fmt.Sprint(cmd.Process.Pid))
+	data, _ := os.ReadFile(filepath.Join(s.home, "child.pid"))
+	child, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+	out := s.run("", nil, "stop", "api", "--local")
+	if alive(cmd) || !lives(fmt.Sprint(child)) {
+		t.Errorf("api alive = %v, worker lives = %v; output:\n%s", alive(cmd), lives(fmt.Sprint(child)), out)
+	}
+}
+
+// A fork, a mirror, an ssh alias, a link: still RepoSwarm's worker.
+func TestStopEndsAWorkerFromAFork(t *testing.T) {
+	s := newSandbox(t)
+	s.config("")
+	s.clone("dev", "worker", "git@github-work:me/reposwarm.git")
+	s.write(".reposwarm/temporal", "x", "")
+	if err := os.Symlink(filepath.Join(s.home, "dev/worker"), filepath.Join(s.home, ".reposwarm/worker")); err != nil {
+		t.Fatal(err)
+	}
+	cmd := s.program("dev/worker", runs)
+	s.write("dev/worker", "worker.pid", fmt.Sprint(cmd.Process.Pid))
+	out := s.run("", nil, "stop", "worker", "--local")
+	if alive(cmd) {
+		t.Errorf("the worker still runs:\n%s", out)
+	}
+}
+
+// The clock was changed: which process it is cannot be told, but a second
+// worker must not start.
+func TestRestartDoesNotAddAWorker(t *testing.T) {
+	s := sourceInstall(t)
+	cmd := s.program(".reposwarm/worker", runs)
+	path := s.write(".reposwarm/worker", "worker.pid", fmt.Sprint(cmd.Process.Pid))
+	when := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, when, when); err != nil {
+		t.Fatal(err)
+	}
+	out := s.run("", nil, "restart", "worker", "--local")
+	if !strings.Contains(out, fmt.Sprintf("already running (PID %d)", cmd.Process.Pid)) {
+		t.Errorf("no word about the running worker:\n%s", out)
 	}
 }
