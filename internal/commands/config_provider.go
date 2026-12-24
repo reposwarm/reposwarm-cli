@@ -195,8 +195,9 @@ Examples:
 			}
 
 			// Apply to config
-			if old := cfg.EffectiveProvider(); config.Provider(provider) != old {
-				cfg.ProviderConfig.SmallModel = config.ModelForProvider(cfg.ProviderConfig.SmallModel, old, config.Provider(provider), nil)
+			oldProvider := cfg.EffectiveProvider()
+			if config.Provider(provider) != oldProvider {
+				cfg.ProviderConfig.SmallModel = config.ModelForProvider(cfg.ProviderConfig.SmallModel, oldProvider, config.Provider(provider), nil)
 			}
 			cfg.ProviderConfig.Provider = config.Provider(provider)
 
@@ -250,7 +251,9 @@ Examples:
 			cfg.DefaultModel, cfg.ModelChosen = resolved, modelChosen
 
 			// Clear old pins from different provider, then optionally re-pin
+			var droppedPins map[string]string
 			if !pin {
+				droppedPins = cfg.ProviderConfig.ModelPins
 				cfg.ProviderConfig.ModelPins = nil
 			}
 			if pin {
@@ -298,7 +301,7 @@ Examples:
 				composeDir := getComposeDir(cfgLocal)
 				if composeDir != "" {
 					workerEnvPath := filepath.Join(composeDir, "worker.env")
-					if err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider); err != nil {
+					if err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider, string(oldProvider), droppedPins); err != nil {
 						syncErrs = append(syncErrs, fmt.Sprintf("%s: %v", workerEnvPath, err))
 						if !flagJSON {
 							output.F.Warning(fmt.Sprintf("Could not write worker.env: %v", err))
@@ -583,12 +586,22 @@ func newProviderSetCmd() *cobra.Command {
 				cfg.ProviderConfig.BedrockAuth = auth
 			}
 
-			// Pins hold the old provider's model IDs. They are dropped below;
-			// after a switch they must not pick the model either.
-			pins := cfg.ProviderConfig.ModelPins
+			// Pins hold the old provider's model IDs: a switch drops them, and
+			// they must not pick the model either.
 			if config.Provider(provider) != oldProvider {
-				pins = nil
+				cfg.ProviderConfig.ModelPins = nil
 			}
+			pins := cfg.ProviderConfig.ModelPins
+			droppedPins := map[string]string{}
+			var droppedNames []string
+			for alias, id := range pins {
+				if !pinFitsProvider(id, config.Provider(provider)) {
+					delete(pins, alias)
+					droppedPins[alias] = id
+					droppedNames = append(droppedNames, alias+"="+id)
+				}
+			}
+			sort.Strings(droppedNames)
 
 			// Re-resolve default model for new provider
 			if setModel != "" {
@@ -602,8 +615,8 @@ func newProviderSetCmd() *cobra.Command {
 				if reason := config.RetiredModelReason(cfg.DefaultModel); reason != "" {
 					return fmt.Errorf("model %s (aliases: %s)", reason, aliasList())
 				}
-			} else {
-				cfg.DefaultModel = config.ModelForProvider(cfg.DefaultModel, oldProvider, config.Provider(provider), pins)
+			} else if config.Provider(provider) != oldProvider {
+				cfg.DefaultModel = config.ModelForProvider(cfg.DefaultModel, oldProvider, config.Provider(provider), nil)
 			}
 
 			if config.Provider(provider) != oldProvider {
@@ -621,9 +634,6 @@ func newProviderSetCmd() *cobra.Command {
 						cfg.ProviderConfig.ModelPins[a.Alias] = a.Anthropic
 					}
 				}
-			} else {
-				// Clear pins from old provider (they have wrong format)
-				cfg.ProviderConfig.ModelPins = nil
 			}
 
 			if err := config.Save(cfg); err != nil {
@@ -649,13 +659,28 @@ func newProviderSetCmd() *cobra.Command {
 			if bootstrap.IsDockerInstall(installDir) {
 				composeDir := filepath.Join(installDir, bootstrap.ComposeSubDir)
 				workerEnvPath := filepath.Join(composeDir, "worker.env")
-				if err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider); err != nil {
+				if !setPinFlag {
+					// A pin line that is already there may be set by hand.
+					for key := range readEnvLines(workerEnvPath) {
+						if _, isPin := pinLineAlias(key); isPin {
+							delete(workerVars, key)
+						}
+					}
+				}
+				if err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider, string(oldProvider), droppedPins); err != nil {
 					if !flagJSON {
 						output.F.Warning(fmt.Sprintf("Could not write worker.env: %v", err))
 					}
 				} else {
 					if !flagJSON {
 						output.F.Success(fmt.Sprintf("Worker env vars written to %s", workerEnvPath))
+					}
+				}
+			} else if !setPinFlag {
+				// The API may hold a pin set by hand: only pinning sends pins.
+				for key := range workerVars {
+					if _, isPin := pinLineAlias(key); isPin {
+						delete(workerVars, key)
 					}
 				}
 			}
@@ -751,6 +776,13 @@ func newProviderSetCmd() *cobra.Command {
 
 			if !flagJSON {
 				output.Successf("Switched to %s (model: %s)", provider, cfg.DefaultModel)
+				if len(droppedNames) > 0 && !setPinFlag {
+					next := "Pin again: reposwarm config model pin"
+					if len(pins) > 0 {
+						next = "The other pins were kept." // pinning again would overwrite them
+					}
+					output.F.Warning(fmt.Sprintf("Dropped model pins %s cannot use: %s. %s", provider, strings.Join(droppedNames, ", "), next))
+				}
 				if clientErr == nil {
 					output.F.Warning("Restart worker to apply: reposwarm restart worker")
 				}
@@ -769,6 +801,22 @@ func newProviderSetCmd() *cobra.Command {
 	cmd.Flags().StringVar(&setArchHubRepo, "arch-hub-repo", "", "Architecture hub repo name (default: architecture-hub)")
 	cmd.Flags().StringVar(&setGitToken, "github-token", "", "GitHub token for repo access")
 	return cmd
+}
+
+// pinFitsProvider reports whether the provider can use a pinned model ID.
+// Releases before v1.3.212 could leave the old provider's pins behind, and a
+// pinned model can be retired since.
+func pinFitsProvider(id string, provider config.Provider) bool {
+	if id == "" || config.RetiredModelReason(id) != "" {
+		return false
+	}
+	switch provider {
+	case config.ProviderBedrock:
+		return !strings.HasPrefix(id, "claude-")
+	case config.ProviderAnthropic:
+		return !strings.HasPrefix(id, "arn:") && !strings.Contains(id, "anthropic.claude-")
+	}
+	return true // a LiteLLM proxy names its own models
 }
 
 func newProviderShowCmd() *cobra.Command {
@@ -1064,7 +1112,7 @@ func verifyWrittenWorkerEnv(envPath string, expected map[string]string) (bool, [
 // writeWorkerEnv writes/merges env vars to a worker.env file.
 // Existing vars not in the new map are preserved.
 func writeWorkerEnv(path string, vars map[string]string) error {
-	return writeWorkerEnvForProvider(path, vars, "")
+	return writeWorkerEnvForProvider(path, vars, "", "", nil)
 }
 
 // providerExclusiveVars maps provider-specific env vars that should be removed
@@ -1076,26 +1124,17 @@ var providerExclusiveVars = map[string][]string{
 }
 
 // writeWorkerEnvForProvider writes/merges env vars to a worker.env file.
-// If activeProvider is set, removes exclusive vars from other providers.
-// Existing vars not in the new map and not exclusive to other providers are preserved.
-func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvider string) error {
-	existing := make(map[string]string)
-
-	// Read existing file if present
-	if data, err := os.ReadFile(path); err == nil {
-		for _, line := range strings.Split(string(data), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" || strings.HasPrefix(line, "#") {
-				continue
-			}
-			if i := strings.Index(line, "="); i > 0 {
-				existing[line[:i]] = line[i+1:]
-			}
-		}
-	}
+// If activeProvider is set, removes exclusive vars from other providers, and
+// the model pins that no longer hold: after a change from oldProvider all of
+// them, otherwise those in droppedPins (alias to model ID).
+// Other existing vars not in the new map are preserved.
+func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvider, oldProvider string, droppedPins map[string]string) error {
+	existing := readEnvLines(path)
 
 	// Remove exclusive vars from other providers
 	if activeProvider != "" {
+		removeStalePins(existing, activeProvider, oldProvider, droppedPins)
+
 		for prov, exclusiveKeys := range providerExclusiveVars {
 			if prov == activeProvider {
 				continue
@@ -1126,4 +1165,51 @@ func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvid
 	}
 
 	return os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0600)
+}
+
+// readEnvLines reads the KEY=value lines of an env file. A file that cannot be
+// read counts as empty.
+func readEnvLines(path string) map[string]string {
+	env := make(map[string]string)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return env
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if i := strings.Index(line, "="); i > 0 {
+			env[line[:i]] = line[i+1:]
+		}
+	}
+	return env
+}
+
+// pinLineAlias returns the alias of an ANTHROPIC_DEFAULT_<ALIAS>_MODEL key.
+func pinLineAlias(key string) (alias string, isPin bool) {
+	rest, hasPrefix := strings.CutPrefix(key, "ANTHROPIC_DEFAULT_")
+	alias, hasSuffix := strings.CutSuffix(rest, "_MODEL")
+	return strings.ToLower(alias), hasPrefix && hasSuffix
+}
+
+// removeStalePins deletes the pin lines that no longer hold: all of them after
+// a change of provider, otherwise those that still hold a dropped pin. Any
+// other value was set by hand and stays.
+func removeStalePins(env map[string]string, activeProvider, oldProvider string, droppedPins map[string]string) {
+	// 'config set provider' does not update the file: it can still hold
+	// Bedrock's pins when the config names another provider already.
+	leftByBedrock := activeProvider != "bedrock" && env["CLAUDE_CODE_USE_BEDROCK"] != ""
+	for key, value := range env {
+		alias, isPin := pinLineAlias(key)
+		if !isPin {
+			continue
+		}
+		dropped, wasDropped := droppedPins[alias]
+		if activeProvider != oldProvider || (wasDropped && dropped == value) ||
+			(leftByBedrock && !pinFitsProvider(value, config.ProviderAnthropic)) {
+			delete(env, key)
+		}
+	}
 }

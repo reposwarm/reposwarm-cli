@@ -46,6 +46,22 @@ func IsDockerInstall(installDir string) bool {
 	return err == nil
 }
 
+// IsOurInstall tells whether installDir holds a temporal/docker-compose.yml
+// that RepoSwarm wrote. A user can have a "temporal" folder too.
+func IsOurInstall(installDir string) bool {
+	data, err := os.ReadFile(filepath.Join(installDir, ComposeSubDir, "docker-compose.yml"))
+	if err != nil {
+		return false
+	}
+	text := string(data)
+	if strings.Contains(text, "image: ghcr.io/reposwarm/") || strings.Contains(text, "container_name: reposwarm-") {
+		return true
+	}
+	// The first releases ran only Temporal in Docker and named RepoSwarm nowhere.
+	return strings.Contains(text, "SKIP_DEFAULT_NAMESPACE_CREATION=false") &&
+		strings.Contains(text, "temporal-data:/var/lib/postgresql/data")
+}
+
 // DockerComposeServices returns the status of all Docker Compose services.
 func DockerComposeServices(installDir string) ([]DockerService, error) {
 	composeDir := filepath.Join(installDir, ComposeSubDir)
@@ -131,9 +147,16 @@ func ReadWorkerEnvFile(installDir string) (map[string]string, error) {
 // CleanupOldProjectContainers removes containers from the old "temporal" project name.
 // This handles the migration from the old naming (temporal-api-1, temporal-worker-1, etc.)
 // to the new "reposwarm" project name (reposwarm-api, reposwarm-worker, etc.).
-func CleanupOldProjectContainers() {
-	// List containers with old "temporal" project label
-	out, err := exec.Command("docker", "ps", "-a", "--filter", "label=com.docker.compose.project=temporal", "-q").Output()
+// Only containers started from composeDir count: the user can have a project
+// called "temporal" too.
+func CleanupOldProjectContainers(composeDir string) {
+	dir, err := filepath.Abs(composeDir)
+	if err != nil {
+		return
+	}
+	out, err := exec.Command("docker", "ps", "-a", "-q",
+		"--filter", "label=com.docker.compose.project=temporal",
+		"--filter", "label=com.docker.compose.project.working_dir="+dir).Output()
 	if err != nil || len(strings.TrimSpace(string(out))) == 0 {
 		return
 	}
