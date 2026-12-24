@@ -66,7 +66,6 @@ func checkPortsFree(installDir string, cfg *Config, printer Printer) error {
 		return nil
 	}
 	startAgain()
-	printer.Error("Some ports are in use")
 	return fmt.Errorf(`RepoSwarm needs ports that other programs use:
 %s
 Nothing was changed. Stop these programs, then run this command again.
@@ -89,6 +88,7 @@ func stopOwnStack(composeDir string, printer Printer) (startAgain func()) {
 	running := strings.Fields(compose("ps", "--services", "--status", "running"))
 	printer.Info("Stopping existing containers...")
 	compose("stop")
+	printer.Success("Existing containers stopped")
 	return func() {
 		if len(running) > 0 {
 			compose(append([]string{"start"}, running...)...)
