@@ -47,7 +47,9 @@ func parseWorkerEnv(text string, given []string) (env, notes []string) {
 		}
 		env = append(env, key+"="+value)
 		sameKey := func(kv string) bool { return strings.HasPrefix(kv, key+"=") }
-		if slices.ContainsFunc(given, sameKey) && !slices.Contains(given, key+"="+value) {
+		// The last two pick the provider, also when the config gives no value.
+		matters := slices.ContainsFunc(given, sameKey) || key == "CLAUDE_CODE_USE_BEDROCK" || key == "ANTHROPIC_BASE_URL"
+		if matters && !slices.Contains(given, key+"="+value) {
 			differ = append(differ, key)
 		}
 	}
