@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/reposwarm/reposwarm-cli/internal/bootstrap"
@@ -20,10 +21,6 @@ func syncComposeVar(composeDir, key, value string, replace bool) {
 	def, ok := bootstrap.ComposeDefaults[key]
 	compose, err := os.ReadFile(filepath.Join(composeDir, "docker-compose.yml"))
 	if err != nil || !ok {
-		return
-	}
-	if strings.Contains(string(compose), key+"=") && !strings.Contains(string(compose), "${"+key) {
-		say("warning", fmt.Sprintf("docker-compose.yml sets %s itself, so the containers keep that value. Change it there", key))
 		return
 	}
 	inFile, err := bootstrap.ReadComposeEnv(composeDir, key)
@@ -47,6 +44,10 @@ func syncComposeVar(composeDir, key, value string, replace bool) {
 		}
 	}
 
+	if setsItself(string(compose), key, wanted) {
+		say("warning", fmt.Sprintf("docker-compose.yml sets %s itself, so a container with such a line keeps that value. Change it there too", key))
+		return
+	}
 	if inShell, set := os.LookupEnv(key); set && orDefault(inShell, def) != wanted {
 		say("warning", fmt.Sprintf("%s=%s in this shell wins over %s when containers are started from it. Run 'unset %s', then: reposwarm restart worker",
 			key, inShell, wanted, key))
@@ -54,6 +55,24 @@ func syncComposeVar(composeDir, key, value string, replace bool) {
 	if old != wanted {
 		say("note", fmt.Sprintf("The API container gets %s=%s after: reposwarm restart api", key, wanted))
 	}
+}
+
+// setsItself reports whether docker-compose.yml gives key a fixed value other
+// than wanted, instead of taking it from .env ("$KEY" or "${KEY...}").
+func setsItself(compose, key, wanted string) bool {
+	line := regexp.MustCompile(`(?m)^[ \t]*(?:- *)?["']?` + key + `["']?[ \t]*[=:][ \t]*["']?([^\s"'#]+)`)
+	for _, found := range line.FindAllStringSubmatch(compose, -1) {
+		if value := found[1]; !strings.HasPrefix(value, "$") && value != wanted {
+			return true
+		}
+	}
+	return false
+}
+
+// regionIsChoice reports whether region was chosen by the user. us-east-1 is
+// also what the setup saves, and Enter at its prompt gives, with no choice.
+func regionIsChoice(region string) bool {
+	return region != "" && region != bootstrap.ComposeDefaults["AWS_REGION"]
 }
 
 // unsetComposeVar follows a removal from worker.env, where the setting had the

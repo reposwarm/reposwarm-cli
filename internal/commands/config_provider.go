@@ -204,8 +204,7 @@ Examples:
 
 			switch config.Provider(provider) {
 			case config.ProviderBedrock:
-				// At the prompt, Enter gives us-east-1 too, so that one is no choice
-				regionChosen = regionFlag != "" || (region != "" && region != "us-east-1")
+				regionChosen = regionFlag != "" || regionIsChoice(region)
 				if region == "" {
 					region = "us-east-1"
 				}
@@ -666,9 +665,9 @@ func newProviderSetCmd() *cobra.Command {
 				composeDir := filepath.Join(installDir, bootstrap.ComposeSubDir)
 				workerEnvPath := filepath.Join(composeDir, "worker.env")
 				if newRegion, ok := workerVars["AWS_REGION"]; ok {
-					// The config has a region and both files had the same one: the CLI wrote it
+					// A region was saved and both files hold the same one: the CLI wrote it
 					inFile, _ := bootstrap.ReadComposeEnv(composeDir, "AWS_REGION")
-					fromCLI := cfg.ProviderConfig.AWSRegion != "" && inFile == readEnvLines(workerEnvPath)["AWS_REGION"]
+					fromCLI := regionIsChoice(cfg.ProviderConfig.AWSRegion) && inFile == readEnvLines(workerEnvPath)["AWS_REGION"]
 					syncComposeVar(composeDir, "AWS_REGION", newRegion, setRegion != "" || fromCLI)
 				}
 				if !setPinFlag {
