@@ -315,7 +315,7 @@ reposwarm config provider setup \
 #### Provider Management
 
 ```bash
-# Quick-switch provider (keeps other settings; a change of provider drops the model pins, the same provider only those it cannot use)
+# Quick-switch provider (a change of provider drops the model pins, the same provider only those it cannot use)
 reposwarm config provider set bedrock
 reposwarm config provider set anthropic --check
 
@@ -331,6 +331,8 @@ reposwarm config model pin
 # Restart worker to apply changes
 reposwarm restart worker
 ```
+
+> **Keys and a switch:** in a Docker install the worker holds the keys of one provider at a time. A switch removes the others from `worker.env` and names them. An Anthropic key, a LiteLLM key or URL and an AWS profile given to `config provider setup` stay in the CLI config and come back when you switch back with `config provider set`. AWS access keys, a Bedrock API key and any key set with `config worker-env set` do not: set them again after you switch back, with `reposwarm config worker-env set <KEY> <value>`.
 
 ### 🔧 Configure Git Provider
 

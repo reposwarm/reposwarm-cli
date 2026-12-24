@@ -558,7 +558,17 @@ func newProviderSetCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "set <provider>",
-		Short: "Quick-switch provider (preserves other settings)",
+		Short: "Quick-switch provider (the old provider's keys leave the worker)",
+		Long: `Switch to another LLM provider and update the worker's settings.
+
+In a Docker install the worker holds the keys of one provider at a time. A
+switch removes the others from worker.env and names them:
+  - An Anthropic key, a LiteLLM key or URL and an AWS profile given to
+    'config provider setup' are saved in the CLI config. They come back with
+    'config provider set' when you switch back.
+  - AWS access keys, a Bedrock API key and a key set with 'config worker-env
+    set' are saved nowhere else. Set them again after you switch back:
+    reposwarm config worker-env set <KEY> <value>`,
 		Args:  friendlyExactArgs(1, "reposwarm config provider set <provider>\n\nProviders: anthropic, bedrock, litellm\n\nExample:\n  reposwarm config provider set bedrock --auth-method iam-role --region us-east-1"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			provider := args[0]
@@ -1118,7 +1128,7 @@ func writeWorkerEnv(path string, vars map[string]string) error {
 // providerExclusiveVars maps provider-specific env vars that should be removed
 // when switching to a different provider.
 var providerExclusiveVars = map[string][]string{
-	"bedrock":   {"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_PROVIDER", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_BEARER_TOKEN_BEDROCK", "AWS_PROFILE"},
+	"bedrock":   {"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_PROVIDER", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_BEARER_TOKEN_BEDROCK", "AWS_PROFILE"},
 	"anthropic": {"ANTHROPIC_API_KEY"},
 	"litellm":   {"ANTHROPIC_BASE_URL"},
 }
@@ -1127,9 +1137,11 @@ var providerExclusiveVars = map[string][]string{
 // If activeProvider is set, removes exclusive vars from other providers, and
 // the model pins that no longer hold: after a change from oldProvider all of
 // them, otherwise those in droppedPins (alias to model ID).
-// Other existing vars not in the new map are preserved.
+// Other existing vars not in the new map are preserved. The user is told which
+// keys were removed.
 func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvider, oldProvider string, droppedPins map[string]string) error {
 	existing := readEnvLines(path)
+	removed := map[string]string{}
 
 	// Remove exclusive vars from other providers
 	if activeProvider != "" {
@@ -1141,8 +1153,14 @@ func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvid
 			}
 			for _, key := range exclusiveKeys {
 				// Only remove if the new vars don't explicitly set this key
-				if _, inNew := vars[key]; !inNew {
+				newValue, inNew := vars[key]
+				value, ok := existing[key]
+				if ok && !inNew {
 					delete(existing, key)
+				}
+				// A proxy key can take the place of an Anthropic key
+				if ok && value != newValue && (!inNew || activeProvider != oldProvider) {
+					removed[key] = value
 				}
 			}
 		}
@@ -1164,7 +1182,11 @@ func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvid
 		lines = append(lines, fmt.Sprintf("%s=%s", k, existing[k]))
 	}
 
-	return os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0600)
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0600); err != nil {
+		return err
+	}
+	sayRemovedKeys(removed)
+	return nil
 }
 
 // readEnvLines reads the KEY=value lines of an env file. A file that cannot be

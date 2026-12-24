@@ -41,6 +41,10 @@ func TestProviderSwitchNamesTheKeysItRemoves(t *testing.T) {
 			setProvider("anthropic"), []string{"AWS_PROFILE"}, false},
 		{"set: a proxy URL set by hand", map[string]any{"provider": "litellm"}, "ANTHROPIC_BASE_URL=http://FAKEHOST\n",
 			setProvider("bedrock"), []string{"ANTHROPIC_BASE_URL"}, true},
+		{"set: an Anthropic key replaced by the proxy key", map[string]any{"provider": "anthropic", "proxyUrl": "http://p", "proxyKey": "k"},
+			"ANTHROPIC_API_KEY=FAKEBYHAND\n", setProvider("litellm"), []string{"ANTHROPIC_API_KEY"}, true},
+		{"setup: a new key for the same provider", map[string]any{"provider": "anthropic"}, "ANTHROPIC_API_KEY=FAKEBYHAND\n",
+			setupProvider("anthropic", "--api-key", "NEWKEY"), nil, false},
 		{"set: nothing to remove", bedrock, "CLAUDE_CODE_USE_BEDROCK=1\nCLAUDE_PROVIDER=bedrock\n", setProvider("anthropic"), nil, false},
 		{"set: the same provider", bedrock, "AWS_ACCESS_KEY_ID=FAKEID\nAWS_SECRET_ACCESS_KEY=FAKESECRET\n", setProvider("bedrock"), nil, false},
 	}
@@ -53,7 +57,7 @@ func TestProviderSwitchNamesTheKeysItRemoves(t *testing.T) {
 			}
 			env := readEnvLines(path)
 			for _, key := range tc.removed {
-				if _, left := env[key]; left && !strings.Contains(strings.Join(tc.args, " "), "--api-key") {
+				if strings.Contains(env[key], "FAKE") {
 					t.Errorf("%s is still in worker.env", key)
 				}
 				if !strings.Contains(out, key) {
@@ -63,7 +67,7 @@ func TestProviderSwitchNamesTheKeysItRemoves(t *testing.T) {
 			if strings.Contains(out, "FAKE") {
 				t.Errorf("the output shows a value:\n%s", out)
 			}
-			if got := strings.Contains(out, "Removed from worker.env"); got != (len(tc.removed) > 0) {
+			if got := strings.Contains(out, "removed from worker.env"); got != (len(tc.removed) > 0) {
 				t.Errorf("says that keys were removed = %v:\n%s", got, out)
 			}
 			if got := strings.Contains(out, setAgain); got != tc.lost {
