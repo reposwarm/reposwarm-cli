@@ -745,7 +745,7 @@ func newProviderSetCmd() *cobra.Command {
 
 			if !flagJSON {
 				output.Successf("Switched to %s (model: %s)", provider, cfg.DefaultModel)
-				if len(droppedPins) > 0 {
+				if len(droppedPins) > 0 && !setPinFlag {
 					output.F.Warning(fmt.Sprintf("Dropped model pins %s cannot use: %s. Pin again: reposwarm config model pin", provider, strings.Join(droppedPins, ", ")))
 				}
 				if clientErr == nil {
@@ -772,7 +772,7 @@ func newProviderSetCmd() *cobra.Command {
 // Releases before v1.3.212 could leave the old provider's pins behind, and a
 // pinned model can be retired since.
 func pinFitsProvider(id string, provider config.Provider) bool {
-	if config.RetiredModelReason(id) != "" {
+	if id == "" || config.RetiredModelReason(id) != "" {
 		return false
 	}
 	switch provider {
