@@ -289,6 +289,7 @@ Examples:
 			// makes the command fail.
 			var results []map[string]any
 			var failed []string
+			defer sayWhatRunsWhenBrokenOff(cfg, services)()
 			if len(args) == 0 {
 				services = restartOrder(cfg)
 			}
@@ -367,6 +368,8 @@ Examples:
 			}
 
 			// Local fallback: start the process directly
+			cfg, _ := config.Load()
+			defer sayWhatRunsWhenBrokenOff(cfg, args)()
 			return startLocal(svc)
 		},
 	}
@@ -408,6 +411,7 @@ Examples:
 			var results []map[string]any
 			stoppedCount := 0
 			cfg, _ := config.Load()
+			defer sayWhatRunsWhenBrokenOff(cfg, services)()
 
 			for _, svc := range services {
 				result := map[string]any{"service": svc}
@@ -543,6 +547,23 @@ func runsOurWorker(cfg *config.Config) bool {
 	}
 	p := bootstrap.FindService(cfg.EffectiveInstallDir(), "worker", toBsConfig(cfg))
 	return p != nil && p.Ours
+}
+
+// sayWhatRunsWhenBrokenOff makes a Ctrl-C tell which of the services run. In a
+// Docker install a Ctrl-C ends the command as before.
+func sayWhatRunsWhenBrokenOff(cfg *config.Config, services []string) (done func()) {
+	if cfg == nil {
+		return func() {}
+	}
+	installDir, err := resolveInstallDir(cfg)
+	fromSource := func(service string) bool { return bootstrap.RunsFromSource(installDir, service) }
+	if err != nil || !slices.ContainsFunc(bootstrap.SourceServices, fromSource) {
+		return func() {}
+	}
+	bsCfg := toBsConfig(cfg)
+	return bootstrap.WhenBrokenOff(func() {
+		fmt.Fprint(os.Stderr, bootstrap.WhatRuns(installDir, services, bsCfg))
+	})
 }
 
 // restartOrder returns all services in the order of a local restart. On an

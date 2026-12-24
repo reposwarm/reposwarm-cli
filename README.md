@@ -702,7 +702,7 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 | `reposwarm workers list` | All workers: health, queue, env status (`-v` for PID/host) |
 | `reposwarm workers show <name>` | Worker deep-dive: env, logs, tasks |
 | `reposwarm services` | Process table: PID, status, port, manager |
-| `reposwarm restart [service]` | Restart one or all (`--wait`, `--timeout`). On an old install from source the worker gets up to 2 minutes to finish its work first |
+| `reposwarm restart [service]` | Restart one or all (`--wait`, `--timeout`). On an old install from source the worker gets up to 2 minutes to finish its work first, and is started with the settings in `worker/.env`. Ctrl-C ends only the command: it says which services run |
 | `reposwarm stop [service]` | Graceful stop of one service, or all when none is named. On an old install from source, the worker gets up to 2 minutes to finish its work, and a process that is not certainly RepoSwarm's is left running and named |
 | `reposwarm start <service>` | Start service (`--wait` for health check). Stops with an error that names the program when the port is taken |
 

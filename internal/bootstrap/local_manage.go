@@ -242,6 +242,7 @@ func start(installDir string, service string, cfg *Config) error {
 
 // LocalStop stops a locally running service.
 func LocalStop(installDir string, service string, cfg *Config) error {
+	goOn()
 	if service == "temporal" {
 		composeDir := filepath.Join(installDir, ComposeSubDir)
 		if !isOurStack(installDir, cfg) {
@@ -304,6 +305,7 @@ func RunsFromSource(installDir, service string) bool {
 
 // LocalRestart stops then starts a service.
 func LocalRestart(installDir string, service string, cfg *Config) error {
+	goOn()
 	// Check if this is a Docker Compose install
 	composePath := filepath.Join(installDir, ComposeSubDir, "docker-compose.yml")
 	if IsDockerInstall(installDir) && !RunsFromSource(installDir, service) {
@@ -399,14 +401,11 @@ func localStartAPI(installDir string, cfg *Config) error {
 		// No AWS key here: the API gives its DynamoDB Local client its own
 		// dummy, and real credentials come from the user's environment.
 	)
-	if err := startCmd.Start(); err != nil {
-		logFile.Close()
+	err = launch(startCmd, filepath.Join(apiDir, "api.pid"))
+	logFile.Close()
+	if err != nil {
 		return fmt.Errorf("starting API: %w", err)
 	}
-	logFile.Close()
-
-	pidFile := filepath.Join(apiDir, "api.pid")
-	os.WriteFile(pidFile, []byte(fmt.Sprintf("%d", startCmd.Process.Pid)), 0644)
 
 	// Wait for API to be ready
 	if err := waitForHTTP(fmt.Sprintf("http://localhost:%s/v1/health", orDefaultStr(cfg.APIPort, "3000")), 30*time.Second); err != nil {
@@ -457,14 +456,11 @@ func localStartWorker(installDir string, cfg *Config) error {
 		return err
 	}
 	startCmd.Env = append(startCmd.Env, fromFile...) // last, so it wins, as in the API
-	if err := startCmd.Start(); err != nil {
-		logFile.Close()
+	err = launch(startCmd, filepath.Join(workerDir, "worker.pid"))
+	logFile.Close()
+	if err != nil {
 		return fmt.Errorf("starting worker: %w", err)
 	}
-	logFile.Close()
-
-	pidFile := filepath.Join(workerDir, "worker.pid")
-	os.WriteFile(pidFile, []byte(fmt.Sprintf("%d", startCmd.Process.Pid)), 0644)
 	return nil
 }
 
@@ -485,14 +481,11 @@ func localStartUI(installDir string, cfg *Config) error {
 	startCmd.Stdout = logFile
 	startCmd.Stderr = logFile
 	startCmd.Env = append(os.Environ(), "PORT="+orDefaultStr(cfg.UIPort, "3001")) // next dev takes 3000 without it, the API's
-	if err := startCmd.Start(); err != nil {
-		logFile.Close()
+	err = launch(startCmd, filepath.Join(uiDir, "ui.pid"))
+	logFile.Close()
+	if err != nil {
 		return fmt.Errorf("starting UI: %w", err)
 	}
-	logFile.Close()
-
-	pidFile := filepath.Join(uiDir, "ui.pid")
-	os.WriteFile(pidFile, []byte(fmt.Sprintf("%d", startCmd.Process.Pid)), 0644)
 	return nil
 }
 

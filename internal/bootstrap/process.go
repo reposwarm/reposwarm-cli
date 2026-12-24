@@ -238,12 +238,15 @@ func (p *ServiceProcess) Stop(say func(string)) error {
 			if _, runs := tree[p.pid]; step.mainOnly && !runs {
 				break
 			}
+			changing.Lock()
 			for pid := range tree {
 				if !signaled[pid] && (pid == p.pid || !step.mainOnly) { // once each: a second SIGTERM can cut a clean end short
 					_ = syscall.Kill(pid, step.signal)
 					signaled[pid] = true
+					toldToEnd[pid] = true
 				}
 			}
+			changing.Unlock()
 			if step.mainOnly && !said && time.Since(begin) > time.Second {
 				say(fmt.Sprintf("The worker (PID %d) can finish the work it has. Waiting up to %.0f seconds for it...", p.pid, workerTime.Seconds()))
 				said = true
