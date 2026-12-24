@@ -3,13 +3,16 @@ package commands
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/reposwarm/reposwarm-cli/internal/bootstrap"
 	"github.com/reposwarm/reposwarm-cli/internal/config"
@@ -324,32 +327,102 @@ func TestNewLocalReplacesNothingWithoutAnAnswer(t *testing.T) {
 	}
 }
 
-// Every install has the same project name in Docker, so "down -v" in one
-// folder would delete the data of an install in another.
+// Every install has the same project name in Docker. "up" in one folder takes
+// over the containers of an install in another, and "down -v" deletes its data.
 func TestNewLocalLeavesAnInstallInAnotherFolderAlone(t *testing.T) {
-	savedBedrockConfig(t)
-	dir, other := t.TempDir(), t.TempDir()
-	files := map[string]string{"temporal/docker-compose.yml": bootstrap.TemporalComposeLocal()}
-	writeTree(t, dir, files)
-	fakeHTTP(t, func(*http.Request) int { return 200 })
-	stubDocker(t)
-	log := logDocker(t)
-	stub := "#!/bin/sh\necho \"$*\" >> '" + log + "'\ncase \"$1\" in ps) echo '" + other + "';; *) echo ok;; esac\n"
-	if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), "docker"), []byte(stub), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	stdinFrom(t, "")
+	install := map[string]string{"temporal/docker-compose.yml": bootstrap.TemporalComposeLocal()}
+	for _, tc := range []struct {
+		name       string
+		files      map[string]string
+		unreadable bool // the other folder
+	}{
+		{"both are installs", install, false},
+		{"a new folder", nil, false},
+		{"the other folder cannot be read", install, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			savedBedrockConfig(t)
+			dir, parent := t.TempDir(), t.TempDir()
+			other := filepath.Join(parent, "temporal")
+			writeTree(t, dir, tc.files)
+			writeTree(t, other, map[string]string{"docker-compose.yml": "x"})
+			if tc.unreadable {
+				if os.Geteuid() == 0 {
+					t.Skip("root reads everything")
+				}
+				if err := os.Chmod(parent, 0); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
+			}
+			fakeHTTP(t, func(*http.Request) int { return 200 })
+			stubDocker(t)
+			log := logDocker(t)
+			stub := "#!/bin/sh\necho \"$*\" >> '" + log + "'\ncase \"$1\" in ps) echo '" + other + "';; *) echo ok;; esac\n"
+			if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), "docker"), []byte(stub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			stdinFrom(t, "")
 
-	_, err := runCmd(t, "new", "--local", "--force", "--dir", dir)
+			_, err := runCmd(t, "new", "--local", "--force", "--dir", dir)
 
-	if err == nil || !strings.Contains(err.Error(), other) {
-		t.Errorf("error = %v, want one that names %s", err, other)
+			if err == nil || !strings.Contains(err.Error(), other) || !strings.Contains(err.Error(), "docker compose -p reposwarm down") {
+				t.Errorf("error = %v, want one that names %s and the way out", err, other)
+			}
+			docker, _ := os.ReadFile(log)
+			if strings.Contains(string(docker), "compose down") || strings.Contains(string(docker), "compose up") {
+				t.Errorf("the other install was touched:\n%s", docker)
+			}
+			wantTree(t, dir, tc.files)
+		})
 	}
-	docker, _ := os.ReadFile(log)
-	if strings.Contains(string(docker), "compose down") {
-		t.Errorf("the other install was removed:\n%s", docker)
+}
+
+// docker compose reads COMPOSE_FILE from our .env too, before we write it.
+func TestNewLocalRefusesAnEnvThatNamesAnotherProject(t *testing.T) {
+	for _, line := range []string{"COMPOSE_FILE=../mine/compose.yaml", "COMPOSE_PROJECT_NAME=mine"} {
+		t.Run(line, func(t *testing.T) {
+			savedBedrockConfig(t)
+			dir := t.TempDir()
+			files := map[string]string{
+				"temporal/docker-compose.yml": bootstrap.TemporalComposeLocal(),
+				"temporal/.env":               "API_BEARER_TOKEN=old\n" + line + "\n",
+			}
+			writeTree(t, dir, files)
+
+			_, docker, err := newLocalOverAnswers(t, "", "--force", "--dir", dir)
+
+			if err == nil || !strings.Contains(err.Error(), "COMPOSE_") {
+				t.Errorf("error = %v, want one about the line in .env", err)
+			}
+			if strings.Contains(docker, "compose down") {
+				t.Errorf("docker compose ran on the other project:\n%s", docker)
+			}
+			wantTree(t, dir, files)
+		})
 	}
-	wantTree(t, dir, files)
+}
+
+// An open connection to port 3000 makes the CLI itself a user of that port,
+// and the set-up frees its ports with kill -9.
+func TestIsServiceUpLeavesNoConnectionOpen(t *testing.T) {
+	closed := make(chan struct{}, 1)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "{}") }))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateClosed {
+			closed <- struct{}{}
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+	if !isServiceUp(srv.URL) {
+		t.Fatal("the server was not seen")
+	}
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Error("the connection stays open after the check")
+	}
 }
 
 // The user can have added lines to our .env. The set-up writes it again.
@@ -359,10 +432,14 @@ func TestNewLocalKeepsLinesTheUserAddedToEnv(t *testing.T) {
 	const env = "API_BEARER_TOKEN=old\nMY_SECRET=only-copy\n"
 	writeTree(t, dir, map[string]string{"temporal/docker-compose.yml": bootstrap.TemporalComposeLocal(), "temporal/.env": env})
 
-	if _, _, err := newLocalOverAnswers(t, "", "--force", "--dir", dir); err != nil {
+	out, _, err := newLocalOverAnswers(t, "", "--force", "--dir", dir)
+	if err != nil {
 		t.Fatal(err)
 	}
 
+	if !strings.Contains(out, ".env.bak.") {
+		t.Errorf("the output does not name the backup:\n%s", out)
+	}
 	backups, _ := filepath.Glob(filepath.Join(dir, "temporal", ".env.bak.*"))
 	if len(backups) != 1 {
 		t.Fatalf(".env backups = %v, want one", backups)
