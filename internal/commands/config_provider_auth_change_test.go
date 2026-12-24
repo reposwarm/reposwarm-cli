@@ -69,6 +69,14 @@ var authChanges = []authChange{
 		"AWS_ACCESS_KEY_ID=AKNEW\nAWS_SECRET_ACCESS_KEY=SKNEW\n"},
 	{"setup: a new pair", "access-keys", allOld, setupBedrock("--auth-method", "access-keys", "--aws-key", "AKNEW", "--aws-secret", "SKNEW"),
 		"AWS_ACCESS_KEY_ID=AKNEW\nAWS_SECRET_ACCESS_KEY=SKNEW\n"},
+	{"setup: only the secret is new", "access-keys", oldPair + oldToken, setupBedrock("--auth-method", "access-keys", "--aws-key", "AKOLD", "--aws-secret", "SKNEW"),
+		"AWS_ACCESS_KEY_ID=AKOLD\nAWS_SECRET_ACCESS_KEY=SKNEW\n"},
+	{"setup: only the key ID is new", "access-keys", oldPair + oldToken, setupBedrock("--auth-method", "access-keys", "--aws-key", "AKNEW", "--aws-secret", "SKOLD"),
+		"AWS_ACCESS_KEY_ID=AKNEW\nAWS_SECRET_ACCESS_KEY=SKOLD\n"},
+	// AWS_DEFAULT_PROFILE wins over AWS_PROFILE in the worker's AWS SDK.
+	{"setup: a new profile", "profile", "AWS_PROFILE=old\nAWS_DEFAULT_PROFILE=old\n", setupBedrock("--auth-method", "profile", "--aws-profile", "corp"), "AWS_PROFILE=corp\n"},
+	{"setup: another provider", "access-keys", "AWS_SESSION_TOKEN=TOKOLD\n",
+		[]string{"config", "provider", "setup", "--non-interactive", "--provider", "anthropic", "--auth-method", "iam-role"}, "AWS_SESSION_TOKEN=TOKOLD\n"},
 	{"setup: same method, no key", "access-keys", allOld, setupBedrock("--auth-method", "access-keys"), allOld},
 	{"setup: no method", "access-keys", allOld, setupBedrock("--model", "opus"), allOld},
 }
@@ -129,6 +137,13 @@ func envStoreAPI(t *testing.T, providerConfig map[string]any, env string, refuse
 		defer mu.Unlock()
 		key := strings.TrimPrefix(r.URL.Path, "/workers/worker-1/env/")
 		switch r.Method {
+		case http.MethodGet:
+			entries := []map[string]any{{"key": "AWS_PROFILE", "value": "x", "source": "environment", "set": true}}
+			for key := range stored {
+				entries = append(entries, map[string]any{"key": key, "value": "***", "source": ".env", "set": true})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"entries": entries}})
+			return
 		case http.MethodPut:
 			var body map[string]string
 			_ = json.NewDecoder(r.Body).Decode(&body)
@@ -170,13 +185,31 @@ func TestAuthMethodChangeDropsOldCredentialsBehindTheAPI(t *testing.T) {
 		}
 		t.Run(tc.name, func(t *testing.T) {
 			stored := envStoreAPI(t, map[string]any{"provider": "bedrock", "bedrockAuth": tc.saved}, tc.env, 0)
-			if _, err := runCmd(t, tc.args...); err != nil {
+			out, err := runCmd(t, tc.args...)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if got, want := awsCredentials(stored()), envOf(tc.want); !maps.Equal(got, want) {
+			got, want := awsCredentials(stored()), envOf(tc.want)
+			if !maps.Equal(got, want) {
 				t.Errorf("credentials behind the API = %v, want %v", got, want)
 			}
+			for key := range envOf(tc.env) {
+				if _, kept := got[key]; !kept && !strings.Contains(out, key) {
+					t.Errorf("the output does not say that %s was removed:\n%s", key, out)
+				}
+			}
 		})
+	}
+}
+
+func TestAuthMethodChangeSaysNothingWhenNothingWasThere(t *testing.T) {
+	stored := envStoreAPI(t, map[string]any{"provider": "bedrock", "bedrockAuth": "access-keys"}, "", 0)
+	out, err := runCmd(t, setBedrock("--auth-method", "iam-role")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "Removed") || strings.Contains(out, "unset") || len(awsCredentials(stored())) != 0 {
+		t.Errorf("speaks of credentials that were never there:\n%s", out)
 	}
 }
 
@@ -189,8 +222,11 @@ func TestAuthMethodChangeSaysWhatItCouldNotRemove(t *testing.T) {
 		t.Run("the API refuses: "+args[2], func(t *testing.T) {
 			envStoreAPI(t, saved, oldPair, 500)
 			out, err := runCmd(t, args...)
-			if err != nil {
-				out += err.Error()
+			if args[2] == "setup" {
+				// The error offers a retry, which would not remove the key.
+				if err == nil || !strings.Contains(err.Error(), fix) {
+					t.Errorf("error = %v, want one that names %q", err, fix)
+				}
 			}
 			if !strings.Contains(out, fix) {
 				t.Errorf("the output does not name %q:\n%s", fix, out)
@@ -210,6 +246,20 @@ func TestAuthMethodChangeSaysWhatItCouldNotRemove(t *testing.T) {
 	}
 }
 
+func TestAuthMethodChangeWithAReadOnlyWorkerEnv(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can write a read-only file")
+	}
+	path := dockerInstallWithEnv(t, map[string]any{"provider": "bedrock", "bedrockAuth": "access-keys"}, oldPair)
+	if err := os.Chmod(path, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := runCmd(t, setBedrock("--auth-method", "iam-role")...)
+	if !strings.Contains(out, "worker-env unset AWS_ACCESS_KEY_ID") || strings.Contains(out, "Removed") {
+		t.Errorf("the output does not say that the keys are still there:\n%s", out)
+	}
+}
+
 // A credential of another method that stays (the method did not change) can
 // still win over the chosen one, so the user must hear of it.
 func TestProviderCommandsNameCredentialsOfAnotherMethod(t *testing.T) {
@@ -221,6 +271,14 @@ func TestProviderCommandsNameCredentialsOfAnotherMethod(t *testing.T) {
 		}
 		if !strings.Contains(out, "AWS_ACCESS_KEY_ID") || !strings.Contains(out, "worker-env unset") {
 			t.Errorf("%v: the output does not name the keys that are left:\n%s", args, out)
+		}
+
+		envStoreAPI(t, map[string]any{"provider": "bedrock", "bedrockAuth": "iam-role"}, oldPair, 0)
+		if out, err = runCmd(t, args...); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "AWS_ACCESS_KEY_ID") || !strings.Contains(out, "worker-env unset") {
+			t.Errorf("%v, no Docker: the output does not name the keys that are left:\n%s", args, out)
 		}
 	}
 }
