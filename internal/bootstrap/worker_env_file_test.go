@@ -218,8 +218,9 @@ func TestWorkerEnvFileThatPicksAnotherProviderIsNamed(t *testing.T) {
 // Start and restart both use the rule, and a restart asks it before the worker is stopped.
 func TestStartAndRestartUseTheProviderInConfig(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("ANTHROPIC_API_KEY", "")
-	t.Setenv("ANTHROPIC_BASE_URL", "")
+	for _, key := range slices.Concat(gatewayKeys, providerKeys) {
+		t.Setenv(key, "")
+	}
 	dir := t.TempDir()
 	write := func(name, text string, mode os.FileMode) {
 		t.Helper()
