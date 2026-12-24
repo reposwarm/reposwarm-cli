@@ -119,12 +119,12 @@ func dropFromWorkerAPI(client *api.Client, keys []string) (removed, left []strin
 	if client == nil || len(keys) == 0 {
 		return nil, keys
 	}
-	present, err := workerEnvKeysBehindAPI(client)
+	present, err := workerEnvBehindAPI(client)
 	if err != nil {
 		return nil, keys
 	}
 	for _, key := range keys {
-		if !present[key] {
+		if _, ok := present[key]; !ok {
 			continue
 		}
 		var resp any
@@ -140,17 +140,15 @@ func dropFromWorkerAPI(client *api.Client, keys []string) (removed, left []strin
 // checkBedrockCredentials says what keeps the worker from using the saved auth
 // method: a credential of another one, or a profile it cannot read.
 func checkBedrockCredentials(composeDir string, client *api.Client, method config.BedrockAuthMethod) {
-	present := map[string]bool{}
+	present := map[string]string{}
 	if composeDir != "" {
-		for key, value := range readEnvLines(filepath.Join(composeDir, "worker.env")) {
-			present[key] = value != ""
-		}
+		present = readEnvLines(filepath.Join(composeDir, "worker.env"))
 	} else if client != nil {
-		present, _ = workerEnvKeysBehindAPI(client) // unknown when it fails
+		present, _ = workerEnvBehindAPI(client) // unknown when it fails
 	}
 	var others []string
 	for _, key := range credentialsOfOtherMethods(method) {
-		if present[key] {
+		if present[key] != "" {
 			others = append(others, key)
 		}
 	}

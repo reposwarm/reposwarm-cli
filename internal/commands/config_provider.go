@@ -314,7 +314,7 @@ Examples:
 				oldCredentials = dropOldCredentials(dockerDir, client, savedAuth, chosenAuth, given)
 				if clientErr == nil {
 					for _, key := range oldCredentials {
-						syncErrs = append(syncErrs, fmt.Sprintf("%s: the old value is still there and a retry does not remove it, run: %s", key, unsetCommand(key)))
+						syncErrs = append(syncErrs, fmt.Sprintf("%s: the old value was not removed and a retry may keep it; if it is set, run: %s", key, unsetCommand(key)))
 					}
 				}
 				if len(oldCredentials) == 0 {

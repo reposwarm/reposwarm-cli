@@ -2,6 +2,7 @@ package commands
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -125,9 +126,30 @@ func TestAuthMethodChangeDropsOldCredentialsFromWorkerEnv(t *testing.T) {
 	}
 }
 
+// With Docker the API has a copy, which 'config worker-env list' shows.
+func TestAuthMethodChangeCleansTheAPICopyWithDocker(t *testing.T) {
+	stored := envStoreAPI(t, map[string]any{"provider": "bedrock", "bedrockAuth": "access-keys"}, oldPair, 0)
+	composeDir := loadTestConfig(t).InstallDir + "/temporal"
+	if err := os.MkdirAll(composeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"docker-compose.yml": "services: {}\n", "worker.env": oldPair} {
+		if err := os.WriteFile(composeDir+"/"+name, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := runCmd(t, setBedrock("--auth-method", "iam-role")...); err != nil {
+		t.Fatal(err)
+	}
+	if got := awsCredentials(stored()); len(got) != 0 {
+		t.Errorf("the API still has %v", got)
+	}
+}
+
 // envStoreAPI fakes the API of an install without Docker: it keeps the
 // worker env behind the API, starting with env, and returns a function that
-// reads it. The status refuse, if not 0, is the answer to every DELETE.
+// reads it. The status refuse, if not 0, is the answer to every DELETE; if it
+// is negative, the API does not even list the env.
 func envStoreAPI(t *testing.T, providerConfig map[string]any, env string, refuse int) func() map[string]string {
 	t.Helper()
 	var mu sync.Mutex
@@ -138,6 +160,11 @@ func envStoreAPI(t *testing.T, providerConfig map[string]any, env string, refuse
 		key := strings.TrimPrefix(r.URL.Path, "/workers/worker-1/env/")
 		switch r.Method {
 		case http.MethodGet:
+			if refuse < 0 {
+				w.WriteHeader(500)
+				_, _ = w.Write([]byte(`{"error":"stub refused"}`))
+				return
+			}
 			entries := []map[string]any{{"key": "AWS_PROFILE", "value": "x", "source": "environment", "set": true}}
 			for key := range stored {
 				entries = append(entries, map[string]any{"key": key, "value": "***", "source": ".env", "set": true})
@@ -149,7 +176,7 @@ func envStoreAPI(t *testing.T, providerConfig map[string]any, env string, refuse
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			stored[key] = body["value"]
 		case http.MethodDelete:
-			if refuse != 0 {
+			if refuse > 0 {
 				w.WriteHeader(refuse)
 				_, _ = w.Write([]byte(`{"error":"stub refused"}`))
 				return
@@ -219,19 +246,21 @@ func TestAuthMethodChangeSaysWhatItCouldNotRemove(t *testing.T) {
 	const fix = "reposwarm config worker-env unset AWS_ACCESS_KEY_ID"
 	saved := map[string]any{"provider": "bedrock", "bedrockAuth": "access-keys"}
 	for _, args := range [][]string{setBedrock("--auth-method", "iam-role"), setupBedrock("--auth-method", "iam-role")} {
-		t.Run("the API refuses: "+args[2], func(t *testing.T) {
-			envStoreAPI(t, saved, oldPair, 500)
-			out, err := runCmd(t, args...)
-			if args[2] == "setup" {
-				// The error offers a retry, which would not remove the key.
-				if err == nil || !strings.Contains(err.Error(), fix) {
-					t.Errorf("error = %v, want one that names %q", err, fix)
+		for _, refuse := range []int{500, -1} {
+			t.Run(fmt.Sprintf("the API refuses (%d): %s", refuse, args[2]), func(t *testing.T) {
+				envStoreAPI(t, saved, oldPair, refuse)
+				out, err := runCmd(t, args...)
+				if args[2] == "setup" {
+					// The error offers a retry, which would not remove the key.
+					if err == nil || !strings.Contains(err.Error(), fix) {
+						t.Errorf("error = %v, want one that names %q", err, fix)
+					}
 				}
-			}
-			if !strings.Contains(out, fix) {
-				t.Errorf("the output does not name %q:\n%s", fix, out)
-			}
-		})
+				if !strings.Contains(out, fix) {
+					t.Errorf("the output does not name %q:\n%s", fix, out)
+				}
+			})
+		}
 		t.Run("no API token: "+args[2], func(t *testing.T) {
 			envStoreAPI(t, saved, oldPair, 0)
 			writeTestConfig(t, map[string]any{"installDir": t.TempDir(), "providerConfig": saved})
