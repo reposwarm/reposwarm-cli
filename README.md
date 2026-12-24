@@ -83,6 +83,8 @@ reposwarm show ui                 # Open the web UI
 
 Without a terminal (a script, CI), `new --local` starts the stack and skips the provider and git questions, so a saved provider stays. Afterwards, set a provider with `reposwarm config provider setup --provider ...`, or give the new worker the saved one with `reposwarm config provider set <provider>`. For git, use `reposwarm config worker-env set ...`. Then run `reposwarm restart worker`.
 
+Run it again while RepoSwarm runs and it asks whether to replace the install; `--force` replaces it without asking. Replacing deletes the containers and their data (Temporal history, database tables). It deletes no file: `config.json`, the results in `~/.reposwarm/arch-hub` and everything else in the folder stay, and the old `worker.env` is kept as `temporal/worker.env.bak.<time>`. If the folder has a `temporal/docker-compose.yml` or `temporal/.env` that RepoSwarm did not make, `new --local` stops and changes nothing.
+
 ### 🚀 First Time Setup (Remote Server)
 
 ```bash
@@ -657,7 +659,7 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 | `reposwarm config arch-hub show` | Show where architecture hub output is stored |
 | `reposwarm config arch-hub local <path>` | Store it in a local directory |
 | `reposwarm config arch-hub github` | Store it in a GitHub repo (`--url`, `--repo`, `--token`) |
-| `reposwarm new --local` | Bootstrap complete local installation |
+| `reposwarm new --local` | Bootstrap complete local installation (`--force` replaces a running one without asking) |
 | `reposwarm upgrade` | Local install: same as `upgrade all`. Otherwise: the CLI only |
 | `reposwarm upgrade cli` | Upgrade the CLI binary from GitHub releases (`--force` reinstalls it even when it is up to date) |
 | `reposwarm upgrade api\|ui\|worker` | Local install: pull the latest image and recreate the container. Remote: changes nothing; prints the API's version and says the deployment pipeline manages the services |
