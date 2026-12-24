@@ -349,6 +349,33 @@ func TestSetupKeepsAProfileSetByHand(t *testing.T) {
 	}
 }
 
+// The wizard shows the saved profile, or "default". When Enter leaves another
+// one in the worker, the user must hear of it.
+func TestAProfileThatStaysIsNamed(t *testing.T) {
+	path := dockerInstallWithEnv(t, map[string]any{"provider": "bedrock", "bedrockAuth": "access-keys"}, oldPair+"AWS_PROFILE=team\n")
+	mountAWSFolder(t, path)
+	atATerminal(t)
+	stdinFrom(t, "2\n\n3\n\n\n\n")
+	out, err := runCmd(t, "config", "provider", "setup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readEnvLines(path)["AWS_PROFILE"]; got != "team" || !strings.Contains(out, "AWS_PROFILE=team") {
+		t.Errorf("AWS_PROFILE = %q, want team, and named:\n%s", got, out)
+	}
+}
+
+func TestHalfAPairIsNamedWithoutAMethodToo(t *testing.T) {
+	dockerInstallWithEnv(t, map[string]any{"provider": "bedrock", "bedrockAuth": "access-keys"}, oldPair)
+	out, err := runCmd(t, setupBedrock("--aws-key", "AKNEW")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "worker-env set AWS_SECRET_ACCESS_KEY") {
+		t.Errorf("the missing half is not named:\n%s", out)
+	}
+}
+
 // Naming the method once more does not make the missing key appear.
 func TestAMissingCredentialIsNamedEveryTime(t *testing.T) {
 	dockerInstallWithEnv(t, map[string]any{"provider": "bedrock", "bedrockAuth": "api-keys"}, "")
