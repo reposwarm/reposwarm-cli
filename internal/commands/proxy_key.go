@@ -42,9 +42,6 @@ const (
 func sayAnthropicKeyNeeded() {
 	say("warning", "The LiteLLM proxy key is not used for Anthropic. Set an Anthropic key, then restart the worker:")
 	say("note", "  "+setAnthropicKeyCommand)
-	if saved := savedProviderConfig(); saved.APIKey != "" && saved.APIKey == saved.ProxyKey {
-		say("note", "The saved Anthropic key is the saved proxy key too. If it is right for Anthropic, run '"+clearProxyKeyCommand+"', then: reposwarm config provider set anthropic")
-	}
 }
 
 // sayWhatASwitchLeaves follows a switch without Docker, after vars were sent.
