@@ -60,6 +60,10 @@ func TestRegionReachesTheContainers(t *testing.T) {
 			[][]string{{"config", "set", "awsRegion", "us-west-2"}, set}, "us-west-2"},
 		{"no region given: one from the shell stays", "", "", "AWS_REGION=us-east-2\n", [][]string{set}, "us-east-2"},
 		{"setup with no region: one from the shell stays", "", "", "AWS_REGION=us-east-2\n", [][]string{setup}, "us-east-2"},
+		{"setup --region replaces one from the shell", "", "", "AWS_REGION=us-east-2\n", [][]string{append(setup, "--region", "eu-west-1")}, "eu-west-1"},
+		// The same region in both files does not mean that the CLI chose it.
+		{"no region saved: one in both files stays", "", "AWS_REGION=eu-west-1\n", "AWS_REGION=eu-west-1\n", [][]string{append(set, "--model", "opus")}, "eu-west-1"},
+		{"setup --region, then setup without", "", "", "", [][]string{append(setup, "--region", "eu-west-1"), append(setup, "--model", "opus")}, "eu-west-1"},
 		{"another provider changes nothing", "eu-west-1", "AWS_REGION=eu-west-1\n", "AWS_REGION=eu-west-1\n",
 			[][]string{{"config", "provider", "set", "anthropic", "--region", "us-west-2"}}, "eu-west-1"},
 		{"worker-env unset", "", "A=b\n", "", [][]string{
@@ -139,6 +143,53 @@ func TestRegionOutputSaysWhatIsLeftToDo(t *testing.T) {
 		}
 	})
 
+	t.Run("a kept region and one in the shell", func(t *testing.T) {
+		dockerInstallWithDotEnv(t, map[string]any{"provider": "bedrock"}, "", "AWS_REGION=us-east-2\n")
+		t.Setenv("AWS_REGION", "ap-south-1")
+		out, _ := runCmd(t, "config", "provider", "set", "bedrock")
+		if !strings.Contains(out, "us-east-2") || !strings.Contains(out, "ap-south-1") {
+			t.Errorf("does not name both regions:\n%s", out)
+		}
+	})
+
+	t.Run("unset does not advise a change of provider", func(t *testing.T) {
+		dockerInstallWithDotEnv(t, map[string]any{"provider": "anthropic"}, "A=b\n", "AWS_REGION=us-east-2\n")
+		out, _ := runCmd(t, "config", "worker-env", "unset", "AWS_REGION")
+		if !strings.Contains(out, "worker-env set AWS_REGION us-east-1") || strings.Contains(out, "provider set") {
+			t.Errorf("wrong advice:\n%s", out)
+		}
+	})
+
+	t.Run("a region written in docker-compose.yml", func(t *testing.T) {
+		dockerInstallWithDotEnv(t, map[string]any{"provider": "bedrock"}, "", "")
+		compose := filepath.Join(loadTestConfig(t).InstallDir, "temporal", "docker-compose.yml")
+		if err := os.WriteFile(compose, []byte("services:\n  api:\n    environment:\n      - AWS_REGION=eu-central-1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out, _ := runCmd(t, region...)
+		if !strings.Contains(out, "docker-compose.yml sets AWS_REGION itself") || strings.Contains(out, restartAPI) {
+			t.Errorf("does not say that the region cannot arrive:\n%s", out)
+		}
+	})
+
+	t.Run(".env is read-only", func(t *testing.T) {
+		dockerInstallWithDotEnv(t, map[string]any{"provider": "bedrock"}, "", "")
+		if err := os.Chmod(filepath.Join(loadTestConfig(t).InstallDir, "temporal", ".env"), 0o400); err != nil {
+			t.Fatal(err)
+		}
+		out, _ := runCmd(t, region...)
+		if !strings.Contains(out, "Could not write temporal/.env") {
+			t.Errorf("does not say that .env was not written:\n%s", out)
+		}
+	})
+
+	t.Run("the worker needs a restart too, also without an API token", func(t *testing.T) {
+		dockerInstallWithDotEnv(t, map[string]any{"provider": "bedrock"}, "", "")
+		if out, _ := runCmd(t, region...); !strings.Contains(out, "reposwarm restart worker") {
+			t.Errorf("no word on the worker:\n%s", out)
+		}
+	})
+
 	t.Run("json", func(t *testing.T) {
 		dockerInstallWithDotEnv(t, map[string]any{"provider": "bedrock"}, "A=b\n", "")
 		for _, args := range commands {
@@ -166,6 +217,14 @@ func TestRegionReachesTheContainersWithoutAWorkerEnv(t *testing.T) {
 	}
 	if got := readEnvLines(filepath.Join(composeDir, ".env"))["AWS_REGION"]; got != "eu-west-1" {
 		t.Errorf("AWS_REGION in temporal/.env = %q, want eu-west-1", got)
+	}
+	// The CLI cannot know who set it, so it says that the region stays.
+	out, err := runCmd(t, "config", "worker-env", "unset", "AWS_REGION")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "temporal/.env") {
+		t.Errorf("unset does not say that the containers keep the region:\n%s", out)
 	}
 }
 
