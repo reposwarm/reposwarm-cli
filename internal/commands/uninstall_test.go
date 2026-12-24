@@ -452,6 +452,17 @@ func TestUninstallTouchesOnlyItsOwnDockerProject(t *testing.T) {
 		})
 	}
 
+	// Releases before v1.3.117 named the project after its folder: "temporal".
+	s = newSandbox(t)
+	s.config("")
+	s.install(".reposwarm")
+	compose := strings.Replace(ourCompose, "name: reposwarm\nservices:\n", "services:\n  shop:\n    image: shop\n", 1)
+	s.write(".reposwarm", "temporal/docker-compose.yml", compose)
+	out = s.run("", []string{"OTHER_FOLDER=" + filepath.Join(s.home, ".reposwarm/temporal")}, "uninstall", "--force")
+	if log := s.dockerLog(); !strings.Contains(out, "all data stays") || strings.Contains(log, "volume rm") || strings.Contains(log, "rm -f") {
+		t.Errorf("docker: %s\noutput: %s", log, out)
+	}
+
 	// One edited line does not make our file foreign.
 	s = newSandbox(t)
 	s.config("")
