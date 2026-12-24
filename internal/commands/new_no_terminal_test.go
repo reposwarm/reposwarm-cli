@@ -107,8 +107,13 @@ func TestNewLocalWithoutATerminalKeepsTheProvider(t *testing.T) {
 			if strings.Contains(string(workerEnv), "ARCH_HUB") || strings.Contains(string(workerEnv), "ANTHROPIC") {
 				t.Errorf("provider or git settings were written with nobody to answer:\n%s", workerEnv)
 			}
-			if !strings.Contains(out, "The saved provider was kept: bedrock") {
-				t.Errorf("the output does not say that the saved provider was kept:\n%s", out)
+			for _, text := range []string{"The saved provider was kept: bedrock\n", "reposwarm config provider set bedrock\n", "reposwarm restart worker\n"} {
+				if !strings.Contains(out, text) {
+					t.Errorf("the output lacks %q:\n%s", text, out)
+				}
+			}
+			if strings.Contains(out, "No provider was set") {
+				t.Errorf("the output says that no provider was set:\n%s", out)
 			}
 		})
 	}
@@ -128,7 +133,12 @@ func TestNewLocalSaysHowToSetTheProvider(t *testing.T) {
 		want     []string
 		wantNot  []string
 	}{
-		{"no terminal", false, []string{notSet, withFlag}, []string{interactive}},
+		{"no terminal", false, []string{
+			notSet,
+			withFlag + "anthropic --api-key <key>\n",
+			withFlag + "bedrock --region <region>\n",
+			withFlag + "litellm --proxy-url <url>\n",
+		}, []string{interactive}},
 		{"a no at a terminal", true, []string{interactive}, []string{notSet, withFlag}},
 	}
 	for _, tc := range tests {
