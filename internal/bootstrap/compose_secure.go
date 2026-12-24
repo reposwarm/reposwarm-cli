@@ -761,7 +761,7 @@ func equalStrings(a, b []string) bool {
 // isAWSTarget reports a container path that is the worker's ~/.aws, in any
 // spelling ("//", "/./", trailing "/").
 func isAWSTarget(t string) bool {
-	return t != "" && path.Clean(t) == awsContainerDir
+	return t != "" && path.Clean(t) == AWSContainerDir
 }
 
 func mountTarget(n *yaml.Node) string {
