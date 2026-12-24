@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -8,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/reposwarm/reposwarm-cli/internal/config"
@@ -127,9 +129,33 @@ func checkPortFree(installDir, service, port string, cfg *Config) error {
 
 var workerModule = regexp.MustCompile(`-m (src\.worker|worker\.main)\b`)
 
+// lockService keeps a second command from starting the same service: two
+// restarts would wait for one worker to end and then each start a new one. The
+// lock is on the service's folder, so it leaves no file.
+func lockService(installDir, service string) (release func(), err error) {
+	dir, err := os.Open(filepath.Join(installDir, service))
+	if err != nil {
+		return func() {}, nil // no folder yet: the start clones it or says so
+	}
+	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); errors.Is(err, syscall.EWOULDBLOCK) {
+		dir.Close()
+		return nil, fmt.Errorf("another reposwarm command is starting or restarting the %s; wait until it is done", service)
+	}
+	return func() { dir.Close() }, nil
+}
+
 // LocalStart starts a service locally by spawning the process directly.
 // This is the fallback when the API server is unreachable.
 func LocalStart(installDir string, service string, cfg *Config) error {
+	release, err := lockService(installDir, service)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return start(installDir, service, cfg)
+}
+
+func start(installDir string, service string, cfg *Config) error {
 	info, ok := serviceMap[service]
 	if !ok {
 		return fmt.Errorf("unknown service: %s", service)
@@ -289,9 +315,21 @@ func LocalRestart(installDir string, service string, cfg *Config) error {
 	}
 
 	// Source-based install: stop then start
+	release, err := lockService(installDir, service)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if port := serviceMap[service].Port(cfg); port != "" {
+		if p := ownPortHolder(installDir, port, cfg); p == nil || p.Service != service {
+			if err := checkPortFree(installDir, service, port, cfg); err != nil {
+				return fmt.Errorf("%w\n  Nothing was stopped", err)
+			}
+		}
+	}
 	LocalStop(installDir, service, cfg)
 	time.Sleep(1 * time.Second)
-	return LocalStart(installDir, service, cfg)
+	return start(installDir, service, cfg)
 }
 
 func localStartTemporal(installDir string, cfg *Config) error {
