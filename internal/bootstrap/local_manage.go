@@ -92,7 +92,7 @@ func LocalServiceStatus(installDir string, service string, cfg *Config) (*Servic
 
 	// No command: ps failed, so the process is taken for ours. Nothing is
 	// stopped here, and a start says that the service runs already.
-	if p := FindService(installDir, service); p != nil && (p.Ours || p.args == "") {
+	if p := FindService(installDir, service, cfg); p != nil && (p.Ours || p.args == "") {
 		status.Running = true
 		status.PID = p.pid
 	}
@@ -109,17 +109,11 @@ var DockerCombined = func(dir string, args ...string) ([]byte, error) {
 
 // checkPortFree returns an error that names the program on a port the service
 // needs. It stops nothing: the program can be the user's.
-func checkPortFree(installDir, service, port string) error {
+func checkPortFree(service, port string) error {
 	if !PortInUse("0.0.0.0", port) {
 		return nil
 	}
-	hint := "If that program is yours to stop: kill <PID>. Or choose another port with 'reposwarm config set', then start again"
-	if service != "temporal" {
-		if strays := Strays(installDir, service); len(strays) > 0 {
-			hint = strings.Join(strays, "\n  ")
-		}
-	}
-	return fmt.Errorf("port %s, which the %s needs, is in use by %s; nothing was stopped or started\n  %s", port, service, portHolder(port), hint)
+	return fmt.Errorf("port %s is in use by %s, so the %s was not started\n  If that program is yours to stop: kill <PID>. Or choose another port with 'reposwarm config set', then start again", port, portHolder(port), service)
 }
 
 // LocalStart starts a service locally by spawning the process directly.
@@ -211,9 +205,9 @@ func LocalStop(installDir string, service string, cfg *Config) error {
 	}
 
 	pidPath := filepath.Join(installDir, info.Dir, info.PIDFile)
-	p := FindService(installDir, service)
+	p := FindService(installDir, service, cfg)
 	if p == nil {
-		if strays := Strays(installDir, service); len(strays) > 0 {
+		if strays := Strays(installDir, service, cfg); len(strays) > 0 {
 			return fmt.Errorf("%s has no running process in its PID file, but %s", service, strings.Join(strays, "; "))
 		}
 		if _, err := os.Stat(pidPath); err != nil {
@@ -266,7 +260,7 @@ func localStartTemporal(installDir string, cfg *Config) error {
 		return err
 	}
 	defer release()
-	if err := checkPortFree(installDir, "temporal", cfg.TemporalPort); err != nil {
+	if err := checkPortFree("temporal", cfg.TemporalPort); err != nil {
 		return err
 	}
 
@@ -279,7 +273,7 @@ func localStartTemporal(installDir string, cfg *Config) error {
 func localStartAPI(installDir string, cfg *Config) error {
 	apiDir := filepath.Join(installDir, "api")
 
-	if err := checkPortFree(installDir, "api", orDefaultStr(cfg.APIPort, "3000")); err != nil {
+	if err := checkPortFree("api", orDefaultStr(cfg.APIPort, "3000")); err != nil {
 		return err
 	}
 
@@ -373,7 +367,7 @@ func localStartWorker(installDir string, cfg *Config) error {
 func localStartUI(installDir string, cfg *Config) error {
 	uiDir := filepath.Join(installDir, "ui")
 
-	if err := checkPortFree(installDir, "ui", orDefaultStr(cfg.UIPort, "3001")); err != nil {
+	if err := checkPortFree("ui", orDefaultStr(cfg.UIPort, "3001")); err != nil {
 		return err
 	}
 

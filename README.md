@@ -321,7 +321,7 @@ reposwarm config provider setup \
 #### Provider Management
 
 ```bash
-# Quick-switch provider (keeps other settings)
+# Quick-switch provider (keeps other settings; a change of provider drops the model pins, the same provider only those it cannot use)
 reposwarm config provider set bedrock
 reposwarm config provider set anthropic --check
 
@@ -417,7 +417,7 @@ No made-up AWS key is written to any file. At each start the worker asks its own
 ```bash
 reposwarm uninstall                    # Interactive removal
 reposwarm uninstall --force            # Skip confirmation
-reposwarm uninstall --keep-config      # Keep config.json and worker.env for reinstall
+reposwarm uninstall --keep-config      # Keep config.json and the .env files with keys
 reposwarm uninstall --json             # Only list what it would remove and keep
 ```
 
@@ -428,7 +428,8 @@ It lists what it removes and what it keeps before it acts. It keeps, also with `
 
 - **Every file RepoSwarm did not make.** A folder is removed only when it is empty afterwards, so `--dir ~/projects` never costs you `~/projects`. Links, and the files behind them, stay too.
 - **Your results** in `~/.reposwarm/arch-hub`. Delete that folder yourself when you no longer need it.
-- **An `api`, `worker` or `ui` folder of an old install from source** when it holds a file, change, commit or stash of yours, or when `git` cannot tell. The reason is printed.
+- **An `api`, `worker` or `ui` folder of an old install from source** when it holds a file, change, commit, tag or stash of yours, results in `temp/`, or a running program, or when `git` cannot tell. The reason is printed.
+- **`temporal/` and all data** when you added a service or volume to its `docker-compose.yml`. Only RepoSwarm's containers are removed then.
 - **A process it cannot tell to be RepoSwarm's.** It prints the process and the command to stop it. Processes of an old install from source are stopped only when the `.pid` file, the folder and the start time all match.
 
 ### 🔧 Fix a Stuck Investigation (End-to-End)

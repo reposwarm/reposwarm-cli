@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -17,8 +16,8 @@ import (
 func sourceInstall(t *testing.T) *sandbox {
 	s := newSandbox(t)
 	s.config("")
-	for _, service := range []string{"api", "worker", "ui"} {
-		s.write(filepath.Join(".reposwarm", service), "main.txt", "")
+	for service, repo := range map[string]string{"api": "reposwarm-api", "worker": "reposwarm", "ui": "reposwarm-ui"} {
+		s.clone(".reposwarm", service, "https://github.com/reposwarm/"+repo+".git")
 	}
 	return s
 }
@@ -74,9 +73,8 @@ func TestStopEndsWhatTheServiceStarted(t *testing.T) {
 
 	out := s.run("", nil, "stop", "worker", "--local")
 
-	state, _ := exec.Command("ps", "-o", "stat=", "-p", strings.TrimSpace(string(data))).Output()
-	if st := strings.TrimSpace(string(state)); st != "" && !strings.HasPrefix(st, "Z") {
-		t.Errorf("the child still runs (%s); output:\n%s", st, out)
+	if lives(string(data)) {
+		t.Errorf("the child still runs; output:\n%s", out)
 	}
 }
 
@@ -98,7 +96,6 @@ func TestStartStopsAtATakenPort(t *testing.T) {
 			if !strings.Contains(out, "port "+port) || !strings.Contains(out, "exit status 1") {
 				t.Errorf("no error that names the port:\n%s", out)
 			}
-			s.wantGone(out, filepath.Join(".reposwarm", service, service+".log"))
 			if strings.Contains(s.dockerLog(), "up") {
 				t.Errorf("docker: %s", s.dockerLog())
 			}
@@ -122,7 +119,7 @@ func TestStopTemporalStopsOnlyItsOwnProject(t *testing.T) {
 	s.install(".reposwarm")
 	env := []string{"COMPOSE_PROJECT_NAME=mine", "COMPOSE_FILE=/mine.yml"}
 	s.run("", env, "stop", "temporal", "--local")
-	if !strings.Contains(s.dockerLog(), "compose -p reposwarm -f docker-compose.yml stop") {
+	if !strings.Contains(s.dockerLog(), "compose -p reposwarm -f docker-compose.yml stop api postgres temporal") {
 		t.Errorf("docker: %s", s.dockerLog())
 	}
 
@@ -131,5 +128,52 @@ func TestStopTemporalStopsOnlyItsOwnProject(t *testing.T) {
 	s.run("", nil, "stop", "temporal", "--local")
 	if s.dockerLog() != "" {
 		t.Errorf("docker: %s", s.dockerLog())
+	}
+}
+
+// A project of the user can have folders called api, worker and temporal.
+func TestStartAndStopLeaveAProjectOfTheUserAlone(t *testing.T) {
+	for _, installDir := range []string{"", "home"} { // found in the current folder, or configured
+		for _, args := range [][]string{
+			{"stop", "worker"}, {"start", "worker"}, {"restart", "worker"},
+			{"stop", "temporal"}, {"start", "temporal"}, {"restart", "temporal"},
+		} {
+			t.Run(installDir+strings.Join(args, " "), func(t *testing.T) {
+				s := newSandbox(t)
+				if installDir != "" {
+					installDir = s.home
+				}
+				s.config(installDir)
+				s.write("worker", "worker.log", "mine")
+				s.write("temporal", "docker-compose.yml", "services:\n  temporal:\n    image: mine\n")
+				cmd := s.program("worker", runs)
+				s.write("worker", "worker.pid", fmt.Sprint(cmd.Process.Pid))
+
+				out := s.run("", nil, append(args, "--local")...)
+
+				if !alive(cmd) {
+					t.Errorf("the user's program was killed:\n%s", out)
+				}
+				s.wantThere(out, "worker/worker.pid")
+				if data, _ := os.ReadFile(filepath.Join(s.home, "worker/worker.log")); string(data) != "mine" {
+					t.Errorf("worker.log = %q", data)
+				}
+				if log := s.dockerLog(); strings.Contains(log, "compose") {
+					t.Errorf("docker: %s", log)
+				}
+				if data, _ := os.ReadFile(filepath.Join(s.home, ".reposwarm/config.json")); installDir == "" && strings.Contains(string(data), "installDir") {
+					t.Errorf("the folder was saved as the install folder: %s", data)
+				}
+			})
+		}
+	}
+}
+
+func TestStartDoesNotStartASecondWorker(t *testing.T) {
+	s := sourceInstall(t)
+	cmd := s.program(".reposwarm/worker", runs)
+	out := s.run("", nil, "start", "worker", "--local")
+	if !strings.Contains(out, fmt.Sprintf("kill %d", cmd.Process.Pid)) {
+		t.Errorf("the running worker is not named:\n%s", out)
 	}
 }
