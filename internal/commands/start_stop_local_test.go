@@ -158,7 +158,7 @@ func TestStartAndStopLeaveAProjectOfTheUserAlone(t *testing.T) {
 				if data, _ := os.ReadFile(filepath.Join(s.home, "worker/worker.log")); string(data) != "mine" {
 					t.Errorf("worker.log = %q", data)
 				}
-				if log := s.dockerLog(); strings.Contains(log, "compose") {
+				if log := s.dockerLog(); strings.Contains(log, " up") || strings.Contains(log, " stop") {
 					t.Errorf("docker: %s", log)
 				}
 				if data, _ := os.ReadFile(filepath.Join(s.home, ".reposwarm/config.json")); installDir == "" && strings.Contains(string(data), "installDir") {
