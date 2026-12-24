@@ -214,13 +214,12 @@ func newWorkerEnvSetCmd() *cobra.Command {
 				if envVars == nil {
 					envVars = make(map[string]string)
 				}
-				before := readEnvLines(envPath)[key]
 				envVars[key] = value
 
 				if err := writeWorkerEnvMap(envPath, envVars); err != nil {
 					return fmt.Errorf("writing worker.env: %w", err)
 				}
-				syncComposeVar(filepath.Dir(envPath), key, before, value, true)
+				syncComposeVar(filepath.Dir(envPath), key, value, true)
 
 				// Also try to sync via API (best-effort, don't fail if it errors)
 				if client, clientErr := getClient(); clientErr == nil {
@@ -274,7 +273,7 @@ func newWorkerEnvSetCmd() *cobra.Command {
 				}
 				if err := client.Put(ctx(), "/workers/worker-1/env/"+api.PathSegment(key), body, &resp); err == nil {
 					if cfg, cfgErr := config.Load(); cfgErr == nil {
-						syncComposeVar(filepath.Join(cfg.EffectiveInstallDir(), bootstrap.ComposeSubDir), key, "", value, true)
+						syncComposeVar(filepath.Join(cfg.EffectiveInstallDir(), bootstrap.ComposeSubDir), key, value, true)
 					}
 					if flagJSON {
 						return output.JSON(map[string]any{
@@ -328,8 +327,10 @@ func newWorkerEnvUnsetCmd() *cobra.Command {
 							before := readEnvLines(ep)[key]
 							delete(envVars, key)
 							_ = writeWorkerEnvMap(ep, envVars)
-							syncComposeVar(filepath.Dir(ep), key, before, "", false)
+							unsetComposeVar(filepath.Dir(ep), key, before)
 						}
+					} else if cfg, cfgErr := config.Load(); cfgErr == nil {
+						unsetComposeVar(filepath.Join(cfg.EffectiveInstallDir(), bootstrap.ComposeSubDir), key, "")
 					}
 					if flagJSON {
 						return output.JSON(map[string]any{"key": key, "removed": true})
@@ -361,7 +362,7 @@ func newWorkerEnvUnsetCmd() *cobra.Command {
 			if err := writeWorkerEnvMap(envPath, envVars); err != nil {
 				return fmt.Errorf("writing worker.env: %w", err)
 			}
-			syncComposeVar(filepath.Dir(envPath), key, before, "", false)
+			unsetComposeVar(filepath.Dir(envPath), key, before)
 
 			if flagJSON {
 				return output.JSON(map[string]any{"key": key, "removed": true, "source": "file"})

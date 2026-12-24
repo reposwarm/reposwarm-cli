@@ -204,8 +204,9 @@ Examples:
 
 			switch config.Provider(provider) {
 			case config.ProviderBedrock:
-				regionChosen = region != ""
-				if !regionChosen {
+				// At the prompt, Enter gives us-east-1 too, so that one is no choice
+				regionChosen = regionFlag != "" || (region != "" && region != "us-east-1")
+				if region == "" {
 					region = "us-east-1"
 				}
 				cfg.ProviderConfig.AWSRegion = region
@@ -303,7 +304,9 @@ Examples:
 				composeDir := getComposeDir(cfgLocal)
 				if composeDir != "" {
 					workerEnvPath := filepath.Join(composeDir, "worker.env")
-					regionBefore := readEnvLines(workerEnvPath)["AWS_REGION"]
+					if newRegion, ok := workerVars["AWS_REGION"]; ok {
+						syncComposeVar(composeDir, "AWS_REGION", newRegion, regionChosen)
+					}
 					if err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider, string(oldProvider), droppedPins); err != nil {
 						syncErrs = append(syncErrs, fmt.Sprintf("%s: %v", workerEnvPath, err))
 						if !flagJSON {
@@ -311,9 +314,6 @@ Examples:
 						}
 					} else if !flagJSON {
 						output.F.Success(fmt.Sprintf("Worker env vars written to %s", workerEnvPath))
-					}
-					if newRegion, ok := workerVars["AWS_REGION"]; ok {
-						syncComposeVar(composeDir, "AWS_REGION", regionBefore, newRegion, regionChosen)
 					}
 
 					// Auto-restart worker to pick up new env
@@ -665,7 +665,12 @@ func newProviderSetCmd() *cobra.Command {
 			if bootstrap.IsDockerInstall(installDir) {
 				composeDir := filepath.Join(installDir, bootstrap.ComposeSubDir)
 				workerEnvPath := filepath.Join(composeDir, "worker.env")
-				regionBefore := readEnvLines(workerEnvPath)["AWS_REGION"]
+				if newRegion, ok := workerVars["AWS_REGION"]; ok {
+					// The config has a region and both files had the same one: the CLI wrote it
+					inFile, _ := bootstrap.ReadComposeEnv(composeDir, "AWS_REGION")
+					fromCLI := cfg.ProviderConfig.AWSRegion != "" && inFile == readEnvLines(workerEnvPath)["AWS_REGION"]
+					syncComposeVar(composeDir, "AWS_REGION", newRegion, setRegion != "" || fromCLI)
+				}
 				if !setPinFlag {
 					// A pin line that is already there may be set by hand.
 					for key := range readEnvLines(workerEnvPath) {
@@ -682,9 +687,6 @@ func newProviderSetCmd() *cobra.Command {
 					if !flagJSON {
 						output.F.Success(fmt.Sprintf("Worker env vars written to %s", workerEnvPath))
 					}
-				}
-				if newRegion, ok := workerVars["AWS_REGION"]; ok {
-					syncComposeVar(composeDir, "AWS_REGION", regionBefore, newRegion, setRegion != "")
 				}
 			} else if !setPinFlag {
 				// The API may hold a pin set by hand: only pinning sends pins.
@@ -793,7 +795,7 @@ func newProviderSetCmd() *cobra.Command {
 					}
 					output.F.Warning(fmt.Sprintf("Dropped model pins %s cannot use: %s. %s", provider, strings.Join(droppedNames, ", "), next))
 				}
-				if clientErr == nil {
+				if clientErr == nil || bootstrap.IsDockerInstall(installDir) {
 					output.F.Warning("Restart worker to apply: reposwarm restart worker")
 				}
 			}

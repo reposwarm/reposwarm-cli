@@ -39,11 +39,15 @@ func WriteComposeEnv(composeDir, key, value string) error {
 		return err
 	}
 	if f.multiLine() {
-		return errors.New(".env has a value of more than one line")
+		return errors.New("it seems to have a value of more than one line")
+	}
+	mode := fileMode(path, 0600)
+	if mode&0o200 == 0 {
+		return errors.New("it is read-only")
 	}
 	f.remove(key)
 	if value != "" {
 		f.add([2]string{key, value})
 	}
-	return writeFileAtomic(path, f.bytes(), fileMode(path, 0600))
+	return writeFileAtomic(path, f.bytes(), mode)
 }
