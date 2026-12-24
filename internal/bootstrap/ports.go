@@ -39,6 +39,9 @@ var PortInUse = func(host, port string) bool {
 // port of the new stack. It kills nothing and writes nothing; on an error the
 // services it stopped run again.
 func checkPortsFree(installDir string, cfg *Config, printer Printer) error {
+	// docker compose takes these from the shell before our .env.
+	os.Unsetenv("API_PORT")
+	os.Unsetenv("UI_PORT")
 	bind, err := checkStackSettings(cfg)
 	if err != nil {
 		return nil // setupDocker reports it
@@ -56,7 +59,13 @@ func checkPortsFree(installDir string, cfg *Config, printer Printer) error {
 		{"PostgreSQL", internalBind, "5432"},
 	}
 	var taken []string
+	user := map[string]string{}
 	for _, p := range ports {
+		if first, twice := user[p.port]; twice {
+			taken = append(taken, fmt.Sprintf("  port %s (%s): the %s has this port too", p.port, p.name, first))
+			continue
+		}
+		user[p.port] = p.name
 		if PortInUse(p.host, p.port) {
 			taken = append(taken, fmt.Sprintf("  port %s (%s): %s", p.port, p.name, portHolder(p.port)))
 		}
@@ -65,34 +74,43 @@ func checkPortsFree(installDir string, cfg *Config, printer Printer) error {
 		printer.Success("All ports are free")
 		return nil
 	}
-	startAgain()
-	return fmt.Errorf(`RepoSwarm needs ports that other programs use:
+	state := "Nothing was changed."
+	if err := startAgain(); err != nil {
+		state = fmt.Sprintf("No file was changed, but RepoSwarm's own containers did not start again (%v).", err)
+	}
+	return fmt.Errorf(`RepoSwarm needs ports that are in use:
 %s
-Nothing was changed. Stop these programs, then run this command again.
+%s Free the ports, then run this command again.
   An old RepoSwarm install from source: reposwarm stop
-  Another port for the API or the web UI: reposwarm config set apiPort <port> (or uiPort)`, strings.Join(taken, "\n"))
+  Another port for the API or the web UI: reposwarm config set apiPort <port> (or uiPort)`, strings.Join(taken, "\n"), state)
 }
 
 // stopOwnStack stops the containers of the compose file in composeDir, if
 // there is one. The returned function starts the same services again.
-func stopOwnStack(composeDir string, printer Printer) (startAgain func()) {
+func stopOwnStack(composeDir string, printer Printer) (startAgain func() error) {
 	if _, err := os.Stat(filepath.Join(composeDir, "docker-compose.yml")); err != nil {
-		return func() {}
+		return func() error { return nil }
 	}
-	compose := func(args ...string) string {
+	compose := func(args ...string) (string, error) {
 		cmd := exec.Command("docker", append([]string{"compose"}, args...)...)
 		cmd.Dir = composeDir
-		out, _ := cmd.Output() // a stack that did not stop shows up as a taken port
-		return string(out)
+		out, err := cmd.Output()
+		return string(out), err
 	}
-	running := strings.Fields(compose("ps", "--services", "--status", "running"))
+	services, _ := compose("ps", "--services", "--status", "running", "--status", "restarting")
+	running := strings.Fields(services)
 	printer.Info("Stopping existing containers...")
-	compose("stop")
-	printer.Success("Existing containers stopped")
-	return func() {
-		if len(running) > 0 {
-			compose(append([]string{"start"}, running...)...)
+	if _, err := compose("stop"); err != nil {
+		printer.Warning("Existing containers did not stop") // their ports show up as taken
+	} else {
+		printer.Success("Existing containers stopped")
+	}
+	return func() error {
+		if len(running) == 0 {
+			return nil
 		}
+		_, err := compose(append([]string{"start"}, running...)...)
+		return err
 	}
 }
 
