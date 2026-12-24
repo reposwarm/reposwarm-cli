@@ -223,3 +223,41 @@ func TestProviderSetDropsAnEmptyPin(t *testing.T) {
 		t.Errorf("saved defaultModel = %q, want the built-in ID", got)
 	}
 }
+
+// Changing the region is no choice of a model: only --model replaces the one
+// the user chose, also when a kept pin says something else for its alias.
+func TestProviderSetSameProviderKeepsTheChosenModel(t *testing.T) {
+	const older, chosen = "us.anthropic.claude-sonnet-4-6", "us.anthropic.claude-sonnet-5-5"
+	tests := []struct {
+		name      string
+		pins      map[string]string
+		args      []string
+		wantModel string
+	}{
+		{"with a kept pin", map[string]string{"sonnet": older}, nil, chosen},
+		{"with a kept pin and --pin", map[string]string{"sonnet": older}, []string{"--pin"}, chosen},
+		{"without pins", nil, nil, chosen},
+		{"with --model", map[string]string{"sonnet": older}, []string{"--model", "sonnet"}, older},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			newRecordingServer(t, 200, map[string]any{
+				"defaultModel":   older,
+				"providerConfig": map[string]any{"provider": "bedrock", "modelPins": tc.pins},
+			})
+			steps := [][]string{
+				{"config", "provider", "set", "bedrock", "--region", "us-west-2"},
+				{"config", "model", "set", chosen},
+				append([]string{"config", "provider", "set", "bedrock", "--region", "us-east-2"}, tc.args...),
+			}
+			for _, step := range steps {
+				if _, err := runCmd(t, step...); err != nil {
+					t.Fatalf("%v: %v", step, err)
+				}
+			}
+			if got := loadTestConfig(t).DefaultModel; got != tc.wantModel {
+				t.Errorf("saved defaultModel = %q, want %q", got, tc.wantModel)
+			}
+		})
+	}
+}
