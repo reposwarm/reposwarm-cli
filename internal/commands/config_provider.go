@@ -116,7 +116,8 @@ Examples:
 				switch config.Provider(provider) {
 				case config.ProviderBedrock:
 					if region == "" {
-						region = promptString(reader, "AWS Region", "us-east-1")
+						// Enter keeps the saved region, see below
+						region = promptString(reader, "AWS Region ["+orDefault(cfg.ProviderConfig.AWSRegion, "us-east-1")+"]", "")
 					}
 
 					// Ask for auth method
@@ -200,13 +201,12 @@ Examples:
 				cfg.ProviderConfig.SmallModel = config.ModelForProvider(cfg.ProviderConfig.SmallModel, oldProvider, config.Provider(provider), nil)
 			}
 			cfg.ProviderConfig.Provider = config.Provider(provider)
-			regionChosen := false
+			regionNamed := region != "" // by flag or typed at the prompt
 
 			switch config.Provider(provider) {
 			case config.ProviderBedrock:
-				regionChosen = regionFlag != "" || regionIsChoice(region)
 				if region == "" {
-					region = "us-east-1"
+					region = orDefault(cfg.ProviderConfig.AWSRegion, "us-east-1")
 				}
 				cfg.ProviderConfig.AWSRegion = region
 
@@ -303,8 +303,12 @@ Examples:
 				composeDir := getComposeDir(cfgLocal)
 				if composeDir != "" {
 					workerEnvPath := filepath.Join(composeDir, "worker.env")
-					if newRegion, ok := workerVars["AWS_REGION"]; ok {
-						syncComposeVar(composeDir, "AWS_REGION", newRegion, regionChosen)
+					if config.Provider(provider) == config.ProviderBedrock {
+						if regionNamed {
+							writeComposeVar(composeDir, "AWS_REGION", region)
+						} else {
+							sayOtherRegion(composeDir, region)
+						}
 					}
 					if err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider, string(oldProvider), droppedPins); err != nil {
 						syncErrs = append(syncErrs, fmt.Sprintf("%s: %v", workerEnvPath, err))
@@ -664,11 +668,12 @@ func newProviderSetCmd() *cobra.Command {
 			if bootstrap.IsDockerInstall(installDir) {
 				composeDir := filepath.Join(installDir, bootstrap.ComposeSubDir)
 				workerEnvPath := filepath.Join(composeDir, "worker.env")
-				if newRegion, ok := workerVars["AWS_REGION"]; ok {
-					// A region was saved and both files hold the same one: the CLI wrote it
-					inFile, _ := bootstrap.ReadComposeEnv(composeDir, "AWS_REGION")
-					fromCLI := regionIsChoice(cfg.ProviderConfig.AWSRegion) && inFile == readEnvLines(workerEnvPath)["AWS_REGION"]
-					syncComposeVar(composeDir, "AWS_REGION", newRegion, setRegion != "" || fromCLI)
+				if config.Provider(provider) == config.ProviderBedrock {
+					if setRegion != "" {
+						writeComposeVar(composeDir, "AWS_REGION", setRegion)
+					} else {
+						sayOtherRegion(composeDir, workerVars["AWS_REGION"])
+					}
 				}
 				if !setPinFlag {
 					// A pin line that is already there may be set by hand.

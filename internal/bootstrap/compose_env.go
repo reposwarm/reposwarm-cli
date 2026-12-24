@@ -6,14 +6,6 @@ import (
 	"path/filepath"
 )
 
-// ComposeDefaults are the worker settings docker-compose.yml passes to the
-// containers as ${KEY:-default}, with that default. Compose fills them in from
-// the shell or from temporal/.env, and the result wins over worker.env.
-var ComposeDefaults = map[string]string{
-	"AWS_REGION":     "us-east-1",
-	"DYNAMODB_TABLE": "reposwarm-cache",
-}
-
 // ReadComposeEnv returns the value of key in the .env of composeDir, "" when
 // it is not set there.
 func ReadComposeEnv(composeDir, key string) (string, error) {
@@ -45,9 +37,25 @@ func WriteComposeEnv(composeDir, key, value string) error {
 	if mode&0o200 == 0 {
 		return errors.New("it is read-only")
 	}
-	f.remove(key)
-	if value != "" {
-		f.add([2]string{key, value})
+	if value == "" {
+		f.remove(key)
+	} else {
+		f.set(key, value)
 	}
 	return writeFileAtomic(path, f.bytes(), mode)
+}
+
+// set puts KEY=VALUE where key is set first, as a later line can use it, and
+// drops its other lines. A key that is not there is appended.
+func (f *envFile) set(key, value string) {
+	at := len(f.lines)
+	for i, l := range f.lines {
+		if k, _, ok := envLine(l); ok && k == key {
+			at = i
+			break
+		}
+	}
+	tail := &envFile{lines: f.lines[at:]}
+	tail.remove(key)
+	f.lines = append(append(f.lines[:at:at], key+"="+value), tail.lines...)
 }

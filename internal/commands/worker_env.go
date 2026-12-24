@@ -219,7 +219,7 @@ func newWorkerEnvSetCmd() *cobra.Command {
 				if err := writeWorkerEnvMap(envPath, envVars); err != nil {
 					return fmt.Errorf("writing worker.env: %w", err)
 				}
-				syncComposeVar(filepath.Dir(envPath), key, value, true)
+				writeComposeVar(filepath.Dir(envPath), key, value)
 
 				// Also try to sync via API (best-effort, don't fail if it errors)
 				if client, clientErr := getClient(); clientErr == nil {
@@ -273,7 +273,7 @@ func newWorkerEnvSetCmd() *cobra.Command {
 				}
 				if err := client.Put(ctx(), "/workers/worker-1/env/"+api.PathSegment(key), body, &resp); err == nil {
 					if cfg, cfgErr := config.Load(); cfgErr == nil {
-						syncComposeVar(filepath.Join(cfg.EffectiveInstallDir(), bootstrap.ComposeSubDir), key, value, true)
+						writeComposeVar(filepath.Join(cfg.EffectiveInstallDir(), bootstrap.ComposeSubDir), key, value)
 					}
 					if flagJSON {
 						return output.JSON(map[string]any{
