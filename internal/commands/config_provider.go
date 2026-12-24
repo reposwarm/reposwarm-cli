@@ -68,6 +68,12 @@ Examples:
 				return err
 			}
 
+			// A key in the shell that is the saved proxy key is no Anthropic key
+			shellKey := os.Getenv("ANTHROPIC_API_KEY")
+			if shellKey == cfg.ProviderConfig.ProxyKey {
+				shellKey = ""
+			}
+
 			provider := providerFlag
 			region := regionFlag
 			model := modelFlag
@@ -171,7 +177,7 @@ Examples:
 
 				case config.ProviderAnthropic:
 					if apiKey == "" {
-						apiKey = os.Getenv("ANTHROPIC_API_KEY")
+						apiKey = shellKey
 					}
 					if apiKey == "" {
 						apiKey = promptString(reader, "Anthropic API Key", "")
@@ -242,7 +248,10 @@ Examples:
 			case config.ProviderAnthropic:
 				// Source API key from flag, env var, or config
 				if apiKey == "" {
-					apiKey = os.Getenv("ANTHROPIC_API_KEY")
+					apiKey = shellKey
+				}
+				if apiKey != "" && apiKey == cfg.ProviderConfig.ProxyKey {
+					return fmt.Errorf("this key is saved as the LiteLLM proxy key, so it is not used for Anthropic; if it is your Anthropic key too, first run: %s", clearProxyKeyCommand)
 				}
 				cfg.ProviderConfig.APIKey = apiKey
 
@@ -407,6 +416,9 @@ Examples:
 					}
 					dropOldAuth(writeErr)
 				}
+				if !isDocker {
+					sayWhatASwitchLeaves(client, string(oldProvider), provider, workerVars, writeErr)
+				}
 
 				// Run inference health check after worker has restarted
 				// Skip for Docker installs — API container can't test worker inference
@@ -492,6 +504,10 @@ Examples:
 			// Save config (even if inference failed — user can fix later)
 			if err := config.Save(cfg); err != nil {
 				return fmt.Errorf("saving config: %w", err)
+			}
+
+			if clientErr != nil && !(cfgErr == nil && isLocalInstall(cfgLocal) && getComposeDir(cfgLocal) != "") {
+				sayWhatASwitchLeaves(nil, string(oldProvider), provider, workerVars, clientErr)
 			}
 
 			syncErr := error(nil)
@@ -612,7 +628,18 @@ func newProviderSetCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "set <provider>",
-		Short: "Quick-switch provider (preserves other settings)",
+		Short: "Quick-switch provider (the old provider's keys leave the worker)",
+		Long: `Switch to another LLM provider and update the worker's settings.
+
+In a Docker install the worker holds the keys of one provider at a time. A
+switch removes the others from worker.env and names them:
+  - An Anthropic key, a LiteLLM key or URL and an AWS profile given to
+    'config provider setup' are saved in the CLI config. They come back with
+    'config provider set' when you switch back (the profile while the auth
+    method is still profile or sso).
+  - AWS access keys, a Bedrock API key and a key set with 'config worker-env
+    set' are saved nowhere else. Set them again after you switch back:
+    reposwarm config worker-env set <KEY> <value>`,
 		Args:  friendlyExactArgs(1, "reposwarm config provider set <provider>\n\nProviders: anthropic, bedrock, litellm\n\nExample:\n  reposwarm config provider set bedrock --auth-method iam-role --region us-east-1"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			provider := args[0]
@@ -804,6 +831,9 @@ func newProviderSetCmd() *cobra.Command {
 			}
 			if clientErr == nil {
 
+				if !bootstrap.IsDockerInstall(installDir) {
+					sayWhatASwitchLeaves(client, string(oldProvider), provider, workerVars, writeErr)
+				}
 				// Run inference check if requested (non-Docker only)
 				if checkFlag {
 					if !flagJSON {
@@ -850,6 +880,10 @@ func newProviderSetCmd() *cobra.Command {
 					}
 				}
 			}
+			}
+
+			if clientErr != nil && !bootstrap.IsDockerInstall(installDir) {
+				sayWhatASwitchLeaves(nil, string(oldProvider), provider, workerVars, clientErr)
 			}
 
 			if flagJSON && !checkFlag {
@@ -1203,7 +1237,7 @@ func writeWorkerEnv(path string, vars map[string]string) error {
 // providerExclusiveVars maps provider-specific env vars that should be removed
 // when switching to a different provider.
 var providerExclusiveVars = map[string][]string{
-	"bedrock":   {"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_PROVIDER", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_BEARER_TOKEN_BEDROCK", "AWS_PROFILE"},
+	"bedrock":   {"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_PROVIDER", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_BEARER_TOKEN_BEDROCK", "AWS_PROFILE"},
 	"anthropic": {"ANTHROPIC_API_KEY"},
 	"litellm":   {"ANTHROPIC_BASE_URL"},
 }
@@ -1212,21 +1246,37 @@ var providerExclusiveVars = map[string][]string{
 // If activeProvider is set, removes exclusive vars from other providers, and
 // the model pins that no longer hold: after a change from oldProvider all of
 // them, otherwise those in droppedPins (alias to model ID).
-// Other existing vars not in the new map are preserved.
+// Other existing vars not in the new map are preserved. The user is told which
+// keys were removed.
 func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvider, oldProvider string, droppedPins map[string]string) error {
 	existing := readEnvLines(path)
+	removed := map[string]string{}
+	changed := activeProvider != oldProvider || activeProvider != providerInFile(existing)
+	toAnthropic := activeProvider == string(config.ProviderAnthropic)
+	hadKey := unquoted(existing["ANTHROPIC_API_KEY"]) != ""
+	hadProxyKey := toAnthropic && holdsProxyKey(existing)
+	keepsURL := toAnthropic && vars["ANTHROPIC_API_KEY"] == "" && holdsUnknownKey(existing)
+	if hadProxyKey {
+		if existing["ANTHROPIC_API_KEY"] != vars["ANTHROPIC_API_KEY"] {
+			removed["ANTHROPIC_API_KEY"] = existing["ANTHROPIC_API_KEY"]
+		}
+		delete(existing, "ANTHROPIC_API_KEY")
+	}
 
 	// Remove exclusive vars from other providers
 	if activeProvider != "" {
 		removeStalePins(existing, activeProvider, oldProvider, droppedPins)
 
 		for prov, exclusiveKeys := range providerExclusiveVars {
-			if prov == activeProvider {
-				continue
-			}
 			for _, key := range exclusiveKeys {
-				// Only remove if the new vars don't explicitly set this key
-				if _, inNew := vars[key]; !inNew {
+				value, ok := existing[key]
+				if newValue, inNew := vars[key]; inNew {
+					// A switch can replace a value the user set by hand
+					if changed && ok && value != newValue {
+						removed[key] = value
+					}
+				} else if ok && prov != activeProvider && !(keepsURL && key == "ANTHROPIC_BASE_URL") {
+					removed[key] = value
 					delete(existing, key)
 				}
 			}
@@ -1249,7 +1299,20 @@ func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvid
 		lines = append(lines, fmt.Sprintf("%s=%s", k, existing[k]))
 	}
 
-	return os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0600)
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0600); err != nil {
+		if toAnthropic && !hadKey {
+			sayAnthropicKeyNeeded()
+		}
+		return err
+	}
+	sayRemovedKeys(removed, activeProvider)
+	if toAnthropic && unquoted(existing["ANTHROPIC_API_KEY"]) == "" {
+		sayAnthropicKeyNeeded()
+	}
+	if keepsURL {
+		sayUnknownKeyStays()
+	}
+	return nil
 }
 
 // readEnvLines reads the KEY=value lines of an env file. A file that cannot be
