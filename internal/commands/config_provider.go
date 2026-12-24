@@ -68,6 +68,12 @@ Examples:
 				return err
 			}
 
+			// A key in the shell that is the saved proxy key is no Anthropic key
+			shellKey := os.Getenv("ANTHROPIC_API_KEY")
+			if shellKey == cfg.ProviderConfig.ProxyKey {
+				shellKey = ""
+			}
+
 			provider := providerFlag
 			region := regionFlag
 			model := modelFlag
@@ -158,7 +164,7 @@ Examples:
 
 				case config.ProviderAnthropic:
 					if apiKey == "" {
-						apiKey = os.Getenv("ANTHROPIC_API_KEY")
+						apiKey = shellKey
 					}
 					if apiKey == "" {
 						apiKey = promptString(reader, "Anthropic API Key", "")
@@ -223,9 +229,14 @@ Examples:
 			case config.ProviderAnthropic:
 				// Source API key from flag, env var, or config
 				if apiKey == "" {
-					apiKey = os.Getenv("ANTHROPIC_API_KEY")
+					apiKey = shellKey
 				}
-				cfg.ProviderConfig.APIKey = apiKey
+				if apiKey != "" && apiKey == cfg.ProviderConfig.ProxyKey {
+					return fmt.Errorf("this key is saved as the LiteLLM proxy key, so it is not used for Anthropic; if it is your Anthropic key too, first run: %s", clearProxyKeyCommand)
+				}
+				if apiKey != "" {
+					cfg.ProviderConfig.APIKey = apiKey
+				}
 
 			case config.ProviderLiteLLM:
 				cfg.ProviderConfig.ProxyURL = proxyURL
@@ -344,9 +355,6 @@ Examples:
 				cfg2, cfgErr2 := config.Load()
 				isDocker := cfgErr2 == nil && isLocalInstall(cfg2) && getComposeDir(cfg2) != ""
 				if !isDocker {
-					if provider == string(config.ProviderAnthropic) {
-						dropProxyBehindAPI(client, string(oldProvider), workerVars["ANTHROPIC_API_KEY"] != "", false)
-					}
 					for k, v := range workerVars {
 						body := map[string]string{"value": v}
 						var resp any
@@ -357,6 +365,7 @@ Examples:
 							}
 						}
 					}
+					sayWhatASwitchLeaves(client, string(oldProvider), provider, workerVars)
 				}
 
 				// Run inference health check after worker has restarted
@@ -727,13 +736,13 @@ switch removes the others from worker.env and names them:
 			var client *api.Client
 			client, clientErr = getClient()
 			if clientErr == nil {
-				if provider == string(config.ProviderAnthropic) {
-					dropProxyBehindAPI(client, string(oldProvider), workerVars["ANTHROPIC_API_KEY"] != "", bootstrap.IsDockerInstall(installDir))
-				}
 				for k, v := range workerVars {
 					body := map[string]string{"value": v}
 					var resp any
 					client.Put(ctx(), "/workers/worker-1/env/"+api.PathSegment(k), body, &resp)
+				}
+				if !bootstrap.IsDockerInstall(installDir) {
+					sayWhatASwitchLeaves(client, string(oldProvider), provider, workerVars)
 				}
 
 				// Run inference check if requested (non-Docker only)

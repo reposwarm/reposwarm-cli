@@ -1,6 +1,8 @@
 package commands
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/reposwarm/reposwarm-cli/internal/api"
@@ -26,74 +28,64 @@ func holdsProxyKey(env map[string]string, oldProvider string) bool {
 		(url != "" && (oldProvider == string(config.ProviderLiteLLM) || url == saved.ProxyURL))
 }
 
+const (
+	setAnthropicKeyCommand = "reposwarm config worker-env set ANTHROPIC_API_KEY <your Anthropic key>"
+	clearProxyKeyCommand   = "reposwarm config set proxyKey ''"
+)
+
 func sayAnthropicKeyNeeded() {
-	say("warning", "The LiteLLM proxy key is not used for Anthropic. Set an Anthropic key: reposwarm config provider setup --provider anthropic --api-key <key>")
+	say("warning", "The LiteLLM proxy key is not used for Anthropic. Set an Anthropic key, then restart the worker:")
+	say("note", "  "+setAnthropicKeyCommand)
 }
 
-// maskedByAPI hides a value the way the API does in its answers.
-func maskedByAPI(value string) string {
-	if len(value) > 8 {
-		return value[:4] + "..." + value[len(value)-4:]
-	}
-	return "***"
-}
-
-// dropProxyBehindAPI removes a LiteLLM proxy URL and its key from the worker
-// env behind the API. Call it on a change to anthropic, before the new values
-// are sent. newKey says that they hold an Anthropic key. With Docker (quiet)
-// the worker reads worker.env and the API only has a copy, so nothing is said.
-func dropProxyBehindAPI(client *api.Client, oldProvider string, newKey, quiet bool) {
-	tell := func(msg string) {
-		if !quiet {
-			say("warning", msg)
-		}
-	}
-	saved := savedProviderConfig()
-	wasLiteLLM := oldProvider == string(config.ProviderLiteLLM)
-	env, err := workerEnvBehindAPI(client)
-	if err != nil {
-		if wasLiteLLM || saved.ProxyURL != "" {
-			tell("Could not check the worker for LiteLLM settings, so it may still use the proxy. When the API works, look for ANTHROPIC_BASE_URL in: reposwarm config worker-env list")
-		}
-		return // both stay, so a proxy key still goes to the proxy
-	}
-	key, hasKey := env["ANTHROPIC_API_KEY"]
-	url, hasURL := env["ANTHROPIC_BASE_URL"]
-	isProxyKey := hasKey && saved.ProxyKey != "" && key == maskedByAPI(saved.ProxyKey)
-	isProxyURL := hasURL && (wasLiteLLM || (saved.ProxyURL != "" && url == maskedByAPI(saved.ProxyURL)))
-	if !isProxyURL && !isProxyKey {
-		return // a URL set by hand for something else stays, as holdsProxyKey says
-	}
-	if hasKey && !isProxyKey && !newKey {
-		// Without Docker a switch to a proxy leaves the user's Anthropic key.
-		tell("The worker still uses the proxy: its key may be the proxy's or your own Anthropic key, so nothing was removed. " +
-			"If it is the proxy's: reposwarm config provider setup --provider anthropic --api-key <key>. " +
-			"If it is your own: reposwarm config worker-env unset ANTHROPIC_BASE_URL")
+// sayWhatASwitchLeaves follows a switch without Docker, after vars were sent.
+// The API shows its values masked, so the CLI cannot tell whose a key is and
+// removes none: it names what the other providers left there, and the commands
+// that finish the switch.
+func sayWhatASwitchLeaves(client *api.Client, oldProvider, provider string, vars map[string]string) {
+	if oldProvider == provider {
 		return
 	}
-
-	// The key first: without its URL it would go to Anthropic.
-	var removed []string
-	for _, name := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"} {
-		if _, ok := env[name]; !ok {
+	var env struct {
+		Entries []struct {
+			Key    string `json:"key"`
+			Source string `json:"source"`
+			Set    bool   `json:"set"`
+		} `json:"entries"`
+	}
+	if err := client.Get(ctx(), "/workers/worker-1/env", &env); err != nil {
+		say("warning", fmt.Sprintf("Could not look for settings of %s that the worker still has: %v. When the API works, see what is there: reposwarm config worker-env list", oldProvider, err))
+		return
+	}
+	var left []string
+	hasKey := false
+	for _, entry := range env.Entries {
+		if !entry.Set || entry.Source != ".env" { // the API cannot remove one of its own environment
 			continue
 		}
-		var resp any
-		if err := client.Delete(ctx(), "/workers/worker-1/env/"+api.PathSegment(name), &resp); err != nil {
-			fix := "reposwarm config worker-env unset ANTHROPIC_BASE_URL"
-			if hasKey && !newKey {
-				fix = "reposwarm config worker-env unset ANTHROPIC_API_KEY, then " + fix
-			}
-			tell("Could not remove the LiteLLM settings, so the worker still uses the proxy. Run: " + fix)
-			return
+		hasKey = hasKey || entry.Key == "ANTHROPIC_API_KEY"
+		if _, isNew := vars[entry.Key]; isNew {
+			continue
 		}
-		removed = append(removed, name)
+		for owner, keys := range providerExclusiveVars {
+			if owner != provider && slices.Contains(keys, entry.Key) {
+				left = append(left, entry.Key)
+			}
+		}
 	}
-	if quiet {
-		return
+	slices.Sort(left)
+
+	// The key first: without the URL it would go to Anthropic.
+	needsKey := provider == string(config.ProviderAnthropic) && vars["ANTHROPIC_API_KEY"] == "" && hasKey &&
+		(oldProvider == string(config.ProviderLiteLLM) || slices.Contains(left, "ANTHROPIC_BASE_URL"))
+	if needsKey {
+		say("warning", "ANTHROPIC_API_KEY in the worker env may be the LiteLLM proxy's key. Set your Anthropic key first:")
+		say("note", "  "+setAnthropicKeyCommand)
 	}
-	say("note", "Removed the LiteLLM settings from the worker env: "+strings.Join(removed, ", "))
-	if hasKey && !newKey {
-		sayAnthropicKeyNeeded()
+	if len(left) > 0 {
+		say("warning", "Still in the worker env, so the worker may keep using it: "+strings.Join(left, ", ")+". Nothing was removed. To remove what you do not need, then restart the worker:")
+		for _, key := range left {
+			say("note", "  reposwarm config worker-env unset "+key)
+		}
 	}
 }
