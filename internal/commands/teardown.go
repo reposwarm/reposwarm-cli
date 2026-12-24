@@ -134,7 +134,7 @@ Examples:
 				return fmt.Errorf("docker compose down failed: %w", err)
 			}
 			// Clean up containers from old "temporal" project name (migration)
-			bootstrap.CleanupOldProjectContainers()
+			bootstrap.CleanupOldProjectContainers(composeDir)
 			fmt.Println(output.Green("done"))
 
 			fmt.Println()

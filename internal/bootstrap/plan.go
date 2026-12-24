@@ -16,6 +16,7 @@ type Plan struct {
 	UIRepoURL      string
 	Region         string
 	DefaultModel   string
+	ReplaceInstall bool
 }
 
 // PlanFromConfig creates a Plan from the bootstrap config.
@@ -33,18 +34,24 @@ func PlanFromConfig(cfg *Config, installDir string) *Plan {
 		UIRepoURL:      cfg.UIRepoURL,
 		Region:         cfg.Region,
 		DefaultModel:   cfg.DefaultModel,
+		ReplaceInstall: cfg.ReplaceInstall,
 	}
 }
 
 // Steps returns a human-readable list of what will happen.
 func (p *Plan) Steps() []string {
-	return []string{
+	steps := []string{
 		fmt.Sprintf("Create install directory at %s", p.InstallDir),
 		"Pull Docker images (API, Worker, UI, Temporal, PostgreSQL, DynamoDB Local)",
 		"Start all services via Docker Compose",
 		"Configure the CLI to use your local API",
 		"Verify everything is healthy",
 	}
+	if p.ReplaceInstall {
+		remove := fmt.Sprintf("Delete the containers and data (Temporal history, database tables) of the install in %s; config.json and all other files stay", p.InstallDir)
+		steps = append([]string{remove}, steps...)
+	}
+	return steps
 }
 
 // Ports returns the port mapping for display.
