@@ -702,8 +702,8 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 | `reposwarm workers show <name>` | Worker deep-dive: env, logs, tasks |
 | `reposwarm services` | Process table: PID, status, port, manager |
 | `reposwarm restart [service]` | Restart one or all (`--wait`, `--timeout`) |
-| `reposwarm stop [service]` | Graceful stop of one service, or all when none is named |
-| `reposwarm start <service>` | Start service (`--wait` for health check) |
+| `reposwarm stop [service]` | Graceful stop of one service, or all when none is named. On an old install from source, a process that is not certainly RepoSwarm's is left running and named |
+| `reposwarm start <service>` | Start service (`--wait` for health check). Stops with an error that names the program when the port is taken |
 
 ### Repositories
 
