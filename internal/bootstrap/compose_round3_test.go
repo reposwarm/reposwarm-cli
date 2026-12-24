@@ -118,7 +118,7 @@ func TestMountAWSDirValues(t *testing.T) {
 			_ = os.MkdirAll(tdir, 0o755)
 			log := NewInstallLog(dir)
 			defer log.Close()
-			err := writeLocalStackFiles(tdir, "127.0.0.1", &Config{APIPort: "3000", UIPort: "3001", MountAWSDir: c.mode}, "tok", func(string) string { return "" }, awsDir, &recPrinter{}, log)
+			err := writeLocalStackFiles(tdir, "127.0.0.1", &Config{APIPort: "3000", UIPort: "3001", MountAWSDir: c.mode}, "tok", func(string) string { return "" }, awsDir, &recPrinter{}, log, &LocalSetupResult{})
 			if c.wantErr {
 				if err == nil {
 					t.Fatal("accepted")
@@ -237,7 +237,7 @@ func TestWriteLocalStackFiles_OpenBindWarns(t *testing.T) {
 		_ = os.MkdirAll(tdir, 0o755)
 		log := NewInstallLog(dir)
 		p := &recPrinter{}
-		err := writeLocalStackFiles(tdir, bind, &Config{APIPort: "3000", UIPort: "3001"}, "tok", func(string) string { return "" }, "", p, log)
+		err := writeLocalStackFiles(tdir, bind, &Config{APIPort: "3000", UIPort: "3001"}, "tok", func(string) string { return "" }, "", p, log, &LocalSetupResult{})
 		log.Close()
 		if err != nil {
 			t.Fatal(err)
