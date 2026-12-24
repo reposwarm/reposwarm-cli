@@ -322,13 +322,7 @@ Examples:
 			isBedrock := config.Provider(provider) == config.ProviderBedrock
 			if isBedrock {
 				authChange.readBefore(dockerDir, client, clientErr)
-				inWorker, newProfile := authChange.before["AWS_PROFILE"], workerVars["AWS_PROFILE"]
-				if authChange.given["AWS_PROFILE"] == "" && inWorker != "" && newProfile != "" {
-					delete(workerVars, "AWS_PROFILE") // none was named, so the worker keeps its own
-					if dockerDir != "" && inWorker != newProfile { // the API masks it
-						say("note", fmt.Sprintf("The worker keeps AWS_PROFILE=%s. For another: reposwarm config worker-env set AWS_PROFILE <name>", inWorker))
-					}
-				}
+				authChange.keepProfile(&cfg.ProviderConfig, workerVars)
 			}
 			// dropOldAuth runs once the new values are written
 			var oldCredentials []string // could not be removed
@@ -697,10 +691,6 @@ func newProviderSetCmd() *cobra.Command {
 				}
 			}
 
-			if err := config.Save(cfg); err != nil {
-				return err
-			}
-
 			// Sync worker env
 			workerVars := config.WorkerEnvVars(&cfg.ProviderConfig, cfg.DefaultModel)
 
@@ -725,6 +715,10 @@ func newProviderSetCmd() *cobra.Command {
 			if isBedrock {
 				apiClient, apiErr := getClient()
 				authChange.readBefore(dockerDir, apiClient, apiErr)
+				authChange.keepProfile(&cfg.ProviderConfig, workerVars)
+			}
+			if err := config.Save(cfg); err != nil {
+				return err
 			}
 
 			// Write to worker.env file for Docker installs (offline fallback)

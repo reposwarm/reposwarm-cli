@@ -3,7 +3,8 @@ package commands
 import "github.com/reposwarm/reposwarm-cli/internal/api"
 
 // workerEnvBehindAPI returns what is set in the worker's .env behind the API.
-// The API masks the values. A value from the API's own environment does not
+// It shows settings such as AWS_PROFILE in full and masks the keys (an old or
+// strict one masks all). A value from the API's own environment does not
 // count: the API cannot remove it.
 func workerEnvBehindAPI(client *api.Client) (map[string]string, error) {
 	var env struct {
@@ -14,14 +15,19 @@ func workerEnvBehindAPI(client *api.Client) (map[string]string, error) {
 			Set    bool   `json:"set"`
 		} `json:"entries"`
 	}
-	if err := client.Get(ctx(), "/workers/worker-1/env", &env); err != nil {
+	if err := client.Get(ctx(), "/workers/worker-1/env?reveal=true", &env); err != nil {
 		return nil, err
 	}
-	masked := map[string]string{}
+	found := map[string]string{}
 	for _, entry := range env.Entries {
 		if entry.Set && entry.Source == ".env" {
-			masked[entry.Key] = entry.Value
+			found[entry.Key] = entry.Value
 		}
 	}
-	return masked, nil
+	return found, nil
+}
+
+// isMasked reports whether value is what the API shows instead of a real one.
+func isMasked(value string) bool {
+	return value == "***" || (len(value) == 11 && value[4:7] == "...")
 }

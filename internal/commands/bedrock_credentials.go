@@ -69,6 +69,32 @@ func (c *credentialChange) readBefore(composeDir string, client *api.Client, cli
 	}
 }
 
+// keepProfile leaves the worker's own AWS_PROFILE as it is when the user named
+// none now, and saves its name in pc: the next command writes the saved one.
+// vars are the values to send. Call it after readBefore.
+func (c *credentialChange) keepProfile(pc *config.ProviderConfig, vars map[string]string) {
+	usesProfile := pc.BedrockAuth == config.BedrockAuthProfile || pc.BedrockAuth == config.BedrockAuthSSO
+	inWorker := c.before["AWS_PROFILE"]
+	if !usesProfile || c.given["AWS_PROFILE"] != "" || (inWorker == "" && c.beforeErr == nil) {
+		return // the name in pc is the one to send
+	}
+	delete(vars, "AWS_PROFILE")
+	const another = "reposwarm config worker-env set AWS_PROFILE <name>"
+	switch {
+	case c.beforeErr != nil:
+		pc.AWSProfile = c.savedProfile
+		say("note", "Could not see whether the worker has an AWS_PROFILE, so none was sent. To set one: "+another)
+	case c.composeDir == "" && isMasked(inWorker):
+		pc.AWSProfile = c.savedProfile
+		say("note", "The worker keeps its AWS_PROFILE; the API does not show the name. For another: "+another)
+	default:
+		if pc.AWSProfile != inWorker {
+			say("note", fmt.Sprintf("The worker keeps AWS_PROFILE=%s. For another: %s", inWorker, another))
+		}
+		pc.AWSProfile = inWorker
+	}
+}
+
 // changesMethod reports whether the user asked for another credential.
 func (c *credentialChange) changesMethod() bool {
 	saved := c.saved
