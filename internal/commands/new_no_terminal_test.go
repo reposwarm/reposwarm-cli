@@ -356,6 +356,9 @@ func stubDocker(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
+	portInUse := bootstrap.PortInUse
+	bootstrap.PortInUse = func(string, string) bool { return false }
+	t.Cleanup(func() { bootstrap.PortInUse = portInUse })
 	// A key pair in the shell: the set-up writes it to worker.env.
 	t.Setenv("AWS_ACCESS_KEY_ID", "AKIAFAKE")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "fake")
