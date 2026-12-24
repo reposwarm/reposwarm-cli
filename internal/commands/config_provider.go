@@ -576,12 +576,12 @@ func newProviderSetCmd() *cobra.Command {
 				cfg.ProviderConfig.BedrockAuth = auth
 			}
 
-			// Pins hold the old provider's model IDs. They are dropped below;
-			// after a switch they must not pick the model either.
-			pins := cfg.ProviderConfig.ModelPins
+			// Pins hold the old provider's model IDs: a switch drops them, and
+			// they must not pick the model either.
 			if config.Provider(provider) != oldProvider {
-				pins = nil
+				cfg.ProviderConfig.ModelPins = nil
 			}
+			pins := cfg.ProviderConfig.ModelPins
 
 			// Re-resolve default model for new provider
 			if setModel != "" {
@@ -610,9 +610,6 @@ func newProviderSetCmd() *cobra.Command {
 						cfg.ProviderConfig.ModelPins[a.Alias] = a.Anthropic
 					}
 				}
-			} else {
-				// Clear pins from old provider (they have wrong format)
-				cfg.ProviderConfig.ModelPins = nil
 			}
 
 			if err := config.Save(cfg); err != nil {
