@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -513,5 +514,39 @@ func TestALiteLLMWithoutAURLKeepsBedrock(t *testing.T) {
 	run(setProvider("litellm")...)
 	if got := env(); got["ANTHROPIC_API_KEY"] != newKey || got["ANTHROPIC_BASE_URL"] == "" || got["CLAUDE_CODE_USE_BEDROCK"] != "" {
 		t.Errorf("the switch to LiteLLM is not finished: %v", got)
+	}
+}
+
+// The worker has no key either when worker.env could not be written.
+func TestASwitchThatCannotWriteSaysWhenThereIsNoKey(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can write a read-only file")
+	}
+	for _, args := range [][]string{setProvider("anthropic"), setProvider("anthropic", "--json"), setupProvider("anthropic", "--api-key", "sk-ant-new")} {
+		for env, want := range map[string]bool{"CLAUDE_CODE_USE_BEDROCK=1\n": true, "ANTHROPIC_API_KEY=sk-ant-old\n": false} {
+			path := dockerInstallWithEnv(t, map[string]any{"provider": "bedrock"}, env)
+			if err := os.Chmod(path, 0o400); err != nil {
+				t.Fatal(err)
+			}
+			out, stderr, _ := runCmdStderr(t, args...)
+			if got := strings.Contains(out+stderr, setAnthropicKey); got != want {
+				t.Errorf("%v with %q: says how to set a key = %v, want %v:\n%s%s", args, env, got, want, out, stderr)
+			}
+		}
+	}
+}
+
+// A key saved for both providers leaves with every switch: the advice to set
+// one must say so, or the user sets the same key again and again.
+func TestOneKeyForBothIsSaidNotToLast(t *testing.T) {
+	path := dockerInstallWithEnv(t, map[string]any{"provider": "bedrock", "apiKey": "sk-one", "proxyKey": "sk-one"}, "")
+	for range 2 {
+		out, err := runCmd(t, setProvider("anthropic")...)
+		if err != nil || !strings.Contains(out, "removes it again") {
+			t.Errorf("does not say that the key will not last (%v):\n%s", err, out)
+		}
+		if err := os.WriteFile(path, []byte("ANTHROPIC_API_KEY=sk-one\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
