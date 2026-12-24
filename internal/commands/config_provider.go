@@ -345,7 +345,7 @@ Examples:
 				isDocker := cfgErr2 == nil && isLocalInstall(cfg2) && getComposeDir(cfg2) != ""
 				if !isDocker {
 					if provider == string(config.ProviderAnthropic) {
-						dropProxyBehindAPI(client, workerVars["ANTHROPIC_API_KEY"] != "", false)
+						dropProxyBehindAPI(client, string(oldProvider), workerVars["ANTHROPIC_API_KEY"] != "", false)
 					}
 					for k, v := range workerVars {
 						body := map[string]string{"value": v}
@@ -568,7 +568,8 @@ In a Docker install the worker holds the keys of one provider at a time. A
 switch removes the others from worker.env and names them:
   - An Anthropic key, a LiteLLM key or URL and an AWS profile given to
     'config provider setup' are saved in the CLI config. They come back with
-    'config provider set' when you switch back.
+    'config provider set' when you switch back (the profile while the auth
+    method is still profile or sso).
   - AWS access keys, a Bedrock API key and a key set with 'config worker-env
     set' are saved nowhere else. Set them again after you switch back:
     reposwarm config worker-env set <KEY> <value>`,
@@ -727,7 +728,7 @@ switch removes the others from worker.env and names them:
 			client, clientErr = getClient()
 			if clientErr == nil {
 				if provider == string(config.ProviderAnthropic) {
-					dropProxyBehindAPI(client, workerVars["ANTHROPIC_API_KEY"] != "", bootstrap.IsDockerInstall(installDir))
+					dropProxyBehindAPI(client, string(oldProvider), workerVars["ANTHROPIC_API_KEY"] != "", bootstrap.IsDockerInstall(installDir))
 				}
 				for k, v := range workerVars {
 					body := map[string]string{"value": v}
@@ -1148,10 +1149,12 @@ var providerExclusiveVars = map[string][]string{
 func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvider, oldProvider string, droppedPins map[string]string) error {
 	existing := readEnvLines(path)
 	removed := map[string]string{}
-	dropProxyKey := activeProvider == string(config.ProviderAnthropic) && holdsProxyKey(existing, oldProvider) &&
-		vars["ANTHROPIC_API_KEY"] == ""
-	if dropProxyKey {
-		removed["ANTHROPIC_API_KEY"] = existing["ANTHROPIC_API_KEY"]
+	changed := activeProvider != oldProvider || activeProvider != providerInFile(existing)
+	hadProxyKey := activeProvider == string(config.ProviderAnthropic) && holdsProxyKey(existing, oldProvider)
+	if hadProxyKey {
+		if existing["ANTHROPIC_API_KEY"] != vars["ANTHROPIC_API_KEY"] {
+			removed["ANTHROPIC_API_KEY"] = existing["ANTHROPIC_API_KEY"]
+		}
 		delete(existing, "ANTHROPIC_API_KEY")
 	}
 
@@ -1171,7 +1174,7 @@ func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvid
 					delete(existing, key)
 				}
 				// A proxy key can take the place of an Anthropic key
-				if ok && value != newValue && (!inNew || activeProvider != oldProvider) {
+				if ok && value != newValue && (!inNew || changed) {
 					removed[key] = value
 				}
 			}
@@ -1197,8 +1200,8 @@ func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvid
 	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0600); err != nil {
 		return err
 	}
-	sayRemovedKeys(removed)
-	if dropProxyKey {
+	sayRemovedKeys(removed, activeProvider)
+	if hadProxyKey && vars["ANTHROPIC_API_KEY"] == "" {
 		sayAnthropicKeyNeeded()
 	}
 	return nil
