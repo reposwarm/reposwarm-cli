@@ -191,7 +191,9 @@ Examples:
 			}
 
 			// Apply to config
-			cfg.ProviderConfig.SmallModel = config.ModelForProvider(cfg.ProviderConfig.SmallModel, cfg.EffectiveProvider(), config.Provider(provider), nil)
+			if old := cfg.EffectiveProvider(); config.Provider(provider) != old {
+				cfg.ProviderConfig.SmallModel = config.ModelForProvider(cfg.ProviderConfig.SmallModel, old, config.Provider(provider), nil)
+			}
 			cfg.ProviderConfig.Provider = config.Provider(provider)
 
 			switch config.Provider(provider) {
@@ -600,7 +602,9 @@ func newProviderSetCmd() *cobra.Command {
 				cfg.DefaultModel = config.ModelForProvider(cfg.DefaultModel, oldProvider, config.Provider(provider), pins)
 			}
 
-			cfg.ProviderConfig.SmallModel = config.ModelForProvider(cfg.ProviderConfig.SmallModel, oldProvider, config.Provider(provider), nil)
+			if config.Provider(provider) != oldProvider {
+				cfg.ProviderConfig.SmallModel = config.ModelForProvider(cfg.ProviderConfig.SmallModel, oldProvider, config.Provider(provider), nil)
+			}
 
 			// Handle --pin
 			if setPinFlag {
