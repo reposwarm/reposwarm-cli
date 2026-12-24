@@ -375,9 +375,10 @@ func Set(cfg *Config, key, value string) error {
 		if !IsValidProvider(value) {
 			return fmt.Errorf("unknown provider: %s (valid: anthropic, bedrock, litellm)", value)
 		}
-		// A switch: the saved model and pins are the old provider's IDs.
+		// A switch: the saved models and pins are the old provider's IDs.
 		if old := cfg.EffectiveProvider(); Provider(value) != old {
 			cfg.DefaultModel = ModelForProvider(cfg.DefaultModel, old, Provider(value), nil)
+			cfg.ProviderConfig.SmallModel = ModelForProvider(cfg.ProviderConfig.SmallModel, old, Provider(value), nil)
 			cfg.ProviderConfig.ModelPins = nil
 		}
 		cfg.ProviderConfig.Provider = Provider(value)
