@@ -60,8 +60,8 @@ func TestProviderSetupWithoutATerminalNeedsTheFlag(t *testing.T) {
 
 			_, err := runCmd(t, "config", "provider", "setup")
 
-			if err == nil || !strings.Contains(err.Error(), "--provider") {
-				t.Errorf("error = %v, want one that names --provider", err)
+			if err == nil || !strings.Contains(err.Error(), "reposwarm config provider setup --provider anthropic --api-key <key>") {
+				t.Errorf("error = %v, want one that names a command to run instead", err)
 			}
 			wantBedrockKept(t)
 		})
