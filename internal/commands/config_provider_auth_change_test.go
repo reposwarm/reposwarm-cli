@@ -63,6 +63,15 @@ var authChanges = []authChange{
 	{"set: same method, old name", "long-term-keys", allOld, setBedrock("--auth-method", "access-keys"), allOld},
 	{"set: no method", "access-keys", allOld, setBedrock("--region", "eu-west-1"), allOld},
 
+	// Without a credential for the new method the old one is all there is.
+	{"set: keys to api-keys, no Bedrock key", "access-keys", oldPair + oldToken, setBedrock("--auth-method", "api-keys", "--check"), oldPair + oldToken},
+	{"set: keys to profile, no profile", "access-keys", oldPair, setBedrock("--auth-method", "profile"), oldPair},
+	{"set: keys to sso, no profile", "access-keys", oldPair, setBedrock("--auth-method", "sso"), oldPair},
+	{"set: api-keys to keys, no pair", "api-keys", "AWS_BEARER_TOKEN_BEDROCK=BK\n", setBedrock("--auth-method", "access-keys"), "AWS_BEARER_TOKEN_BEDROCK=BK\n"},
+	{"set: api-keys to keys, half a pair", "api-keys", "AWS_ACCESS_KEY_ID=AK\nAWS_BEARER_TOKEN_BEDROCK=BK\n", setBedrock("--auth-method", "access-keys"),
+		"AWS_ACCESS_KEY_ID=AK\nAWS_BEARER_TOKEN_BEDROCK=BK\n"},
+	{"setup: keys to api-keys, no Bedrock key", "access-keys", oldPair, setupBedrock("--auth-method", "api-keys"), oldPair},
+
 	{"setup: keys to iam-role", "access-keys", oldPair + oldToken, setupBedrock("--auth-method", "iam-role"), ""},
 	{"setup: keys to profile", "access-keys", oldPair + oldToken, setupBedrock("--auth-method", "profile", "--aws-profile", "corp"), "AWS_PROFILE=corp\n"},
 	{"setup: keys to api-keys", "access-keys", oldPair, setupBedrock("--auth-method", "api-keys", "--bedrock-key", "BK"), "AWS_BEARER_TOKEN_BEDROCK=BK\n"},
@@ -78,6 +87,9 @@ var authChanges = []authChange{
 	{"setup: a new profile", "profile", "AWS_PROFILE=OLDPROF\nAWS_DEFAULT_PROFILE=OLDPROF\n", setupBedrock("--auth-method", "profile", "--aws-profile", "corp"), "AWS_PROFILE=corp\n"},
 	{"setup: same method, no key", "access-keys", allOld, setupBedrock("--auth-method", "access-keys"), allOld},
 	{"setup: no method", "access-keys", allOld, setupBedrock("--model", "opus"), allOld},
+	// The keys go to the saved method, so the old token does not fit them.
+	{"setup: a new pair, no method", "access-keys", oldPair + oldToken, setupBedrock("--aws-key", "AKNEW", "--aws-secret", "SKNEW"),
+		"AWS_ACCESS_KEY_ID=AKNEW\nAWS_SECRET_ACCESS_KEY=SKNEW\n"},
 }
 
 func envOf(text string) map[string]string {
@@ -94,7 +106,12 @@ func TestAuthMethodChangeDropsOldCredentialsFromWorkerEnv(t *testing.T) {
 	tests := append(slices.Clone(authChanges),
 		// The token belongs to this pair; giving the pair again changes nothing.
 		authChange{"setup: the same pair again", "access-keys", oldPair + oldToken,
-			setupBedrock("--auth-method", "access-keys", "--aws-key", "AKOLD", "--aws-secret", "SKOLD"), oldPair + oldToken})
+			setupBedrock("--auth-method", "access-keys", "--aws-key", "AKOLD", "--aws-secret", "SKOLD"), oldPair + oldToken},
+		authChange{"setup: the same pair again, in quotes before", "access-keys", "AWS_ACCESS_KEY_ID=\"AKOLD\"\nAWS_SECRET_ACCESS_KEY='SKOLD'\n" + oldToken,
+			setupBedrock("--auth-method", "access-keys", "--aws-key", "AKOLD", "--aws-secret", "SKOLD"), oldPair + oldToken},
+		// An API key for Bedrock does not open CodeCommit.
+		authChange{"setup: keys to api-keys, CodeCommit needs the keys", "access-keys", "CODECOMMIT_ENABLED=true\n" + oldPair,
+			setupBedrock("--auth-method", "api-keys", "--bedrock-key", "BK"), oldPair + "AWS_BEARER_TOKEN_BEDROCK=BK\n"})
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			path := dockerInstallWithEnv(t, map[string]any{"provider": "bedrock", "bedrockAuth": tc.saved}, "GITHUB_TOKEN=ghp_FAKE\n"+tc.env)
@@ -124,8 +141,9 @@ func TestAuthMethodChangeDropsOldCredentialsFromWorkerEnv(t *testing.T) {
 	}
 }
 
-// With Docker the API has a copy, which 'config worker-env list' shows.
-func TestAuthMethodChangeCleansTheAPICopyWithDocker(t *testing.T) {
+// With Docker the worker reads worker.env. The API of --api-url can be another
+// server's, so nothing is deleted there.
+func TestAuthMethodChangeLeavesTheAPIAloneWithDocker(t *testing.T) {
 	stored := envStoreAPI(t, map[string]any{"provider": "bedrock", "bedrockAuth": "access-keys"}, oldPair, 0)
 	composeDir := loadTestConfig(t).InstallDir + "/temporal"
 	if err := os.MkdirAll(composeDir, 0o755); err != nil {
@@ -139,15 +157,21 @@ func TestAuthMethodChangeCleansTheAPICopyWithDocker(t *testing.T) {
 	if _, err := runCmd(t, setBedrock("--auth-method", "iam-role")...); err != nil {
 		t.Fatal(err)
 	}
-	if got := awsCredentials(stored()); len(got) != 0 {
-		t.Errorf("the API still has %v", got)
+	if got := awsCredentials(readEnvLines(composeDir + "/worker.env")); len(got) != 0 {
+		t.Errorf("worker.env still has %v", got)
+	}
+	if got := awsCredentials(stored()); !maps.Equal(got, envOf(oldPair)) {
+		t.Errorf("the API has %v, want what it had", got)
 	}
 }
 
+const refusePuts = -2 // for envStoreAPI
+
 // envStoreAPI fakes the API of an install without Docker: it keeps the
 // worker env behind the API, starting with env, and returns a function that
-// reads it. The status refuse, if not 0, is the answer to every DELETE; if it
-// is negative, the API does not even list the env.
+// reads it. The status refuse, if not 0, is the answer to every DELETE; -1
+// means that the API does not even list the env, refusePuts that it takes no
+// new value.
 func envStoreAPI(t *testing.T, providerConfig map[string]any, env string, refuse int) func() map[string]string {
 	t.Helper()
 	var mu sync.Mutex
@@ -158,7 +182,7 @@ func envStoreAPI(t *testing.T, providerConfig map[string]any, env string, refuse
 		key := strings.TrimPrefix(r.URL.Path, "/workers/worker-1/env/")
 		switch r.Method {
 		case http.MethodGet:
-			if refuse < 0 {
+			if refuse == -1 {
 				w.WriteHeader(500)
 				_, _ = w.Write([]byte(`{"error":"stub refused"}`))
 				return
@@ -170,6 +194,11 @@ func envStoreAPI(t *testing.T, providerConfig map[string]any, env string, refuse
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"entries": entries}})
 			return
 		case http.MethodPut:
+			if refuse == refusePuts {
+				w.WriteHeader(500)
+				_, _ = w.Write([]byte(`{"error":"stub refused"}`))
+				return
+			}
 			var body map[string]string
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			stored[key] = body["value"]
@@ -203,7 +232,7 @@ func envStoreAPI(t *testing.T, providerConfig map[string]any, env string, refuse
 
 func TestAuthMethodChangeDropsOldCredentialsBehindTheAPI(t *testing.T) {
 	// Each setup run waits 3 s for the worker: these cover its three branches.
-	slow := []string{"setup: keys to iam-role", "setup: a new pair", "setup: same method, no key"}
+	slow := []string{"setup: keys to iam-role", "setup: a new pair", "setup: same method, no key", "setup: keys to api-keys, no Bedrock key"}
 	for _, tc := range authChanges {
 		if tc.args[2] == "setup" && !slices.Contains(slow, tc.name) {
 			continue
@@ -244,11 +273,18 @@ func TestAuthMethodChangeSaysWhatItCouldNotRemove(t *testing.T) {
 	const fix = "reposwarm config worker-env unset AWS_ACCESS_KEY_ID"
 	saved := map[string]any{"provider": "bedrock", "bedrockAuth": "access-keys"}
 	for _, args := range [][]string{setBedrock("--auth-method", "iam-role"), setupBedrock("--auth-method", "iam-role")} {
-		for _, refuse := range []int{500, -1} {
+		for _, refuse := range []int{500, -1, refusePuts} {
 			t.Run(fmt.Sprintf("the API refuses (%d): %s", refuse, args[2]), func(t *testing.T) {
-				envStoreAPI(t, saved, oldPair, refuse)
+				fix := fix
+				if refuse == -1 { // the CLI does not know what is there
+					fix = "reposwarm config worker-env list"
+				}
+				stored := envStoreAPI(t, saved, oldPair, refuse)
 				out, err := runCmd(t, args...)
-				if args[2] == "setup" {
+				if got := awsCredentials(stored()); !maps.Equal(got, envOf(oldPair)) {
+					t.Errorf("credentials behind the API = %v, want the old pair", got)
+				}
+				if args[2] == "setup" && refuse == 500 {
 					// The error offers a retry, which would not remove the key.
 					if err == nil || !strings.Contains(err.Error(), fix) {
 						t.Errorf("error = %v, want one that names %q", err, fix)
@@ -266,8 +302,81 @@ func TestAuthMethodChangeSaysWhatItCouldNotRemove(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(out, fix) {
-				t.Errorf("the output does not name %q:\n%s", fix, out)
+			if !strings.Contains(out, "reposwarm config worker-env list") {
+				t.Errorf("the output does not say where to look:\n%s", out)
+			}
+		})
+	}
+}
+
+// The new key comes first: when the API refuses it, the old ones must stay.
+func TestAFailedNewCredentialKeepsTheOldOnes(t *testing.T) {
+	stored := envStoreAPI(t, map[string]any{"provider": "bedrock", "bedrockAuth": "access-keys"}, oldPair+oldToken, refusePuts)
+	_, err := runCmd(t, setupBedrock("--auth-method", "api-keys", "--bedrock-key", "BK")...)
+	if err == nil {
+		t.Error("want an error")
+	}
+	if got := awsCredentials(stored()); !maps.Equal(got, envOf(oldPair+oldToken)) {
+		t.Errorf("credentials behind the API = %v, want the old ones", got)
+	}
+}
+
+func TestAMissingCredentialIsNamedWithTheCommandThatSetsIt(t *testing.T) {
+	for method, want := range map[string]string{
+		"api-keys": "reposwarm config worker-env set AWS_BEARER_TOKEN_BEDROCK",
+		"profile":  "reposwarm config worker-env set AWS_PROFILE",
+	} {
+		dockerInstallWithEnv(t, map[string]any{"provider": "bedrock", "bedrockAuth": "access-keys"}, oldPair)
+		out, err := runCmd(t, setBedrock("--auth-method", method, "--check")...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, text := range []string{want, "reposwarm config worker-env unset AWS_ACCESS_KEY_ID"} {
+			if !strings.Contains(out, text) {
+				t.Errorf("%s: the output does not say %q:\n%s", method, text, out)
+			}
+		}
+	}
+}
+
+// In the wizard only a typed answer is a choice.
+func TestWizardAuthQuestion(t *testing.T) {
+	keys := oldPair + oldToken
+	tests := []struct {
+		name, saved, profile, env, typed, want string
+		savedAfter, profileAfter               string
+	}{
+		{"Enter, access-keys saved", "access-keys", "", keys, "2\nus-west-2\n\n\n\n", keys, "access-keys", ""},
+		{"Enter, nothing saved", "", "", keys, "2\nus-west-2\n\n\n\n", keys, "iam-role", ""},
+		{"Enter, a profile saved", "profile", "corp", "AWS_PROFILE=corp\n", "2\nus-west-2\n\n\n\n", "AWS_PROFILE=corp\n", "profile", "corp"},
+		{"iam-role typed", "access-keys", "", keys, "2\nus-west-2\n1\n\n\n", "", "iam-role", ""},
+		{"profile typed, with a name", "access-keys", "", keys, "2\nus-west-2\n3\ncorp\n\n\n", "AWS_PROFILE=corp\n", "profile", "corp"},
+		{"profile typed, Enter keeps the saved name", "access-keys", "corp", keys, "2\nus-west-2\n3\n\n\n\n", "AWS_PROFILE=corp\n", "profile", "corp"},
+		{"profile typed, no name", "access-keys", "", keys, "2\nus-west-2\n3\n\n\n\n", keys + "AWS_PROFILE=default\n", "profile", "default"},
+		{"api-keys typed, no key", "access-keys", "", keys, "2\nus-west-2\n4\n\n\n\n", keys, "api-keys", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := dockerInstallWithEnv(t, map[string]any{"provider": "bedrock", "bedrockAuth": tc.saved, "awsProfile": tc.profile}, tc.env)
+			atATerminal(t)
+			stdinFrom(t, tc.typed)
+			out, err := runCmd(t, "config", "provider", "setup")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := awsCredentials(readEnvLines(path)), envOf(tc.want); !maps.Equal(got, want) {
+				t.Errorf("credentials in worker.env = %v, want %v\n%s", got, want, out)
+			}
+			saved := loadTestConfig(t).ProviderConfig
+			if string(saved.BedrockAuth) != tc.savedAfter || saved.AWSProfile != tc.profileAfter {
+				t.Errorf("saved %q and profile %q, want %q and %q", saved.BedrockAuth, saved.AWSProfile, tc.savedAfter, tc.profileAfter)
+			}
+			enter := "Enter keeps " + tc.saved
+			if tc.saved == "" {
+				enter = "Enter changes no credential"
+			}
+			if !strings.Contains(out, enter) {
+				t.Errorf("the question does not say %q:\n%s", enter, out)
 			}
 		})
 	}
