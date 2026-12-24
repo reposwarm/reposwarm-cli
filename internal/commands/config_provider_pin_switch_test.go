@@ -295,3 +295,34 @@ func TestProviderSetWithPinReplacesABadPinQuietly(t *testing.T) {
 		t.Errorf("saved sonnet pin = %q, want the Bedrock ID", got)
 	}
 }
+
+// `config model pin` writes every pin anew. It is no advice while good pins
+// are left: it would overwrite them.
+func TestProviderSetAdvisesToPinAgainOnlyWithNoPinLeft(t *testing.T) {
+	const badPin, goodPin = "claude-sonnet-5-5", "us.anthropic.claude-opus-4-6-v1"
+	tests := []struct {
+		name       string
+		pins       map[string]string
+		wantAdvice bool
+	}{
+		{"a good pin is left", map[string]string{"sonnet": badPin, "opus": goodPin}, false},
+		{"no pin is left", map[string]string{"sonnet": badPin}, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			newRecordingServer(t, 200, map[string]any{
+				"providerConfig": map[string]any{"provider": "bedrock", "modelPins": tc.pins},
+			})
+			out, err := runCmd(t, "config", "provider", "set", "bedrock")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out, "sonnet="+badPin) {
+				t.Errorf("the output does not name the dropped pin:\n%s", out)
+			}
+			if got := strings.Contains(out, "reposwarm config model pin"); got != tc.wantAdvice {
+				t.Errorf("advice to pin again = %v, want %v:\n%s", got, tc.wantAdvice, out)
+			}
+		})
+	}
+}
