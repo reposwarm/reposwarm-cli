@@ -1,6 +1,9 @@
 package commands
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/reposwarm/reposwarm-cli/internal/config"
@@ -56,5 +59,49 @@ func TestProviderSwitchRewritesTheSmallModel(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// An API server's table can give an alias another ID on LiteLLM. With no
+// change of provider the saved smallModel is the user's choice and stays.
+func TestSameProviderKeepsTheSmallModel(t *testing.T) {
+	builtIn, err := os.ReadFile("../config/providers.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, litellm, ok := strings.Cut(string(builtIn), `"litellm"`)
+	if !ok {
+		t.Fatal("no litellm in providers.json")
+	}
+	table := head + `"litellm"` + strings.ReplaceAll(litellm, `"claude-haiku-5-5"`, `"proxy/haiku"`)
+
+	for _, args := range [][]string{
+		{"config", "provider", "set", "litellm"},
+		{"config", "provider", "setup", "--non-interactive", "--provider", "litellm"},
+		{"config", "set", "provider", "litellm"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("REPOSWARM_API_TOKEN", "")
+			cfg := &config.Config{}
+			cfg.ProviderConfig.Provider = config.ProviderLiteLLM
+			cfg.ProviderConfig.SmallModel = "claude-haiku-5-5"
+			if err := config.Save(cfg); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(home, ".reposwarm", "providers.json"), []byte(table), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			config.ResetProvidersCache()
+			t.Cleanup(config.ResetProvidersCache)
+
+			if _, err := runCmd(t, args...); err != nil {
+				t.Fatal(err)
+			}
+			if got := loadTestConfig(t).ProviderConfig.SmallModel; got != "claude-haiku-5-5" {
+				t.Errorf("saved smallModel = %q, want it unchanged", got)
+			}
+		})
 	}
 }
