@@ -606,8 +606,8 @@ func newProviderSetCmd() *cobra.Command {
 				if reason := config.RetiredModelReason(cfg.DefaultModel); reason != "" {
 					return fmt.Errorf("model %s (aliases: %s)", reason, aliasList())
 				}
-			} else {
-				cfg.DefaultModel = config.ModelForProvider(cfg.DefaultModel, oldProvider, config.Provider(provider), pins)
+			} else if config.Provider(provider) != oldProvider {
+				cfg.DefaultModel = config.ModelForProvider(cfg.DefaultModel, oldProvider, config.Provider(provider), nil)
 			}
 
 			if config.Provider(provider) != oldProvider {
