@@ -320,8 +320,12 @@ Examples:
 			isBedrock := config.Provider(provider) == config.ProviderBedrock
 			if isBedrock {
 				authChange.readBefore(dockerDir, client, clientErr)
-				if authChange.given["AWS_PROFILE"] == "" && authChange.before["AWS_PROFILE"] != "" {
+				inWorker, newProfile := authChange.before["AWS_PROFILE"], workerVars["AWS_PROFILE"]
+				if authChange.given["AWS_PROFILE"] == "" && inWorker != "" && newProfile != "" {
 					delete(workerVars, "AWS_PROFILE") // none was named, so the worker keeps its own
+					if dockerDir != "" && inWorker != newProfile { // the API masks it
+						say("note", fmt.Sprintf("The worker keeps AWS_PROFILE=%s. For another: reposwarm config worker-env set AWS_PROFILE <name>", inWorker))
+					}
 				}
 			}
 			// dropOldAuth runs once the new values are written

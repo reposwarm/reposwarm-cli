@@ -139,7 +139,7 @@ func (c *credentialChange) finish(method config.BedrockAuthMethod, writeErr erro
 	}
 	var drop []string
 	switch {
-	case c.chosen == "" || (len(missing) == 0 && !c.changesMethod()):
+	case (c.chosen == "" && len(c.given) == 0) || (len(missing) == 0 && !c.changesMethod()):
 		sayStillThere(others, fmt.Sprintf("The auth method is %s, but the worker env also holds %s, and the worker can use that instead", orDefault(string(method), "iam-role"), strings.Join(others, ", ")))
 	case len(missing) > 0:
 		say("warning", fmt.Sprintf("The auth method %s needs %s, and none was given. Set it, then restart the worker:", method, strings.Join(missing, " and ")))
