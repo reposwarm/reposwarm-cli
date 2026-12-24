@@ -121,3 +121,43 @@ func TestConfigSetSameProviderKeepsModelAndPins(t *testing.T) {
 		t.Errorf("saved pins = %v, want them unchanged", cfg.ProviderConfig.ModelPins)
 	}
 }
+
+// `provider set` with the provider it already has is how the region or the
+// auth method is changed. The saved pins are still right and must stay. Only
+// a real switch drops them.
+func TestProviderSetDropsPinsOnlyOnASwitch(t *testing.T) {
+	tests := []struct {
+		name     string
+		saved    string
+		args     []string
+		wantPins bool
+	}{
+		{"a new region", "bedrock", []string{"bedrock", "--region", "us-west-2"}, true},
+		{"a new auth method", "bedrock", []string{"bedrock", "--auth-method", "profile"}, true},
+		{"a new model", "bedrock", []string{"bedrock", "--model", "opus"}, true},
+		{"nothing new", "bedrock", []string{"bedrock"}, true},
+		{"no saved provider means anthropic", "", []string{"anthropic"}, true},
+		{"a switch", "bedrock", []string{"anthropic"}, false},
+		{"a switch from no saved provider", "", []string{"bedrock"}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			newRecordingServer(t, 200, map[string]any{
+				"providerConfig": map[string]any{
+					"provider":  tc.saved,
+					"modelPins": map[string]string{"sonnet": "my-pinned-id"},
+				},
+			})
+			if _, err := runCmd(t, append([]string{"config", "provider", "set"}, tc.args...)...); err != nil {
+				t.Fatal(err)
+			}
+			pins := loadTestConfig(t).ProviderConfig.ModelPins
+			if tc.wantPins && pins["sonnet"] != "my-pinned-id" {
+				t.Errorf("saved pins = %v, want them unchanged", pins)
+			}
+			if !tc.wantPins && len(pins) != 0 {
+				t.Errorf("saved pins = %v, want none", pins)
+			}
+		})
+	}
+}
