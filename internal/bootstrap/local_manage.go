@@ -129,6 +129,16 @@ func checkPortFree(installDir, service, port string, cfg *Config) error {
 
 var workerModule = regexp.MustCompile(`-m (src\.worker|worker\.main)\b`)
 
+// isOurStack tells whether the compose file is ours. Next to a clone of our
+// code one with Temporal in it is, also when the user edited it.
+func isOurStack(installDir string, cfg *Config) bool {
+	if IsOurInstall(installDir) {
+		return true
+	}
+	services, _, _ := ownServices(filepath.Join(installDir, ComposeSubDir))
+	return slices.Contains(services, "temporal") && IsInstallFolder(installDir, cfg)
+}
+
 // lockService keeps a second command from starting the same service: two
 // restarts would wait for one worker to end and then each start a new one. The
 // lock is on the service's folder, so it leaves no file.
@@ -234,7 +244,7 @@ func start(installDir string, service string, cfg *Config) error {
 func LocalStop(installDir string, service string, cfg *Config) error {
 	if service == "temporal" {
 		composeDir := filepath.Join(installDir, ComposeSubDir)
-		if !IsInstallFolder(installDir, cfg) {
+		if !isOurStack(installDir, cfg) {
 			return fmt.Errorf("no docker-compose.yml of RepoSwarm in %s; nothing was stopped", composeDir)
 		}
 		project, err := ownProject(composeDir)
@@ -299,7 +309,7 @@ func LocalRestart(installDir string, service string, cfg *Config) error {
 	if IsDockerInstall(installDir) && !RunsFromSource(installDir, service) {
 		// Docker install: use docker compose up -d --force-recreate
 		// (not "restart" — restart doesn't re-read env_file changes)
-		if !IsInstallFolder(installDir, cfg) {
+		if !isOurStack(installDir, cfg) {
 			return fmt.Errorf("%s was not made by RepoSwarm; nothing was started", composePath)
 		}
 		composeDir := filepath.Join(installDir, ComposeSubDir)
@@ -339,7 +349,7 @@ func localStartTemporal(installDir string, cfg *Config) error {
 	if _, err := os.Stat(composePath); os.IsNotExist(err) {
 		return fmt.Errorf("docker-compose.yml not found at %s", composePath)
 	}
-	if !IsInstallFolder(installDir, cfg) {
+	if !isOurStack(installDir, cfg) {
 		return fmt.Errorf("%s was not made by RepoSwarm; nothing was started", composePath)
 	}
 

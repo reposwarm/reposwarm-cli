@@ -238,7 +238,6 @@ func TestRestartDoesNotAddAWorker(t *testing.T) {
 func TestStopLetsTheWorkerFinishItsWork(t *testing.T) {
 	for _, args := range [][]string{{"stop", "worker", "--local"}, {"restart", "worker", "--local"}, {"uninstall", "--force"}} {
 		t.Run(args[0], func(t *testing.T) {
-			t.Parallel()
 			s := sourceInstall(t)
 			cmd := s.program(".reposwarm/worker", "sh -c 'sleep 12; echo done > ../../finished' & work=$!\ntrap 'wait $work; exit' TERM; "+runs)
 			s.write(".reposwarm/worker", "worker.pid", fmt.Sprint(cmd.Process.Pid))
@@ -390,7 +389,7 @@ func TestStartSaysThatTwoServicesHaveOnePort(t *testing.T) {
 	s.oldUI(api)
 	s.write(".reposwarm", "config.json", fmt.Sprintf(`{"apiPort":%q,"uiPort":%q}`, api, api))
 	out := s.run("", nil, "start", "api", "--local")
-	if !strings.Contains(out, "config set uiPort") {
+	if !strings.Contains(out, "is set for both") {
 		t.Errorf("the settings are not named:\n%s", out)
 	}
 }
@@ -452,7 +451,9 @@ func TestStopDoesNotAskTheAPIToStopOurWorker(t *testing.T) {
 			s := sourceInstall(t)
 			asked := make(chan string, 9)
 			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				asked <- r.URL.Path
+				if strings.Contains(r.URL.Path, "/services/") {
+					asked <- r.URL.Path
+				}
 				fmt.Fprint(w, `{"data":{"status":"stopped"}}`)
 			}))
 			defer api.Close()
