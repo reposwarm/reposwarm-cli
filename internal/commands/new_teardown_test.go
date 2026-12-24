@@ -425,26 +425,38 @@ func TestIsServiceUpLeavesNoConnectionOpen(t *testing.T) {
 	}
 }
 
-// The user can have added lines to our .env. The set-up writes it again.
+// The user can have added lines to our .env. The set-up writes it again, also
+// when uninstall removed the rest and left only that file.
 func TestNewLocalKeepsLinesTheUserAddedToEnv(t *testing.T) {
-	savedBedrockConfig(t)
-	dir := t.TempDir()
 	const env = "API_BEARER_TOKEN=old\nMY_SECRET=only-copy\n"
-	writeTree(t, dir, map[string]string{"temporal/docker-compose.yml": bootstrap.TemporalComposeLocal(), "temporal/.env": env})
+	for _, tc := range []struct {
+		name, flag string
+		files      map[string]string
+	}{
+		{"over an install", "--force", map[string]string{"temporal/docker-compose.yml": bootstrap.TemporalComposeLocal(), "temporal/.env": env}},
+		{"after an uninstall", "--force", map[string]string{"temporal/.env": env}},
+		{"after an uninstall, json", "--json", map[string]string{"temporal/.env": env}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			savedBedrockConfig(t)
+			dir := t.TempDir()
+			writeTree(t, dir, tc.files)
 
-	out, _, err := newLocalOverAnswers(t, "", "--force", "--dir", dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+			out, _, err := newLocalOverAnswers(t, "", tc.flag, "--dir", dir)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	if !strings.Contains(out, ".env.bak.") {
-		t.Errorf("the output does not name the backup:\n%s", out)
+			if !strings.Contains(out, ".env.bak.") {
+				t.Errorf("the output does not name the backup:\n%s", out)
+			}
+			backups, _ := filepath.Glob(filepath.Join(dir, "temporal", ".env.bak.*"))
+			if len(backups) != 1 {
+				t.Fatalf(".env backups = %v, want one", backups)
+			}
+			wantTree(t, filepath.Dir(backups[0]), map[string]string{filepath.Base(backups[0]): env})
+		})
 	}
-	backups, _ := filepath.Glob(filepath.Join(dir, "temporal", ".env.bak.*"))
-	if len(backups) != 1 {
-		t.Fatalf(".env backups = %v, want one", backups)
-	}
-	wantTree(t, filepath.Dir(backups[0]), map[string]string{filepath.Base(backups[0]): env})
 }
 
 func TestNewLocalWithABrokenConfigChangesNothing(t *testing.T) {
