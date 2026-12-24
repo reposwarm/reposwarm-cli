@@ -175,6 +175,100 @@ func TestNewLocalSaysHowToSetTheProvider(t *testing.T) {
 	}
 }
 
+// `config worker-env set` writes to worker.env only when the file is there.
+// `new --local` prints that command, so it must leave the file, also when no
+// provider was set and the shell has no AWS keys to put in it.
+func TestNewLocalLeavesAWorkerEnv(t *testing.T) {
+	const token, hub = "GITHUB_TOKEN=ghp_FAKE\n", "ARCH_HUB_BASE_URL=https://github.com/o\n"
+	git := [][]string{
+		{"config", "worker-env", "set", "GITHUB_TOKEN", "ghp_FAKE"},
+		{"config", "worker-env", "set", "ARCH_HUB_BASE_URL", "https://github.com/o"},
+	}
+	provider := []string{"config", "provider", "setup", "--provider", "anthropic", "--api-key", "k"}
+	tests := []struct {
+		name     string
+		terminal bool
+		steps    [][]string
+		want     []string
+	}{
+		{"a no at a terminal", true, git, []string{token, hub}},
+		{"git, then the provider", false, [][]string{git[0], git[1], provider}, []string{token, hub, "ANTHROPIC_API_KEY=k\n"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := freshNewLocal(t, "\nn\nn\n", tc.terminal, "") // ready, provider, git
+			path := filepath.Join(dir, bootstrap.ComposeSubDir, "worker.env")
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode().Perm(); got != 0o600 {
+				t.Errorf("worker.env mode = %o, want 600", got)
+			}
+			for _, args := range tc.steps {
+				if _, err := runCmd(t, args...); err != nil {
+					t.Fatalf("%v: %v", args, err)
+				}
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, line := range tc.want {
+				if !strings.Contains(string(data), line) {
+					t.Errorf("worker.env lacks %q:\n%s", line, data)
+				}
+			}
+		})
+	}
+}
+
+// A worker.env that is already there keeps every byte.
+func TestNewLocalLeavesAnExistingWorkerEnvAlone(t *testing.T) {
+	const before = "# mine\nGITHUB_TOKEN=ghp_FAKE\n\nB=2\nA=1"
+	dir := freshNewLocal(t, "", false, before)
+	got, err := os.ReadFile(filepath.Join(dir, bootstrap.ComposeSubDir, "worker.env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != before {
+		t.Errorf("worker.env = %q, want it unchanged", got)
+	}
+}
+
+// freshNewLocal runs `new --local` with nothing saved and no AWS keys in the
+// shell, and returns the install directory. A workerEnv other than "" is
+// there before the run.
+func freshNewLocal(t *testing.T, typed string, terminal bool, workerEnv string) string {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Setenv("REPOSWARM_API_TOKEN", "")
+	fakeHTTP(t, func(*http.Request) int { return 200 })
+	stubDocker(t)
+	for _, key := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE"} {
+		t.Setenv(key, "")
+	}
+	stdinFrom(t, typed)
+	if terminal {
+		atATerminal(t)
+	}
+	dir := filepath.Join(t.TempDir(), "install")
+	if workerEnv != "" {
+		composeDir := filepath.Join(dir, bootstrap.ComposeSubDir)
+		if err := os.MkdirAll(composeDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(composeDir, "worker.env"), []byte(workerEnv), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := runCmd(t, "new", "--local", "--dir", dir); err != nil {
+		t.Fatalf("new --local: %v\n%s", err, out)
+	}
+	return dir
+}
+
 // stubDocker leaves a PATH with a docker that starts nothing and says all
 // is well.
 func stubDocker(t *testing.T) {
