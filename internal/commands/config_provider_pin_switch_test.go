@@ -206,3 +206,20 @@ func TestProviderSetDropsPinsTheProviderCannotUse(t *testing.T) {
 		})
 	}
 }
+
+// An API server's table can lack an alias on Bedrock: `config model pin` then
+// saves an empty pin. It must not be sent as an empty model name.
+func TestProviderSetDropsAnEmptyPin(t *testing.T) {
+	newRecordingServer(t, 200, map[string]any{
+		"providerConfig": map[string]any{
+			"provider":  "bedrock",
+			"modelPins": map[string]string{"sonnet": ""},
+		},
+	})
+	if _, err := runCmd(t, "config", "provider", "set", "bedrock", "--model", "sonnet"); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadTestConfig(t).DefaultModel; got != "us.anthropic.claude-sonnet-5-5" {
+		t.Errorf("saved defaultModel = %q, want the built-in ID", got)
+	}
+}
