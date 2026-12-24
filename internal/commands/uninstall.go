@@ -35,7 +35,7 @@ RepoSwarm's is left running and named.
 Examples:
   reposwarm uninstall                # Interactive removal
   reposwarm uninstall --force        # Skip confirmation
-  reposwarm uninstall --keep-config  # Keep config.json and worker.env`,
+  reposwarm uninstall --keep-config  # Keep config.json and the .env files with keys`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := config.Load()
 			if err != nil {
@@ -200,7 +200,7 @@ Examples:
 	}
 
 	cmd.Flags().BoolVar(&forceFlag, "force", false, "Skip confirmation prompt")
-	cmd.Flags().BoolVar(&keepConfigFlag, "keep-config", false, "Keep config.json and worker.env")
+	cmd.Flags().BoolVar(&keepConfigFlag, "keep-config", false, "Keep config.json and the .env files with keys")
 	return cmd
 }
 
