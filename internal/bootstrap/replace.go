@@ -21,7 +21,9 @@ func checkInstallFolder(installDir string) error {
 	ours := IsOurInstall(installDir)
 	if !ours {
 		foreign = append(foreign, "docker-compose.yml")
-		if data, err := os.ReadFile(filepath.Join(composeDir, ".env")); err != nil || !isOurEnv(data) || !strings.Contains(string(data), "API_BEARER_TOKEN=") {
+		// uninstall leaves our .env when it has lines of the user. The set-up
+		// renames such a file and names it.
+		if data, err := os.ReadFile(filepath.Join(composeDir, ".env")); err != nil || !strings.Contains("\n"+string(data), "\nAPI_BEARER_TOKEN=") {
 			foreign = append(foreign, ".env")
 		}
 	}
