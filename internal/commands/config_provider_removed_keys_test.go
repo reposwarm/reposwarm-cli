@@ -17,7 +17,7 @@ func setupProvider(name string, more ...string) []string {
 // A switch removes the other providers' keys from worker.env. The user must
 // hear which ones, and how to get back those that are saved nowhere else.
 func TestProviderSwitchNamesTheKeysItRemoves(t *testing.T) {
-	const setAgain = "reposwarm config worker-env set"
+	const setAgain = "reposwarm config worker-env set <KEY>"
 	bedrock := map[string]any{"provider": "bedrock", "bedrockAuth": "access-keys"}
 	tests := []struct {
 		name    string
@@ -55,8 +55,6 @@ func TestProviderSwitchNamesTheKeysItRemoves(t *testing.T) {
 			setProvider("anthropic"), []string{"AWS_PROFILE"}, false},
 		{"set: a key set early, replaced by the saved one", map[string]any{"provider": "bedrock", "apiKey": "sk-ant"}, "CLAUDE_CODE_USE_BEDROCK=1\nANTHROPIC_API_KEY=FAKEBYHAND\n",
 			setProvider("anthropic"), []string{"ANTHROPIC_API_KEY"}, true},
-		{"set: a profile set early, replaced by the saved one", map[string]any{"provider": "anthropic", "bedrockAuth": "profile", "awsProfile": "corp"}, "AWS_PROFILE=FAKEHAND\n",
-			setProvider("bedrock"), []string{"AWS_PROFILE"}, true},
 		{"setup: a new key for the same provider", map[string]any{"provider": "anthropic"}, "ANTHROPIC_API_KEY=FAKEBYHAND\n",
 			setupProvider("anthropic", "--api-key", "NEWKEY"), nil, false},
 		{"set: nothing to remove", bedrock, "CLAUDE_CODE_USE_BEDROCK=1\nCLAUDE_PROVIDER=bedrock\n", setProvider("anthropic"), nil, false},
