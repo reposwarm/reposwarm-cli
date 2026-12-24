@@ -103,7 +103,12 @@ func (c *credentialChange) missing(method config.BedrockAuthMethod) (keys []stri
 	case config.BedrockAuthAPIKeys:
 		keys = []string{"AWS_BEARER_TOKEN_BEDROCK"}
 	}
-	return slices.DeleteFunc(keys, c.has)
+	return slices.DeleteFunc(keys, func(key string) bool {
+		if len(c.given) > 0 && method == config.BedrockAuthAccessKeys {
+			return c.given[key] != "" // one half of a new pair does not fit the old other half
+		}
+		return c.has(key)
+	})
 }
 
 // finish removes the old credentials once the new values are written, or says
@@ -129,9 +134,12 @@ func (c *credentialChange) finish(method config.BedrockAuthMethod, writeErr erro
 	}
 	missing := c.missing(method)
 
+	if c.noAWSFolder(method) {
+		say("warning", "The worker does not see ~/.aws, so it cannot use a profile. If this machine has ~/.aws and mountAwsDir is not off, this mounts it: reposwarm upgrade all")
+	}
 	var drop []string
 	switch {
-	case !c.changesMethod():
+	case c.chosen == "" || (len(missing) == 0 && !c.changesMethod()):
 		sayStillThere(others, fmt.Sprintf("The auth method is %s, but the worker env also holds %s, and the worker can use that instead", orDefault(string(method), "iam-role"), strings.Join(others, ", ")))
 	case len(missing) > 0:
 		say("warning", fmt.Sprintf("The auth method %s needs %s, and none was given. Set it, then restart the worker:", method, strings.Join(missing, " and ")))
@@ -141,8 +149,11 @@ func (c *credentialChange) finish(method config.BedrockAuthMethod, writeErr erro
 		sayStillThere(others, "The old AWS credentials stay until then: "+strings.Join(others, ", "))
 	case writeErr != nil:
 		sayStillThere(others, "The new values were not all written, so the old AWS credentials stay: "+strings.Join(others, ", "))
-	case (c.needsAWS || c.codeCommitOn()) && method == config.BedrockAuthAPIKeys:
-		sayStillThere(others, "CodeCommit cannot use a Bedrock API key, so the other AWS credentials stay: "+strings.Join(others, ", "))
+	case method == config.BedrockAuthAPIKeys && (c.composeDir == "" || c.needsAWS || c.codeCommitOn()):
+		// With Docker DynamoDB is a local container that takes any key
+		sayStillThere(others, "DynamoDB and CodeCommit cannot use a Bedrock API key, so the other AWS credentials stay: "+strings.Join(others, ", "))
+	case c.noAWSFolder(method):
+		sayStillThere(others, "The old AWS credentials stay until the profile works: "+strings.Join(others, ", "))
 	default:
 		drop = others
 		// The AWS SDK prefers AWS_DEFAULT_PROFILE to the AWS_PROFILE given now.
@@ -154,7 +165,6 @@ func (c *credentialChange) finish(method config.BedrockAuthMethod, writeErr erro
 	if c.newPair() && len(missing) == 0 && writeErr == nil && c.before["AWS_SESSION_TOKEN"] != "" {
 		drop = append(drop, "AWS_SESSION_TOKEN")
 	}
-	c.warnNoAWSFolder(method)
 	return c.remove(drop)
 }
 
@@ -210,15 +220,14 @@ func (c *credentialChange) remove(keys []string) (left []string) {
 	return left
 }
 
-// warnNoAWSFolder says when a Docker worker cannot read the profile.
-func (c *credentialChange) warnNoAWSFolder(method config.BedrockAuthMethod) {
+// noAWSFolder reports whether method needs a profile that a Docker worker cannot
+// read.
+func (c *credentialChange) noAWSFolder(method config.BedrockAuthMethod) bool {
 	if c.composeDir == "" || (method != config.BedrockAuthProfile && method != config.BedrockAuthSSO) {
-		return
+		return false
 	}
 	compose, err := os.ReadFile(filepath.Join(c.composeDir, "docker-compose.yml"))
-	if err == nil && !strings.Contains(string(compose), bootstrap.AWSContainerDir) {
-		say("warning", "The worker does not see ~/.aws, so it cannot use a profile. If this machine has ~/.aws and mountAwsDir is not off, this mounts it: reposwarm upgrade all")
-	}
+	return err == nil && !strings.Contains(string(compose), bootstrap.AWSContainerDir)
 }
 
 func unsetCommand(key string) string {

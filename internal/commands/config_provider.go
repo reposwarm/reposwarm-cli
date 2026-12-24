@@ -320,6 +320,9 @@ Examples:
 			isBedrock := config.Provider(provider) == config.ProviderBedrock
 			if isBedrock {
 				authChange.readBefore(dockerDir, client, clientErr)
+				if authChange.given["AWS_PROFILE"] == "" && authChange.before["AWS_PROFILE"] != "" {
+					delete(workerVars, "AWS_PROFILE") // none was named, so the worker keeps its own
+				}
 			}
 			// dropOldAuth runs once the new values are written
 			var oldCredentials []string // could not be removed
