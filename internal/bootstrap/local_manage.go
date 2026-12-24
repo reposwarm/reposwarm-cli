@@ -5,9 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/reposwarm/reposwarm-cli/internal/config"
@@ -92,32 +90,12 @@ func LocalServiceStatus(installDir string, service string, cfg *Config) (*Servic
 		return status, nil
 	}
 
-	// Check PID file
-	svcDir := filepath.Join(installDir, info.Dir)
-	pidPath := filepath.Join(svcDir, info.PIDFile)
-	pidData, err := os.ReadFile(pidPath)
-	if err != nil {
-		return status, nil // Not running (no PID file)
+	// No command: ps failed, so the process is taken for ours. Nothing is
+	// stopped here, and a start says that the service runs already.
+	if p := FindService(installDir, service); p != nil && (p.Ours || p.args == "") {
+		status.Running = true
+		status.PID = p.pid
 	}
-
-	pid, err := strconv.Atoi(strings.TrimSpace(string(pidData)))
-	if err != nil {
-		return status, nil
-	}
-
-	// Check if process is alive
-	proc, err := os.FindProcess(pid)
-	if err != nil {
-		return status, nil
-	}
-	if err := proc.Signal(syscall.Signal(0)); err != nil {
-		// Process is dead, clean up stale PID file
-		os.Remove(pidPath)
-		return status, nil
-	}
-
-	status.Running = true
-	status.PID = pid
 	return status, nil
 }
 
@@ -129,9 +107,20 @@ var DockerCombined = func(dir string, args ...string) ([]byte, error) {
 	return cmd.CombinedOutput()
 }
 
-// FreePort ends what listens on a port before a start. Tests replace it, so
-// no test signals a process on the host.
-var FreePort = killProcessOnPort
+// checkPortFree returns an error that names the program on a port the service
+// needs. It stops nothing: the program can be the user's.
+func checkPortFree(installDir, service, port string) error {
+	if !PortInUse("0.0.0.0", port) {
+		return nil
+	}
+	hint := "Stop that program, or choose another port with 'reposwarm config set', then start again"
+	if service != "temporal" {
+		if strays := Strays(installDir, service); len(strays) > 0 {
+			hint = strings.Join(strays, "\n  ")
+		}
+	}
+	return fmt.Errorf("port %s, which the %s needs, is in use by %s; nothing was stopped or started\n  %s", port, service, portHolder(port), hint)
+}
 
 // LocalStart starts a service locally by spawning the process directly.
 // This is the fallback when the API server is unreachable.
@@ -202,11 +191,16 @@ func LocalStart(installDir string, service string, cfg *Config) error {
 // LocalStop stops a locally running service.
 func LocalStop(installDir string, service string, cfg *Config) error {
 	if service == "temporal" {
-		temporalDir := filepath.Join(installDir, ComposeSubDir)
-		cmd := exec.Command("docker", "compose", "stop")
-		cmd.Dir = temporalDir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("docker compose stop failed: %w\n%s", err, string(out))
+		composeDir := filepath.Join(installDir, ComposeSubDir)
+		if !IsOurInstall(installDir) {
+			return fmt.Errorf("no docker-compose.yml of RepoSwarm in %s; nothing was stopped", composeDir)
+		}
+		project, err := ownProject(composeDir)
+		if err != nil {
+			return err
+		}
+		if out, err := composeOwn(composeDir, project, "stop"); err != nil {
+			return fmt.Errorf("docker compose stop failed: %w\n%s", err, out)
 		}
 		return nil
 	}
@@ -216,28 +210,20 @@ func LocalStop(installDir string, service string, cfg *Config) error {
 		return fmt.Errorf("unknown service: %s", service)
 	}
 
-	svcDir := filepath.Join(installDir, info.Dir)
-	pidPath := filepath.Join(svcDir, info.PIDFile)
-	pidData, err := os.ReadFile(pidPath)
-	if err != nil {
-		return fmt.Errorf("%s is not running (no PID file)", service)
-	}
-
-	pid, err := strconv.Atoi(strings.TrimSpace(string(pidData)))
-	if err != nil {
+	pidPath := filepath.Join(installDir, info.Dir, info.PIDFile)
+	p := FindService(installDir, service)
+	if p == nil {
+		if strays := Strays(installDir, service); len(strays) > 0 {
+			return fmt.Errorf("%s has no running process in its PID file, but %s", service, strings.Join(strays, "; "))
+		}
+		if _, err := os.Stat(pidPath); err != nil {
+			return fmt.Errorf("%s is not running (no PID file)", service)
+		}
 		os.Remove(pidPath)
-		return fmt.Errorf("invalid PID file for %s", service)
+		return nil // it ended by itself
 	}
-
-	proc, err := os.FindProcess(pid)
-	if err != nil {
-		os.Remove(pidPath)
-		return fmt.Errorf("%s process %d not found", service, pid)
-	}
-
-	if err := proc.Signal(syscall.SIGTERM); err != nil {
-		// Try SIGKILL
-		proc.Signal(syscall.SIGKILL)
+	if err := p.Stop(); err != nil {
+		return err
 	}
 	os.Remove(pidPath)
 	return nil
@@ -280,7 +266,9 @@ func localStartTemporal(installDir string, cfg *Config) error {
 		return err
 	}
 	defer release()
-	FreePort(cfg.TemporalPort)
+	if err := checkPortFree(installDir, "temporal", cfg.TemporalPort); err != nil {
+		return err
+	}
 
 	if out, err := DockerCombined(temporalDir, "compose", "up", "-d"); err != nil {
 		return fmt.Errorf("docker compose up failed: %w\n%s", err, string(out))
@@ -291,7 +279,9 @@ func localStartTemporal(installDir string, cfg *Config) error {
 func localStartAPI(installDir string, cfg *Config) error {
 	apiDir := filepath.Join(installDir, "api")
 
-	killProcessOnPort(cfg.APIPort)
+	if err := checkPortFree(installDir, "api", orDefaultStr(cfg.APIPort, "3000")); err != nil {
+		return err
+	}
 
 	logFile, err := os.Create(filepath.Join(apiDir, "api.log"))
 	if err != nil {
@@ -383,7 +373,9 @@ func localStartWorker(installDir string, cfg *Config) error {
 func localStartUI(installDir string, cfg *Config) error {
 	uiDir := filepath.Join(installDir, "ui")
 
-	killProcessOnPort(orDefaultStr(cfg.UIPort, "3001"))
+	if err := checkPortFree(installDir, "ui", orDefaultStr(cfg.UIPort, "3001")); err != nil {
+		return err
+	}
 
 	logFile, err := os.Create(filepath.Join(uiDir, "ui.log"))
 	if err != nil {

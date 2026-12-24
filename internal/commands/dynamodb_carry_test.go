@@ -894,13 +894,13 @@ func TestCarryDynamoDB_StartedJustBeforeRecreate(t *testing.T) {
 }
 
 // fakeBootstrapDocker stands in for bootstrap's own docker calls (status
-// and compose up) and its port freeing; it records them. The compose
+// and compose up) and its port check; it records the calls. The compose
 // project reports api as running and temporal as stopped, the state run 4e
 // left: `start temporal` must not stop at "already running".
 func fakeBootstrapDocker(t *testing.T) *[]string {
 	t.Helper()
 	var calls []string
-	origD, origF := bootstrap.DockerCombined, bootstrap.FreePort
+	origD, origP := bootstrap.DockerCombined, bootstrap.PortInUse
 	bootstrap.DockerCombined = func(dir string, args ...string) ([]byte, error) {
 		call := strings.Join(args, " ")
 		calls = append(calls, call)
@@ -912,8 +912,8 @@ func fakeBootstrapDocker(t *testing.T) *[]string {
 		}
 		return nil, nil
 	}
-	bootstrap.FreePort = func(port string) { calls = append(calls, "free "+port) }
-	t.Cleanup(func() { bootstrap.DockerCombined, bootstrap.FreePort = origD, origF })
+	bootstrap.PortInUse = func(string, string) bool { return false }
+	t.Cleanup(func() { bootstrap.DockerCombined, bootstrap.PortInUse = origD, origP })
 	return &calls
 }
 
@@ -943,7 +943,7 @@ func TestStartTemporal_AfterCutOff(t *testing.T) {
 			t.Fatalf("err = %v, out %q", err, out)
 		}
 		for _, c := range append(append([]string{}, f.calls...), *bs...) {
-			if strings.HasPrefix(c, "compose up") || strings.HasPrefix(c, "free ") {
+			if strings.HasPrefix(c, "compose up") {
 				t.Errorf("went on: %q", c)
 			}
 		}

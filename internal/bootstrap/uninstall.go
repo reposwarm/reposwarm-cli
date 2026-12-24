@@ -303,17 +303,33 @@ func isGenerated(dir, service, state, path string) bool {
 		service == "worker" && (base == "__pycache__" || strings.HasSuffix(base, ".egg-info"))
 }
 
+// ownProject returns the Docker project of the install. All installs share a
+// project name, so it is an error when the containers belong to another folder.
+func ownProject(composeDir string) (string, error) {
+	project := composeProject(composeDir)
+	if other := otherProjectFolder(project, composeDir); other != "" {
+		return "", fmt.Errorf("the containers of the Docker project %q were started from %s, so they and their data were left alone", project, other)
+	}
+	return project, nil
+}
+
+// composeOwn runs docker compose on our own compose file and project. -p and
+// -f win over COMPOSE_PROJECT_NAME and COMPOSE_FILE in the shell, and over
+// another compose file in the folder.
+func composeOwn(composeDir, project string, args ...string) (string, error) {
+	out, err := DockerCombined(composeDir, append([]string{"compose", "-p", project, "-f", "docker-compose.yml"}, args...)...)
+	return strings.TrimSpace(string(out)), err
+}
+
 // RemoveStack removes the containers and data of the install in installDir.
 func RemoveStack(installDir string) error {
 	composeDir := filepath.Join(installDir, ComposeSubDir)
-	project := composeProject(composeDir)
-	if other := otherProjectFolder(project, composeDir); other != "" {
-		return fmt.Errorf("the containers of the Docker project %q were started from %s, so they and their data were left alone", project, other)
-	}
-	// -p and -f win over COMPOSE_PROJECT_NAME and COMPOSE_FILE in the shell.
-	out, err := DockerCombined(composeDir, "compose", "-p", project, "-f", "docker-compose.yml", "down", "-v")
+	project, err := ownProject(composeDir)
 	if err != nil {
-		return fmt.Errorf("docker compose down: %w\n%s\n    Containers and data can be left. To remove them: docker compose -p %s down -v", err, strings.TrimSpace(string(out)), project)
+		return err
+	}
+	if out, err := composeOwn(composeDir, project, "down", "-v"); err != nil {
+		return fmt.Errorf("docker compose down: %w\n%s\n    Containers and data can be left. To remove them: docker compose -p %s down -v", err, out, project)
 	}
 	CleanupOldProjectContainers(composeDir)
 	return nil

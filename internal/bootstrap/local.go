@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -188,21 +187,6 @@ func SetupLocal(env *Environment, installDir string, cfg *Config, printer Printe
 	return result, nil
 }
 
-// killProcessOnPort attempts to kill any process listening on the given port.
-func killProcessOnPort(port string) {
-	// Use lsof to find the PID
-	out, err := exec.Command("lsof", "-ti", fmt.Sprintf("tcp:%s", port)).Output()
-	if err != nil || len(out) == 0 {
-		return // nothing listening
-	}
-	for _, pidStr := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if pidStr != "" {
-			exec.Command("kill", "-9", pidStr).Run()
-		}
-	}
-	// Give it a moment to release the port
-	time.Sleep(500 * time.Millisecond)
-}
 func setupDocker(installDir string, cfg *Config, token string, printer Printer, log *InstallLog, result *LocalSetupResult) error {
 	temporalDir := filepath.Join(installDir, ComposeSubDir)
 	// Check the settings before anything is stopped or written.
