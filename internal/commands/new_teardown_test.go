@@ -429,16 +429,20 @@ func TestIsServiceUpLeavesNoConnectionOpen(t *testing.T) {
 // when uninstall removed the rest and left only that file.
 func TestNewLocalKeepsLinesTheUserAddedToEnv(t *testing.T) {
 	const env = "API_BEARER_TOKEN=old\nMY_SECRET=only-copy\n"
-	for name, files := range map[string]map[string]string{
-		"over an install":    {"temporal/docker-compose.yml": bootstrap.TemporalComposeLocal(), "temporal/.env": env},
-		"after an uninstall": {"temporal/.env": env},
+	for _, tc := range []struct {
+		name, flag string
+		files      map[string]string
+	}{
+		{"over an install", "--force", map[string]string{"temporal/docker-compose.yml": bootstrap.TemporalComposeLocal(), "temporal/.env": env}},
+		{"after an uninstall", "--force", map[string]string{"temporal/.env": env}},
+		{"after an uninstall, json", "--json", map[string]string{"temporal/.env": env}},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			savedBedrockConfig(t)
 			dir := t.TempDir()
-			writeTree(t, dir, files)
+			writeTree(t, dir, tc.files)
 
-			out, _, err := newLocalOverAnswers(t, "", "--force", "--dir", dir)
+			out, _, err := newLocalOverAnswers(t, "", tc.flag, "--dir", dir)
 			if err != nil {
 				t.Fatal(err)
 			}
