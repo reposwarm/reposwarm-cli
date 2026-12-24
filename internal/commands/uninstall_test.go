@@ -495,10 +495,15 @@ services:
 	}
 }
 
-// program starts a shell script that looks like python and runs in dir.
+// program starts a shell script that runs in dir and looks like python, or like
+// node in an api folder.
 func (s *sandbox) program(dir, script string) *exec.Cmd {
 	s.t.Helper()
-	path := s.write("tools", "python", "#!/bin/sh\n"+script)
+	name := "python"
+	if filepath.Base(dir) == "api" {
+		name = "node"
+	}
+	path := s.write("tools", name, "#!/bin/sh\n"+script)
 	if err := os.Chmod(path, 0o755); err != nil {
 		s.t.Fatal(err)
 	}
