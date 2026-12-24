@@ -582,6 +582,14 @@ func newProviderSetCmd() *cobra.Command {
 				cfg.ProviderConfig.ModelPins = nil
 			}
 			pins := cfg.ProviderConfig.ModelPins
+			var droppedPins []string
+			for alias, id := range pins {
+				if !pinFitsProvider(id, config.Provider(provider)) {
+					delete(pins, alias)
+					droppedPins = append(droppedPins, alias+"="+id)
+				}
+			}
+			sort.Strings(droppedPins)
 
 			// Re-resolve default model for new provider
 			if setModel != "" {
@@ -737,6 +745,9 @@ func newProviderSetCmd() *cobra.Command {
 
 			if !flagJSON {
 				output.Successf("Switched to %s (model: %s)", provider, cfg.DefaultModel)
+				if len(droppedPins) > 0 {
+					output.F.Warning(fmt.Sprintf("Dropped model pins %s cannot use: %s. Pin again: reposwarm config model pin", provider, strings.Join(droppedPins, ", ")))
+				}
 				if clientErr == nil {
 					output.F.Warning("Restart worker to apply: reposwarm restart worker")
 				}
@@ -755,6 +766,22 @@ func newProviderSetCmd() *cobra.Command {
 	cmd.Flags().StringVar(&setArchHubRepo, "arch-hub-repo", "", "Architecture hub repo name (default: architecture-hub)")
 	cmd.Flags().StringVar(&setGitToken, "github-token", "", "GitHub token for repo access")
 	return cmd
+}
+
+// pinFitsProvider reports whether the provider can use a pinned model ID.
+// Releases before v1.3.212 could leave the old provider's pins behind, and a
+// pinned model can be retired since.
+func pinFitsProvider(id string, provider config.Provider) bool {
+	if config.RetiredModelReason(id) != "" {
+		return false
+	}
+	switch provider {
+	case config.ProviderBedrock:
+		return !strings.HasPrefix(id, "claude-")
+	case config.ProviderAnthropic:
+		return !strings.Contains(id, "anthropic.claude-")
+	}
+	return true // a LiteLLM proxy names its own models
 }
 
 func newProviderShowCmd() *cobra.Command {
