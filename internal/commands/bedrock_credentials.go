@@ -172,6 +172,10 @@ func (c *credentialChange) finish(method config.BedrockAuthMethod, writeErr erro
 		for _, key := range missing {
 			say("note", "  reposwarm config worker-env set "+key+" <value>")
 		}
+		if c.newPair() && c.before["AWS_SESSION_TOKEN"] != "" {
+			say("note", "The old AWS_SESSION_TOKEN does not fit the new pair. Remove it, or set the new pair's own:")
+			say("note", "  "+unsetCommand("AWS_SESSION_TOKEN"))
+		}
 		sayStillThere(others, "The old AWS credentials stay until then: "+strings.Join(others, ", "))
 	case writeErr != nil:
 		sayStillThere(others, "The new values were not all written, so the old AWS credentials stay: "+strings.Join(others, ", "))
