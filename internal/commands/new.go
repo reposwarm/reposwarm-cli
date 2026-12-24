@@ -822,6 +822,9 @@ func setupArchHub(reader *bufio.Reader, cfg *config.Config) {
 
 	// 1. GitHub token
 	existingEnv, _ := bootstrap.ReadWorkerEnvFile(cfg.EffectiveInstallDir())
+	if existingEnv == nil { // no worker.env yet
+		existingEnv = make(map[string]string)
+	}
 	existingToken := existingEnv["GITHUB_TOKEN"]
 
 	if existingToken != "" {
