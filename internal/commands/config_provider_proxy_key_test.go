@@ -329,10 +329,7 @@ func TestASwitchSaysWhenTheAPICannotList(t *testing.T) {
 func TestASwitchKeepsAKeyThatMayNotBeTheProxys(t *testing.T) {
 	const unsetURL = "reposwarm config worker-env unset ANTHROPIC_BASE_URL"
 	for _, args := range [][]string{setProvider("anthropic"), setupProvider("anthropic")} {
-		path := dockerInstallWithEnv(t, savedLiteLLM, "ANTHROPIC_API_KEY=sk-proxy\nANTHROPIC_BASE_URL=http://proxy.example:4000\n")
-		if _, err := runCmd(t, "config", "worker-env", "set", "ANTHROPIC_API_KEY", "sk-ant-NEWKEY222222"); err != nil {
-			t.Fatal(err)
-		}
+		path := dockerInstallWithEnv(t, savedLiteLLM, "ANTHROPIC_API_KEY=sk-ant-NEWKEY222222\nANTHROPIC_BASE_URL=http://proxy.example:4000\n")
 		for range 2 { // the second run sees no switch
 			out, err := runCmd(t, args...)
 			if err != nil {
