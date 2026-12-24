@@ -126,6 +126,11 @@ func fakeWorkerEnvAPI(t *testing.T, saved map[string]any, env map[string]string,
 		case r.Method == http.MethodPut:
 			var body map[string]string
 			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["value"] == "refused" {
+				w.WriteHeader(400)
+				_, _ = w.Write([]byte(`{"error":"stub refused"}`))
+				return
+			}
 			stored[key] = body["value"]
 		case down && r.Method == http.MethodGet:
 			w.WriteHeader(500)
@@ -288,6 +293,20 @@ func TestThePrintedCommandsFinishASwitchWithoutDocker(t *testing.T) {
 	got := env()
 	if _, hasURL := got["ANTHROPIC_BASE_URL"]; ran != 2 || hasURL || got["ANTHROPIC_API_KEY"] != "sk-ant-REALKEY5678" {
 		t.Errorf("after %d commands the env is %v\n%s", ran, got, out)
+	}
+}
+
+// A key that did not arrive leaves the proxy's there: the URL must not go first.
+func TestASwitchWithARefusedKeyAsksForTheKeyFirst(t *testing.T) {
+	saved := map[string]any{"provider": "litellm", "proxyUrl": "http://p", "proxyKey": "sk-proxy", "apiKey": "refused"}
+	fakeWorkerEnvAPI(t, saved, proxyEnv, false)
+	out, err := runCmd(t, setProvider("anthropic")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, url := strings.Index(out, setAnthropicKey), strings.Index(out, "worker-env unset ANTHROPIC_BASE_URL")
+	if key < 0 || url < key {
+		t.Errorf("does not ask for the key before the URL goes:\n%s", out)
 	}
 }
 

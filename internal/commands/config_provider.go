@@ -354,18 +354,22 @@ Examples:
 				// For non-Docker installs, also sync env vars via API
 				cfg2, cfgErr2 := config.Load()
 				isDocker := cfgErr2 == nil && isLocalInstall(cfg2) && getComposeDir(cfg2) != ""
+				var writeErr error
 				if !isDocker {
 					for k, v := range workerVars {
 						body := map[string]string{"value": v}
 						var resp any
 						if err := client.Put(ctx(), "/workers/worker-1/env/"+api.PathSegment(k), body, &resp); err != nil {
+							writeErr = err
 							syncErrs = append(syncErrs, fmt.Sprintf("%s: %v", k, err))
 							if !flagJSON {
 								output.F.Warning(fmt.Sprintf("Could not set worker env %s: %v", k, err))
 							}
 						}
 					}
-					sayWhatASwitchLeaves(client, string(oldProvider), provider, workerVars)
+				}
+				if !isDocker {
+					sayWhatASwitchLeaves(client, string(oldProvider), provider, workerVars, writeErr)
 				}
 
 				// Run inference health check after worker has restarted
@@ -735,16 +739,19 @@ switch removes the others from worker.env and names them:
 			// Also sync via API if available (non-Docker or no --check)
 			var client *api.Client
 			client, clientErr = getClient()
+			writeErr := clientErr
 			if clientErr == nil {
 				for k, v := range workerVars {
 					body := map[string]string{"value": v}
 					var resp any
-					client.Put(ctx(), "/workers/worker-1/env/"+api.PathSegment(k), body, &resp)
-				}
-				if !bootstrap.IsDockerInstall(installDir) {
-					sayWhatASwitchLeaves(client, string(oldProvider), provider, workerVars)
+					if err := client.Put(ctx(), "/workers/worker-1/env/"+api.PathSegment(k), body, &resp); err != nil {
+						writeErr = err
+					}
 				}
 
+				if !bootstrap.IsDockerInstall(installDir) {
+					sayWhatASwitchLeaves(client, string(oldProvider), provider, workerVars, writeErr)
+				}
 				// Run inference check if requested (non-Docker only)
 				if checkFlag {
 					if !flagJSON {

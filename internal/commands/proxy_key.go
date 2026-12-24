@@ -36,13 +36,17 @@ const (
 func sayAnthropicKeyNeeded() {
 	say("warning", "The LiteLLM proxy key is not used for Anthropic. Set an Anthropic key, then restart the worker:")
 	say("note", "  "+setAnthropicKeyCommand)
+	if saved := savedProviderConfig(); saved.APIKey != "" && saved.APIKey == saved.ProxyKey {
+		say("note", "The saved Anthropic key is the saved proxy key too. If it is right for Anthropic, run '"+clearProxyKeyCommand+"', then: reposwarm config provider set anthropic")
+	}
 }
 
 // sayWhatASwitchLeaves follows a switch without Docker, after vars were sent.
+// writeErr says that not all of them arrived.
 // The API shows its values masked, so the CLI cannot tell whose a key is and
 // removes none: it names what the other providers left there, and the commands
 // that finish the switch.
-func sayWhatASwitchLeaves(client *api.Client, oldProvider, provider string, vars map[string]string) {
+func sayWhatASwitchLeaves(client *api.Client, oldProvider, provider string, vars map[string]string, writeErr error) {
 	if oldProvider == provider {
 		return
 	}
@@ -76,7 +80,7 @@ func sayWhatASwitchLeaves(client *api.Client, oldProvider, provider string, vars
 	slices.Sort(left)
 
 	// The key first: without the URL it would go to Anthropic.
-	needsKey := provider == string(config.ProviderAnthropic) && vars["ANTHROPIC_API_KEY"] == "" && hasKey &&
+	needsKey := provider == string(config.ProviderAnthropic) && (vars["ANTHROPIC_API_KEY"] == "" || writeErr != nil) && hasKey &&
 		(oldProvider == string(config.ProviderLiteLLM) || slices.Contains(left, "ANTHROPIC_BASE_URL"))
 	if needsKey {
 		say("warning", "ANTHROPIC_API_KEY in the worker env may be the LiteLLM proxy's key. Set your Anthropic key first:")
