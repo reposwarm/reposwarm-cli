@@ -672,6 +672,13 @@ func newProviderSetCmd() *cobra.Command {
 						output.F.Success(fmt.Sprintf("Worker env vars written to %s", workerEnvPath))
 					}
 				}
+			} else if !setPinFlag {
+				// The API may hold a pin set by hand: only pinning sends pins.
+				for key := range workerVars {
+					if _, isPin := pinLineAlias(key); isPin {
+						delete(workerVars, key)
+					}
+				}
 			}
 
 			// For Docker installs with --check, verify the written env file
