@@ -451,6 +451,12 @@ func localStartWorker(installDir string, cfg *Config) error {
 	for k, v := range cfg.ProviderEnvVars {
 		startCmd.Env = append(startCmd.Env, fmt.Sprintf("%s=%s", k, v))
 	}
+	fromFile, err := workerEnvFile(filepath.Join(workerDir, ".env"), cfg)
+	if err != nil {
+		logFile.Close()
+		return err
+	}
+	startCmd.Env = append(startCmd.Env, fromFile...) // last, so it wins, as in the API
 	if err := startCmd.Start(); err != nil {
 		logFile.Close()
 		return fmt.Errorf("starting worker: %w", err)

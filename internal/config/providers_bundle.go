@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -257,4 +259,57 @@ func GitProviderEnvVars(gitProvider string) []EnvRequirement {
 		reqs = append(reqs, EnvRequirement{Key: ev.Key, Desc: ev.Desc, Required: ev.Required, Alts: ev.Alts})
 	}
 	return reqs
+}
+
+// workerSettings are settings that the worker reads beyond providers.json. The
+// list is WORKER_SETTINGS in reposwarm-api, src/routes/workers.ts.
+var workerSettings = []string{
+	"ARCH_HUB_BASE_URL", "ARCH_HUB_FILES_DIR", "ARCH_HUB_LOCAL_PATH", "ARCH_HUB_MODE", "ARCH_HUB_REPO_NAME",
+	"AZURE_DEVOPS_ENABLED", "AZURE_DEVOPS_PROJECT", "BITBUCKET_ENABLED", "BITBUCKET_HOST", "BITBUCKET_WORKSPACE",
+	"CODECOMMIT_ENABLED", "CODECOMMIT_PASSWORD", "CODECOMMIT_USERNAME", "GITLAB_ENABLED", "GITLAB_HOST",
+	"DEFAULT_ORG_NAME", "DEFAULT_REPO_URL", "DYNAMODB_ENDPOINT", "DYNAMODB_ENDPOINT_URL", "DYNAMODB_TABLE",
+	"GIT_USER_EMAIL", "GIT_USER_NAME", "LOCAL_TESTING", "LOG_LEVEL", "MAX_TOKENS",
+	"PROMPT_CONTEXT_STORAGE", "PROMPT_CONTEXT_STORAGE_DIR", "PYTHONUNBUFFERED", "SKIP_DYNAMODB_CHECK",
+	"TEMPORAL_API_KEY", "TEMPORAL_IDENTITY", "TEMPORAL_NAMESPACE", "TEMPORAL_SERVER_URL", "TEMPORAL_TASK_QUEUE",
+	"TEMPORAL_WORKER", "WORKFLOW_CHUNK_SIZE", "WORKFLOW_SLEEP_HOURS",
+}
+
+// WorkerEnvKeyAllowed tells whether RepoSwarm defines a setting for the worker,
+// as workerEnvKeyAllowed in reposwarm-api does. The list in this program counts
+// too: that of an older API can be shorter.
+func WorkerEnvKeyAllowed(key string) bool {
+	if slices.Contains(workerSettings, key) {
+		return true
+	}
+	loaded, _ := LoadProviders()
+	embedded, _ := loadEmbeddedProviders()
+	for _, file := range []*ProvidersFile{loaded, embedded} {
+		if file != nil && file.defines(key) {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *ProvidersFile) defines(key string) bool {
+	isKey := func(ev EnvVarDef) bool { return ev.Key == key || slices.Contains(ev.Alts, key) }
+	if slices.Contains(f.KnownEnvVars, key) || slices.ContainsFunc(f.CommonEnvVars, isKey) {
+		return true
+	}
+	for _, p := range f.Providers {
+		if slices.ContainsFunc(p.EnvVars.Always, isKey) || slices.Contains(slices.Collect(maps.Values(p.PinVars)), key) {
+			return true
+		}
+		for _, method := range p.EnvVars.AuthMethods {
+			if slices.ContainsFunc(method.EnvVars, isKey) {
+				return true
+			}
+		}
+	}
+	for _, g := range f.GitProviders {
+		if slices.ContainsFunc(g.EnvVars, isKey) {
+			return true
+		}
+	}
+	return false
 }
