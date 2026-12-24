@@ -367,7 +367,7 @@ Examples:
 			}
 
 			// Local fallback: start the process directly
-			return startLocal(svc, wait)
+			return startLocal(svc)
 		},
 	}
 
@@ -479,8 +479,9 @@ Examples:
 	return cmd
 }
 
-// startLocal starts a service by spawning the process directly.
-func startLocal(svc string, wait bool) error {
+// startLocal starts a service by spawning the process directly. For the API it
+// returns when the API answers.
+func startLocal(svc string) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
@@ -508,15 +509,6 @@ func startLocal(svc string, wait bool) error {
 	}
 
 	output.Successf("%s started (local)", svc)
-
-	if wait && svc == "api" {
-		output.F.Info("Waiting for API to be healthy...")
-		if err := waitForLocalHealth(fmt.Sprintf("http://localhost:%s/v1/health", bsCfg.APIPort), 30); err != nil {
-			output.F.Warning("API not responding after 30s — check api/api.log")
-		} else {
-			output.Successf("API is healthy")
-		}
-	}
 	return nil
 }
 
@@ -653,18 +645,6 @@ func toBsConfig(cfg *config.Config) *bootstrap.Config {
 	// Include provider env vars so worker gets CLAUDE_CODE_USE_BEDROCK etc.
 	bsCfg.ProviderEnvVars = config.WorkerEnvVars(&cfg.ProviderConfig, cfg.EffectiveModel())
 	return bsCfg
-}
-
-func waitForLocalHealth(url string, timeoutSec int) error {
-	deadline := time.Now().Add(time.Duration(timeoutSec) * time.Second)
-	for time.Now().Before(deadline) {
-		_, err := (&api.Client{}).Health(ctx())
-		if err == nil {
-			return nil
-		}
-		time.Sleep(2 * time.Second)
-	}
-	return fmt.Errorf("timeout")
 }
 
 func waitForHealthy(client *api.Client, svc string, timeoutSec int) error {

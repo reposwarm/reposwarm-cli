@@ -434,7 +434,9 @@ func RemoveStack(installDir string) error {
 	if out, err := composeOwn(composeDir, project, args...); err != nil {
 		return fmt.Errorf("docker compose %s: %w\n%s\n    Containers and data can be left. To remove the containers and keep all data: docker compose -p %s down", args[0], err, out, project)
 	}
-	CleanupOldProjectContainers(composeDir)
+	if !added { // it removes every container and volume of an old install, also what the user added
+		CleanupOldProjectContainers(composeDir)
+	}
 	return nil
 }
 
