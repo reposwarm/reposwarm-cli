@@ -254,7 +254,8 @@ func WorkerEnvVars(pc *ProviderConfig, model string) map[string]string {
 		if apiKey == "" {
 			apiKey = os.Getenv("ANTHROPIC_API_KEY")
 		}
-		if apiKey != "" {
+		// A LiteLLM proxy's key is never sent to Anthropic
+		if apiKey != "" && apiKey != pc.ProxyKey {
 			vars["ANTHROPIC_API_KEY"] = apiKey
 		}
 

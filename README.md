@@ -267,6 +267,8 @@ reposwarm config provider setup \
   --non-interactive
 ```
 
+> **Changing the auth method:** when you name another auth method, or give a credential with it, the AWS credentials of the other methods are removed from the worker, and the output names them. They stay when the new method has no credential yet (a profile, a key pair or a Bedrock API key), when a Docker worker cannot see `~/.aws` for a profile, and when a new value could not be written. With a Bedrock API key they also stay without Docker or when you use CodeCommit, because DynamoDB and CodeCommit need them; the output then says what to do. Enter at the wizard's question changes no credential. An `AWS_PROFILE` that the worker already has stays unless you name another with `--aws-profile` or in the wizard, and the CLI config takes over its name. New access keys also remove an old `AWS_SESSION_TOKEN`. For temporary keys in a Docker install, set theirs afterwards: `reposwarm config worker-env set AWS_SESSION_TOKEN <token>`, then `reposwarm restart worker`. Without Docker the API does not take a session token.
+
 > **How IAM role auth works in Docker:** The worker container runs with `network_mode: host`, sharing the host's network stack. This lets the AWS SDK inside the container reach EC2 instance metadata (IMDSv2) and so use the instance role, much like a task role in ECS Fargate. No credential injection or special configuration needed. Host networking does not bring in the host's `~/.aws`: that folder reaches the worker only through a read-only mount, made only when the worker's identity needs it and never with `mountAwsDir off` (see [Remote Access via SSH Tunnel](#-remote-access-via-ssh-tunnel)).
 
 #### Using OpenAI, Gemini, or Other Models via LiteLLM
@@ -321,7 +323,7 @@ reposwarm config provider setup \
 #### Provider Management
 
 ```bash
-# Quick-switch provider (keeps other settings; a change of provider drops the model pins, the same provider only those it cannot use)
+# Quick-switch provider (a change of provider drops the model pins, the same provider only those it cannot use)
 reposwarm config provider set bedrock
 reposwarm config provider set anthropic --check
 
@@ -337,6 +339,8 @@ reposwarm config model pin
 # Restart worker to apply changes
 reposwarm restart worker
 ```
+
+> **Keys and a switch:** in a Docker install the worker holds the keys of one provider at a time. A switch removes the others from `worker.env` and names them. An Anthropic key, a LiteLLM key or URL and an AWS profile given to `config provider setup` stay in the CLI config and come back when you switch back with `config provider set` (the profile while the auth method is still `profile` or `sso`). AWS access keys, a Bedrock API key and any key set with `config worker-env set` do not: set them again after you switch back, with `reposwarm config worker-env set <KEY> <value>`. The key saved as `proxyKey` is never used as the Anthropic key, also when it is in the shell as `ANTHROPIC_API_KEY`: with no other key, a switch to Anthropic leaves none. Whenever a switch to Anthropic leaves the worker with no key, the output says so and how to set one. When the worker holds another key next to a proxy URL, the CLI cannot tell whose it is: key and URL both stay, and the output says how to finish. Without Docker a switch removes nothing: the output names the old provider's settings that the worker still has, with the commands that remove them (not while LiteLLM has no URL: its key would then go to Anthropic). The worker may keep using the old provider until you run those.
 
 ### 🔧 Configure Git Provider
 

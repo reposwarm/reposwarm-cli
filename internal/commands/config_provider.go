@@ -68,6 +68,12 @@ Examples:
 				return err
 			}
 
+			// A key in the shell that is the saved proxy key is no Anthropic key
+			shellKey := os.Getenv("ANTHROPIC_API_KEY")
+			if shellKey == cfg.ProviderConfig.ProxyKey {
+				shellKey = ""
+			}
+
 			provider := providerFlag
 			region := regionFlag
 			model := modelFlag
@@ -84,6 +90,8 @@ Examples:
 				}
 				authMethod = string(parsed)
 			}
+			authNamed := authMethod != "" // Enter at the prompt names none
+			savedProvider := cfg.ProviderConfig
 			awsProfile := awsProfileFlag
 			awsKey := awsKeyFlag
 			awsSecret := awsSecretFlag
@@ -120,8 +128,13 @@ Examples:
 						region = promptString(reader, "AWS Region ["+orDefault(cfg.ProviderConfig.AWSRegion, "us-east-1")+"]", "")
 					}
 
-					// Ask for auth method
+					// Ask for auth method. Enter keeps the saved one, with its
+					// credentials, and so asks for none.
 					if authMethod == "" {
+						keeps := "Enter changes no credential"
+						if savedProvider.BedrockAuth != "" {
+							keeps = "Enter keeps " + string(savedProvider.BedrockAuth)
+						}
 						fmt.Println()
 						fmt.Println("  How does the worker authenticate with AWS?")
 						fmt.Println()
@@ -131,11 +144,12 @@ Examples:
 						fmt.Println("  4) api-keys     — Bedrock API keys (from AWS console)")
 						fmt.Println()
 
-						authMethod = promptChoice(reader, "Auth method [1/2/3/4]", map[string]string{
+						authMethod = promptChoice(reader, "Auth method [1/2/3/4] ("+keeps+")", map[string]string{
 							"1": "iam-role", "2": "access-keys", "3": "profile", "4": "api-keys",
 							"iam-role": "iam-role", "access-keys": "access-keys", "profile": "profile", "api-keys": "api-keys",
 							"long-term-keys": "access-keys", // legacy alias
-						}, "iam-role")
+						}, "")
+						authNamed = authMethod != ""
 					}
 
 					// Prompt for auth-specific info
@@ -153,13 +167,17 @@ Examples:
 						}
 					case config.BedrockAuthProfile, config.BedrockAuthSSO:
 						if awsProfile == "" {
-							awsProfile = promptString(reader, "AWS Profile name", "default")
+							fallback := orDefault(savedProvider.AWSProfile, "default")
+							awsProfile = promptString(reader, "AWS Profile name ["+fallback+"]", "")
+							if awsProfile == "" {
+								cfg.ProviderConfig.AWSProfile = fallback
+							}
 						}
 					}
 
 				case config.ProviderAnthropic:
 					if apiKey == "" {
-						apiKey = os.Getenv("ANTHROPIC_API_KEY")
+						apiKey = shellKey
 					}
 					if apiKey == "" {
 						apiKey = promptString(reader, "Anthropic API Key", "")
@@ -197,6 +215,10 @@ Examples:
 
 			// Apply to config
 			oldProvider := cfg.EffectiveProvider()
+			authChange := credentialChange{saved: savedProvider.BedrockAuth, savedProfile: savedProvider.AWSProfile, needsAWS: cfg.GitProvider == "codecommit", given: map[string]string{}}
+			if authNamed {
+				authChange.chosen = config.BedrockAuthMethod(authMethod)
+			}
 			if config.Provider(provider) != oldProvider {
 				cfg.ProviderConfig.SmallModel = config.ModelForProvider(cfg.ProviderConfig.SmallModel, oldProvider, config.Provider(provider), nil)
 			}
@@ -212,20 +234,24 @@ Examples:
 
 				// Set auth method
 				if authMethod == "" {
-					authMethod = "iam-role" // default
+					authMethod = orDefault(string(savedProvider.BedrockAuth), "iam-role")
 				}
 				cfg.ProviderConfig.BedrockAuth = config.BedrockAuthMethod(authMethod)
 
 				// Set profile if using profile auth
-				if config.BedrockAuthMethod(authMethod) == config.BedrockAuthProfile ||
-				   config.BedrockAuthMethod(authMethod) == config.BedrockAuthSSO {
+				if awsProfile != "" && (config.BedrockAuthMethod(authMethod) == config.BedrockAuthProfile ||
+					config.BedrockAuthMethod(authMethod) == config.BedrockAuthSSO) {
+					authChange.given["AWS_PROFILE"] = awsProfile
 					cfg.ProviderConfig.AWSProfile = awsProfile
 				}
 
 			case config.ProviderAnthropic:
 				// Source API key from flag, env var, or config
 				if apiKey == "" {
-					apiKey = os.Getenv("ANTHROPIC_API_KEY")
+					apiKey = shellKey
+				}
+				if apiKey != "" && apiKey == cfg.ProviderConfig.ProxyKey {
+					return fmt.Errorf("this key is saved as the LiteLLM proxy key, so it is not used for Anthropic; if it is your Anthropic key too, first run: %s", clearProxyKeyCommand)
 				}
 				cfg.ProviderConfig.APIKey = apiKey
 
@@ -278,17 +304,17 @@ Examples:
 			   (config.BedrockAuthMethod(authMethod) == config.BedrockAuthLongTermKeys ||
 			    config.BedrockAuthMethod(authMethod) == config.BedrockAuthAccessKeys) {
 				if awsKey != "" {
-					workerVars["AWS_ACCESS_KEY_ID"] = awsKey
+					workerVars["AWS_ACCESS_KEY_ID"], authChange.given["AWS_ACCESS_KEY_ID"] = awsKey, awsKey
 				}
 				if awsSecret != "" {
-					workerVars["AWS_SECRET_ACCESS_KEY"] = awsSecret
+					workerVars["AWS_SECRET_ACCESS_KEY"], authChange.given["AWS_SECRET_ACCESS_KEY"] = awsSecret, awsSecret
 				}
 			}
 			// Add Bedrock API key for api-keys auth
 			if config.Provider(provider) == config.ProviderBedrock &&
 			   config.BedrockAuthMethod(authMethod) == config.BedrockAuthAPIKeys {
 				if bedrockAPIKey != "" {
-					workerVars["AWS_BEARER_TOKEN_BEDROCK"] = bedrockAPIKey
+					workerVars["AWS_BEARER_TOKEN_BEDROCK"], authChange.given["AWS_BEARER_TOKEN_BEDROCK"] = bedrockAPIKey, bedrockAPIKey
 				}
 			}
 
@@ -297,8 +323,29 @@ Examples:
 			workerRestarted := false
 			var syncErrs []string // worker env values that were not written
 
-			// For Docker Compose installs, write worker env to worker.env file
 			cfgLocal, cfgErr := config.Load()
+			dockerDir := "" // stays empty without Docker
+			if cfgErr == nil && isLocalInstall(cfgLocal) {
+				dockerDir = getComposeDir(cfgLocal)
+			}
+			isBedrock := config.Provider(provider) == config.ProviderBedrock
+			if isBedrock {
+				authChange.readBefore(dockerDir, client, clientErr)
+				authChange.keepProfile(&cfg.ProviderConfig, workerVars)
+			}
+			// dropOldAuth runs once the new values are written
+			var oldCredentials []string // could not be removed
+			dropOldAuth := func(writeErr error) {
+				if !isBedrock {
+					return
+				}
+				oldCredentials = authChange.finish(cfg.ProviderConfig.BedrockAuth, writeErr)
+				for _, key := range oldCredentials {
+					syncErrs = append(syncErrs, fmt.Sprintf("%s: the old value was not removed; after a retry, run: %s", key, unsetCommand(key)))
+				}
+			}
+
+			// For Docker Compose installs, write worker env to worker.env file
 			if cfgErr == nil && isLocalInstall(cfgLocal) {
 				composeDir := getComposeDir(cfgLocal)
 				if composeDir != "" {
@@ -310,7 +357,8 @@ Examples:
 						}
 					}
 					workerEnvPath := filepath.Join(composeDir, "worker.env")
-					if err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider, string(oldProvider), droppedPins); err != nil {
+					err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider, string(oldProvider), droppedPins)
+					if err != nil {
 						syncErrs = append(syncErrs, fmt.Sprintf("%s: %v", workerEnvPath, err))
 						if !flagJSON {
 							output.F.Warning(fmt.Sprintf("Could not write worker.env: %v", err))
@@ -318,6 +366,7 @@ Examples:
 					} else if !flagJSON {
 						output.F.Success(fmt.Sprintf("Worker env vars written to %s", workerEnvPath))
 					}
+					dropOldAuth(err)
 
 					// Auto-restart worker to pick up new env
 					// Stop first to avoid Docker rename collision, then recreate
@@ -352,17 +401,23 @@ Examples:
 				// For non-Docker installs, also sync env vars via API
 				cfg2, cfgErr2 := config.Load()
 				isDocker := cfgErr2 == nil && isLocalInstall(cfg2) && getComposeDir(cfg2) != ""
+				var writeErr error
 				if !isDocker {
 					for k, v := range workerVars {
 						body := map[string]string{"value": v}
 						var resp any
 						if err := client.Put(ctx(), "/workers/worker-1/env/"+api.PathSegment(k), body, &resp); err != nil {
+							writeErr = err
 							syncErrs = append(syncErrs, fmt.Sprintf("%s: %v", k, err))
 							if !flagJSON {
 								output.F.Warning(fmt.Sprintf("Could not set worker env %s: %v", k, err))
 							}
 						}
 					}
+					dropOldAuth(writeErr)
+				}
+				if !isDocker {
+					sayWhatASwitchLeaves(client, string(oldProvider), provider, workerVars, writeErr)
 				}
 
 				// Run inference health check after worker has restarted
@@ -442,18 +497,24 @@ Examples:
 					}
 				}
 			} // end else (non-Docker inference check)
-			} // end if isDockerSetup
+			} else if dockerDir == "" {
+				dropOldAuth(clientErr)
+			}
 
 			// Save config (even if inference failed — user can fix later)
 			if err := config.Save(cfg); err != nil {
 				return fmt.Errorf("saving config: %w", err)
 			}
 
+			if clientErr != nil && !(cfgErr == nil && isLocalInstall(cfgLocal) && getComposeDir(cfgLocal) != "") {
+				sayWhatASwitchLeaves(nil, string(oldProvider), provider, workerVars, clientErr)
+			}
+
 			syncErr := error(nil)
 			if len(syncErrs) > 0 {
 				sort.Strings(syncErrs)
 				syncErr = fmt.Errorf("worker env not updated (%d of %d values failed: %s); local config was saved but the worker was not fully updated. Retry: %s",
-					len(syncErrs), len(workerVars), strings.Join(syncErrs, "; "), setupRetryCommand(cmd))
+					len(syncErrs), len(workerVars)+len(oldCredentials), strings.Join(syncErrs, "; "), setupRetryCommand(cmd))
 			}
 
 			if flagJSON {
@@ -567,7 +628,18 @@ func newProviderSetCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "set <provider>",
-		Short: "Quick-switch provider (preserves other settings)",
+		Short: "Quick-switch provider (the old provider's keys leave the worker)",
+		Long: `Switch to another LLM provider and update the worker's settings.
+
+In a Docker install the worker holds the keys of one provider at a time. A
+switch removes the others from worker.env and names them:
+  - An Anthropic key, a LiteLLM key or URL and an AWS profile given to
+    'config provider setup' are saved in the CLI config. They come back with
+    'config provider set' when you switch back (the profile while the auth
+    method is still profile or sso).
+  - AWS access keys, a Bedrock API key and a key set with 'config worker-env
+    set' are saved nowhere else. Set them again after you switch back:
+    reposwarm config worker-env set <KEY> <value>`,
 		Args:  friendlyExactArgs(1, "reposwarm config provider set <provider>\n\nProviders: anthropic, bedrock, litellm\n\nExample:\n  reposwarm config provider set bedrock --auth-method iam-role --region us-east-1"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			provider := args[0]
@@ -584,6 +656,7 @@ func newProviderSetCmd() *cobra.Command {
 			cfg.ProviderConfig.Provider = config.Provider(provider)
 
 			// Apply optional flags
+			authChange := credentialChange{saved: cfg.ProviderConfig.BedrockAuth, savedProfile: cfg.ProviderConfig.AWSProfile, needsAWS: cfg.GitProvider == "codecommit"}
 			if setRegion != "" {
 				cfg.ProviderConfig.AWSRegion = setRegion
 			}
@@ -592,7 +665,7 @@ func newProviderSetCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				cfg.ProviderConfig.BedrockAuth = auth
+				cfg.ProviderConfig.BedrockAuth, authChange.chosen = auth, auth
 			}
 
 			// Pins hold the old provider's model IDs: a switch drops them, and
@@ -645,10 +718,6 @@ func newProviderSetCmd() *cobra.Command {
 				}
 			}
 
-			if err := config.Save(cfg); err != nil {
-				return err
-			}
-
 			// Sync worker env
 			workerVars := config.WorkerEnvVars(&cfg.ProviderConfig, cfg.DefaultModel)
 
@@ -663,8 +732,23 @@ func newProviderSetCmd() *cobra.Command {
 				workerVars["GITHUB_TOKEN"] = setGitToken
 			}
 
-			// Write to worker.env file for Docker installs (offline fallback)
 			installDir := cfg.EffectiveInstallDir()
+			dockerDir := "" // stays empty without Docker
+			if bootstrap.IsDockerInstall(installDir) {
+				dockerDir = filepath.Join(installDir, bootstrap.ComposeSubDir)
+			}
+
+			isBedrock := config.Provider(provider) == config.ProviderBedrock
+			if isBedrock {
+				apiClient, apiErr := getClient()
+				authChange.readBefore(dockerDir, apiClient, apiErr)
+				authChange.keepProfile(&cfg.ProviderConfig, workerVars)
+			}
+			if err := config.Save(cfg); err != nil {
+				return err
+			}
+
+			// Write to worker.env file for Docker installs (offline fallback)
 			if bootstrap.IsDockerInstall(installDir) {
 				composeDir := filepath.Join(installDir, bootstrap.ComposeSubDir)
 				workerEnvPath := filepath.Join(composeDir, "worker.env")
@@ -683,7 +767,8 @@ func newProviderSetCmd() *cobra.Command {
 						}
 					}
 				}
-				if err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider, string(oldProvider), droppedPins); err != nil {
+				err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider, string(oldProvider), droppedPins)
+				if err != nil {
 					if !flagJSON {
 						output.F.Warning(fmt.Sprintf("Could not write worker.env: %v", err))
 					}
@@ -691,6 +776,9 @@ func newProviderSetCmd() *cobra.Command {
 					if !flagJSON {
 						output.F.Success(fmt.Sprintf("Worker env vars written to %s", workerEnvPath))
 					}
+				}
+				if isBedrock {
+					authChange.finish(cfg.ProviderConfig.BedrockAuth, err)
 				}
 			} else if !setPinFlag {
 				// The API may hold a pin set by hand: only pinning sends pins.
@@ -728,13 +816,24 @@ func newProviderSetCmd() *cobra.Command {
 			// Also sync via API if available (non-Docker or no --check)
 			var client *api.Client
 			client, clientErr = getClient()
+			writeErr := clientErr
 			if clientErr == nil {
 				for k, v := range workerVars {
 					body := map[string]string{"value": v}
 					var resp any
-					client.Put(ctx(), "/workers/worker-1/env/"+api.PathSegment(k), body, &resp)
+					if err := client.Put(ctx(), "/workers/worker-1/env/"+api.PathSegment(k), body, &resp); err != nil {
+						writeErr = err
+					}
 				}
+			}
+			if isBedrock && dockerDir == "" {
+				authChange.finish(cfg.ProviderConfig.BedrockAuth, writeErr)
+			}
+			if clientErr == nil {
 
+				if !bootstrap.IsDockerInstall(installDir) {
+					sayWhatASwitchLeaves(client, string(oldProvider), provider, workerVars, writeErr)
+				}
 				// Run inference check if requested (non-Docker only)
 				if checkFlag {
 					if !flagJSON {
@@ -781,6 +880,10 @@ func newProviderSetCmd() *cobra.Command {
 					}
 				}
 			}
+			}
+
+			if clientErr != nil && !bootstrap.IsDockerInstall(installDir) {
+				sayWhatASwitchLeaves(nil, string(oldProvider), provider, workerVars, clientErr)
 			}
 
 			if flagJSON && !checkFlag {
@@ -1134,7 +1237,7 @@ func writeWorkerEnv(path string, vars map[string]string) error {
 // providerExclusiveVars maps provider-specific env vars that should be removed
 // when switching to a different provider.
 var providerExclusiveVars = map[string][]string{
-	"bedrock":   {"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_PROVIDER", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_BEARER_TOKEN_BEDROCK", "AWS_PROFILE"},
+	"bedrock":   {"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_PROVIDER", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_BEARER_TOKEN_BEDROCK", "AWS_PROFILE"},
 	"anthropic": {"ANTHROPIC_API_KEY"},
 	"litellm":   {"ANTHROPIC_BASE_URL"},
 }
@@ -1143,21 +1246,37 @@ var providerExclusiveVars = map[string][]string{
 // If activeProvider is set, removes exclusive vars from other providers, and
 // the model pins that no longer hold: after a change from oldProvider all of
 // them, otherwise those in droppedPins (alias to model ID).
-// Other existing vars not in the new map are preserved.
+// Other existing vars not in the new map are preserved. The user is told which
+// keys were removed.
 func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvider, oldProvider string, droppedPins map[string]string) error {
 	existing := readEnvLines(path)
+	removed := map[string]string{}
+	changed := activeProvider != oldProvider || activeProvider != providerInFile(existing)
+	toAnthropic := activeProvider == string(config.ProviderAnthropic)
+	hadKey := unquoted(existing["ANTHROPIC_API_KEY"]) != ""
+	hadProxyKey := toAnthropic && holdsProxyKey(existing)
+	keepsURL := toAnthropic && vars["ANTHROPIC_API_KEY"] == "" && holdsUnknownKey(existing)
+	if hadProxyKey {
+		if existing["ANTHROPIC_API_KEY"] != vars["ANTHROPIC_API_KEY"] {
+			removed["ANTHROPIC_API_KEY"] = existing["ANTHROPIC_API_KEY"]
+		}
+		delete(existing, "ANTHROPIC_API_KEY")
+	}
 
 	// Remove exclusive vars from other providers
 	if activeProvider != "" {
 		removeStalePins(existing, activeProvider, oldProvider, droppedPins)
 
 		for prov, exclusiveKeys := range providerExclusiveVars {
-			if prov == activeProvider {
-				continue
-			}
 			for _, key := range exclusiveKeys {
-				// Only remove if the new vars don't explicitly set this key
-				if _, inNew := vars[key]; !inNew {
+				value, ok := existing[key]
+				if newValue, inNew := vars[key]; inNew {
+					// A switch can replace a value the user set by hand
+					if changed && ok && value != newValue {
+						removed[key] = value
+					}
+				} else if ok && prov != activeProvider && !(keepsURL && key == "ANTHROPIC_BASE_URL") {
+					removed[key] = value
 					delete(existing, key)
 				}
 			}
@@ -1180,7 +1299,20 @@ func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvid
 		lines = append(lines, fmt.Sprintf("%s=%s", k, existing[k]))
 	}
 
-	return os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0600)
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0600); err != nil {
+		if toAnthropic && !hadKey {
+			sayAnthropicKeyNeeded()
+		}
+		return err
+	}
+	sayRemovedKeys(removed, activeProvider)
+	if toAnthropic && unquoted(existing["ANTHROPIC_API_KEY"]) == "" {
+		sayAnthropicKeyNeeded()
+	}
+	if keepsURL {
+		sayUnknownKeyStays()
+	}
+	return nil
 }
 
 // readEnvLines reads the KEY=value lines of an env file. A file that cannot be
