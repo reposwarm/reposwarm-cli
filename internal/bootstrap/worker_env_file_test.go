@@ -31,7 +31,8 @@ func TestWorkerEnvFileIsReadAsTheAPIReadsIt(t *testing.T) {
 func startEnv(t *testing.T, saved config.ProviderConfig, file string, shell map[string]string) (env map[string]string, all string, err error) {
 	t.Helper()
 	dir := t.TempDir()
-	for _, key := range append([]string{"AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"}, providerKeys...) {
+	for _, key := range append([]string{"AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE",
+		"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_BEDROCK_BASE_URL", "GITHUB_TOKEN"}, providerKeys...) {
 		t.Setenv(key, shell[key])
 		if _, set := shell[key]; !set {
 			os.Unsetenv(key)
@@ -164,6 +165,7 @@ func TestWorkerLoginIsOneSet(t *testing.T) {
 	bedrock := func(auth config.BedrockAuthMethod) config.ProviderConfig {
 		return config.ProviderConfig{Provider: config.ProviderBedrock, BedrockAuth: auth}
 	}
+	anthropic, litellm := config.ProviderConfig{Provider: config.ProviderAnthropic}, config.ProviderConfig{Provider: config.ProviderLiteLLM}
 	tests := []struct {
 		name  string
 		saved config.ProviderConfig
@@ -175,8 +177,21 @@ func TestWorkerLoginIsOneSet(t *testing.T) {
 		{"the profile only", bedrock(config.BedrockAuthSSO), fileLogin + "AWS_PROFILE=v-prof\n", nil, "1 v-prof"},
 		{"no session of the shell", bedrock(config.BedrockAuthAccessKeys), fileLogin, map[string]string{"AWS_ACCESS_KEY_ID": "v-sh", "AWS_SESSION_TOKEN": "v-sh", "AWS_PROFILE": "v-sh"}, "1 v-file-id v-file-secret"},
 		{"the shell's own", bedrock(config.BedrockAuthAccessKeys), fileID, map[string]string{"AWS_ACCESS_KEY_ID": "v-shid", "AWS_SECRET_ACCESS_KEY": "v-shsecret"}, "1 v-shid v-shsecret"},
-		{"no URL of the shell", config.ProviderConfig{Provider: config.ProviderAnthropic}, fileKey, map[string]string{"ANTHROPIC_BASE_URL": "v-sh", "ANTHROPIC_API_KEY": "v-sh"}, "v-file-key"},
-		{"no key of the shell", config.ProviderConfig{Provider: config.ProviderLiteLLM}, fileURL, map[string]string{"ANTHROPIC_API_KEY": "v-sh"}, refused},
+		{"the shell has a URL: its own key", anthropic, fileKey, map[string]string{"ANTHROPIC_BASE_URL": "v-shurl", "ANTHROPIC_API_KEY": "v-shkey"}, "v-shurl v-shkey"},
+		{"the shell has a URL, no key", anthropic, fileKey, map[string]string{"ANTHROPIC_BASE_URL": "v-shurl"}, refused},
+		{"the shell has headers for its gateway", anthropic, fileKey, map[string]string{"ANTHROPIC_CUSTOM_HEADERS": "v-sh"}, refused},
+		{"the shell has a token for its gateway", litellm, fileURL + fileKey, map[string]string{"ANTHROPIC_AUTH_TOKEN": "v-sh"}, refused},
+		{"the shell has a Bedrock URL", bedrock(config.BedrockAuthAPIKeys), bearer, map[string]string{"ANTHROPIC_BEDROCK_BASE_URL": "v-sh"}, refused},
+		{"the shell's key gives way", anthropic, fileKey, map[string]string{"ANTHROPIC_API_KEY": "v-sh"}, "v-file-key"},
+		{"a URL that the worker cannot read", anthropic, "export " + fileURL + fileKey, nil, refused},
+		{"a URL in small letters", anthropic, "anthropic_base_url=v-x\n" + fileKey, nil, refused},
+		{"a URL of two quotes", litellm, "ANTHROPIC_BASE_URL=\"\"\n" + fileKey, nil, refused},
+		{"a pair without its session", bedrock(config.BedrockAuthAccessKeys), fileLogin + "AWS_SESSION_TOKEN=v-x\n", map[string]string{"AWS_PROFILE": "v-shprof"}, "1 v-shprof"},
+		{"a profile of two quotes", bedrock(config.BedrockAuthProfile), "AWS_PROFILE=\"\"\n", map[string]string{"AWS_ACCESS_KEY_ID": "v-shid", "AWS_SECRET_ACCESS_KEY": "v-shsecret"}, "1 v-shid v-shsecret"},
+		{"Bedrock chosen in the shell", anthropic, "", map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_PROFILE": "v-shprof"}, "1 v-shprof"},
+		{"a credentials file named in the shell", bedrock(config.BedrockAuthAccessKeys), "", map[string]string{"AWS_SHARED_CREDENTIALS_FILE": "v-sh"}, "1"},
+		{"no provider, an empty line", config.ProviderConfig{}, "ANTHROPIC_API_KEY=\n", map[string]string{"ANTHROPIC_API_KEY": "v-shkey"}, "v-shkey"},
+		{"no key of the shell", litellm, fileURL, map[string]string{"ANTHROPIC_API_KEY": "v-sh"}, refused},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -259,4 +274,12 @@ func TestStartAndRestartUseTheProviderInConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantGot(" own")
+}
+
+// The env template of the worker has "GITHUB_TOKEN=": it takes no token away.
+func TestEmptyLineInWorkerEnvKeepsTheShellsValue(t *testing.T) {
+	env, _, _ := startEnv(t, config.ProviderConfig{}, "GITHUB_TOKEN=\n", map[string]string{"GITHUB_TOKEN": "v-shell"})
+	if env["GITHUB_TOKEN"] != "v-shell" {
+		t.Errorf("token = %q", env["GITHUB_TOKEN"])
+	}
 }
