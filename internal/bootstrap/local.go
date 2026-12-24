@@ -74,6 +74,14 @@ func SetupLocal(env *Environment, installDir string, cfg *Config, printer Printe
 		return result, err
 	}
 
+	// Before the log and every other file: a taken port must change nothing.
+	if len(env.MissingDeps()) == 0 {
+		if err := checkPortsFree(installDir, cfg, printer); err != nil {
+			result.Steps = append(result.Steps, LocalStepResult{"ports", "fail", err.Error()})
+			return result, err
+		}
+	}
+
 	// Initialize install log
 	log := NewInstallLog(installDir)
 	defer func() {
@@ -204,11 +212,6 @@ func setupDocker(installDir string, cfg *Config, token string, printer Printer, 
 	}
 	if err := os.MkdirAll(temporalDir, 0755); err != nil {
 		return err
-	}
-
-	// Free ports that might be used by existing non-Docker services
-	for _, port := range []string{cfg.APIPort, cfg.UIPort, cfg.TemporalPort, cfg.TemporalUIPort} {
-		killProcessOnPort(port)
 	}
 
 	// Stop any existing compose stack in this directory

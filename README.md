@@ -63,6 +63,8 @@ For **local setup** (`reposwarm new --local`):
 > ⚠️ **Docker must be running.** The CLI checks this during setup and will warn you if Docker is installed but the daemon isn't started.
 >
 > No Node.js or Python needed — all services run as pre-built Docker containers.
+>
+> **Ports 3000, 3001, 5432, 7233, 8000 and 8233 must be free.** If another program listens on one, `new --local` names the port and the program, stops and changes nothing. It never ends a program of yours. Use `reposwarm stop` for an old install from source, or `reposwarm config set apiPort <port>` / `uiPort` for another API or web UI port.
 
 For **remote setup** (connecting to an existing server): just the CLI binary. No other dependencies.
 
