@@ -131,9 +131,16 @@ func ReadWorkerEnvFile(installDir string) (map[string]string, error) {
 // CleanupOldProjectContainers removes containers from the old "temporal" project name.
 // This handles the migration from the old naming (temporal-api-1, temporal-worker-1, etc.)
 // to the new "reposwarm" project name (reposwarm-api, reposwarm-worker, etc.).
-func CleanupOldProjectContainers() {
-	// List containers with old "temporal" project label
-	out, err := exec.Command("docker", "ps", "-a", "--filter", "label=com.docker.compose.project=temporal", "-q").Output()
+// Only containers started from composeDir count: the user can have a project
+// called "temporal" too.
+func CleanupOldProjectContainers(composeDir string) {
+	dir, err := filepath.Abs(composeDir)
+	if err != nil {
+		return
+	}
+	out, err := exec.Command("docker", "ps", "-a", "-q",
+		"--filter", "label=com.docker.compose.project=temporal",
+		"--filter", "label=com.docker.compose.project.working_dir="+dir).Output()
 	if err != nil || len(strings.TrimSpace(string(out))) == 0 {
 		return
 	}

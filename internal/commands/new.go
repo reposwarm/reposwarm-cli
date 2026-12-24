@@ -586,7 +586,7 @@ func teardownExisting(dir string) {
 		cmd.Dir = temporalDir
 		cmd.Run()
 		// Also clean up old "temporal" project containers if they exist
-		bootstrap.CleanupOldProjectContainers()
+		bootstrap.CleanupOldProjectContainers(temporalDir)
 		output.F.Info("  Containers stopped")
 	}
 
