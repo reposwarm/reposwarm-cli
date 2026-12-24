@@ -83,7 +83,9 @@ reposwarm show ui                 # Open the web UI
 
 Without a terminal (a script, CI), `new --local` starts the stack and skips the provider and git questions, so a saved provider stays. Afterwards, set a provider with `reposwarm config provider setup --provider ...`, or give the new worker the saved one with `reposwarm config provider set <provider>`. For git, use `reposwarm config worker-env set ...`. Then run `reposwarm restart worker`.
 
-Run it again while RepoSwarm runs and it asks whether to replace the install; `--force` replaces it without asking. Replacing deletes the containers and their data (Temporal history, database tables). It deletes no file: `config.json`, the results in `~/.reposwarm/arch-hub` and everything else in the folder stay, and the old `worker.env` is kept as `temporal/worker.env.bak.<time>`. If the folder has a `temporal/docker-compose.yml` or `temporal/.env` that RepoSwarm did not make, `new --local` stops and changes nothing.
+Run it again while RepoSwarm runs and it asks whether to replace the install; `--force` replaces it without asking. Replacing deletes the containers and their data (Temporal history, database tables). It deletes no file: `config.json`, the results in `~/.reposwarm/arch-hub` and everything else in the folder stay, and the old `worker.env` is kept as `temporal/worker.env.bak.<time>`.
+
+Every `new --local` writes `temporal/docker-compose.yml` and `temporal/.env` again, so your edits in `docker-compose.yml` are lost; a `.env` with lines of yours is kept as `.env.bak.<time>`. If the folder has a compose file or `.env` in `temporal/` that RepoSwarm did not make, or the containers were started from another folder, it stops and changes nothing.
 
 ### 🚀 First Time Setup (Remote Server)
 
