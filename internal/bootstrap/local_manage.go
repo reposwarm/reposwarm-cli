@@ -320,7 +320,8 @@ func LocalRestart(installDir string, service string, cfg *Config) error {
 		return err
 	}
 	defer release()
-	if port := serviceMap[service].Port(cfg); port != "" {
+	if service == "api" || service == "ui" {
+		port := serviceMap[service].Port(cfg)
 		if p := ownPortHolder(installDir, port, cfg); p == nil || p.Service != service {
 			if err := checkPortFree(installDir, service, port, cfg); err != nil {
 				return fmt.Errorf("%w\n  Nothing was stopped", err)

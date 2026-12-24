@@ -412,6 +412,13 @@ func TestRestartAtATakenPortStopsNothing(t *testing.T) {
 	}
 }
 
+func TestRestartOfANumberedWorkerDoesNotCrash(t *testing.T) {
+	s := sourceInstall(t)
+	if out := s.run("", nil, "restart", "worker-1", "--local"); strings.Contains(out, "panic") {
+		t.Error(out)
+	}
+}
+
 // Both wait for the same worker to end; only one may start the next.
 func TestTwoRestartsStartOneWorker(t *testing.T) {
 	s := sourceInstall(t)
