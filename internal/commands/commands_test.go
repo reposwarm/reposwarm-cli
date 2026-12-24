@@ -79,13 +79,16 @@ func runCmd(t *testing.T, args ...string) (string, error) {
 	r, w, _ := os.Pipe()
 	os.Stdout = w
 
+	// Read while the command runs: a full pipe would block it for ever.
+	var captured bytes.Buffer
+	done := make(chan struct{})
+	go func() { _, _ = captured.ReadFrom(r); close(done) }()
+
 	err := root.Execute()
 
 	w.Close()
+	<-done
 	os.Stdout = old
-
-	var captured bytes.Buffer
-	captured.ReadFrom(r)
 
 	return captured.String(), err
 }
