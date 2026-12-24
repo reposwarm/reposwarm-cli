@@ -37,6 +37,11 @@ var proxyKeyCases = []proxyKeyCase{
 		[][]string{{"config", "set", "provider", "litellm"}, setProvider("anthropic")}, "sk-ant-hand", false},
 	{"a gateway URL and key set by hand", map[string]any{"provider": "anthropic"},
 		map[string]string{"ANTHROPIC_API_KEY": "sk-ant-hand", "ANTHROPIC_BASE_URL": "http://gateway"}, [][]string{setProvider("anthropic")}, "sk-ant-hand", false},
+	{"a gateway set by hand, and a saved key", map[string]any{"provider": "anthropic", "apiKey": "sk-ant-saved"},
+		map[string]string{"ANTHROPIC_API_KEY": "sk-ant-hand", "ANTHROPIC_BASE_URL": "http://gateway"}, [][]string{setProvider("anthropic")}, "sk-ant-saved", false},
+	{"the saved URL with a key set by hand, only the config changed", map[string]any{"provider": "litellm", "proxyUrl": "http://proxy.example:4000", "proxyKey": "other"},
+		map[string]string{"ANTHROPIC_API_KEY": `"other"`, "ANTHROPIC_BASE_URL": "http://proxy.example:4000"},
+		[][]string{{"config", "set", "provider", "anthropic"}, setupProvider("anthropic", "--api-key", "sk-ant-new")}, "sk-ant-new", false},
 	{"litellm again keeps its key", savedLiteLLM, proxyEnv, [][]string{setProvider("litellm")}, "sk-proxy", false},
 }
 
@@ -59,6 +64,8 @@ func checkProxyKey(t *testing.T, tc proxyKeyCase, behindAPI bool, env func() map
 	if got["ANTHROPIC_API_KEY"] != tc.key {
 		t.Errorf("ANTHROPIC_API_KEY = %q, want %q", got["ANTHROPIC_API_KEY"], tc.key)
 	}
+	// Without Docker the key is still there after the step over bedrock.
+	told := tc.told || (behindAPI && tc.name == "over bedrock")
 	toProxy := tc.key == "sk-proxy"
 	if behindAPI && tc.env["ANTHROPIC_BASE_URL"] == "http://gateway" {
 		toProxy = true // the CLI cannot tell whose key it is, so both stay
@@ -66,8 +73,8 @@ func checkProxyKey(t *testing.T, tc proxyKeyCase, behindAPI bool, env func() map
 	if _, hasURL := got["ANTHROPIC_BASE_URL"]; hasURL != toProxy {
 		t.Errorf("the proxy URL is there = %v, want %v", hasURL, toProxy)
 	}
-	if tc.told && !strings.Contains(out, "--provider anthropic --api-key") {
-		t.Errorf("the output does not say how to set an Anthropic key:\n%s", out)
+	if says := strings.Contains(out, "Set an Anthropic key"); says != told {
+		t.Errorf("says how to set an Anthropic key = %v, want %v:\n%s", says, told, out)
 	}
 	if strings.Contains(out, "sk-proxy") {
 		t.Errorf("the output shows the proxy key:\n%s", out)
@@ -131,7 +138,10 @@ func fakeWorkerEnvAPI(t *testing.T, saved map[string]any, env map[string]string,
 		case r.Method == http.MethodDelete:
 			delete(stored, key)
 		case r.URL.Path == "/workers/worker-1/env":
-			entries := []map[string]any{{"key": "AWS_REGION", "value": "x", "source": "environment", "set": true}}
+			entries := []map[string]any{}
+			if _, ok := stored["ANTHROPIC_BASE_URL"]; !ok { // the API's own, which it cannot delete
+				entries = append(entries, map[string]any{"key": "ANTHROPIC_BASE_URL", "value": "http...hese", "source": "environment", "set": true})
+			}
 			for key := range stored {
 				value := "***" // as the API masks it
 				if v := stored[key]; len(v) > 8 {
@@ -191,6 +201,17 @@ func TestProxyKeyWithoutAURLIsRemovedBehindTheAPI(t *testing.T) {
 	}
 	if key, left := env()["ANTHROPIC_API_KEY"]; left {
 		t.Errorf("ANTHROPIC_API_KEY = %q is left", key)
+	}
+}
+
+func TestAProxyURLSetByHandIsNamedBehindTheAPI(t *testing.T) {
+	env := fakeWorkerEnvAPI(t, map[string]any{"provider": "litellm"}, map[string]string{"ANTHROPIC_BASE_URL": "http://hand"}, "")
+	out, err := runCmd(t, setProvider("anthropic")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, left := env()["ANTHROPIC_BASE_URL"]; left || !strings.Contains(out, "ANTHROPIC_BASE_URL") {
+		t.Errorf("the URL is left = %v, or was removed without a word:\n%s", left, out)
 	}
 }
 
