@@ -4,10 +4,10 @@ import (
 	"bufio"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
+	"github.com/reposwarm/reposwarm-cli/internal/bootstrap"
 	"github.com/reposwarm/reposwarm-cli/internal/config"
 	"github.com/reposwarm/reposwarm-cli/internal/output"
 	"github.com/spf13/cobra"
@@ -23,35 +23,87 @@ func newUninstallCmd() *cobra.Command {
 		Short:   "Remove RepoSwarm from this machine",
 		Long: `Remove RepoSwarm components from this machine.
 
-For local installations: stops services, removes Docker containers, deletes data files.
+For local installations: stops the services, removes the Docker containers and
+their data, and deletes the files that RepoSwarm made.
 For remote CLI-only setups: removes the CLI binary and config.
+
+It lists first what it removes and what it keeps. Every file that RepoSwarm did
+not make stays, and so do your results in ~/.reposwarm/arch-hub. A folder is
+removed only when it is empty afterwards. A process that cannot be told to be
+RepoSwarm's is left running and named.
 
 Examples:
   reposwarm uninstall                # Interactive removal
   reposwarm uninstall --force        # Skip confirmation
-  reposwarm uninstall --keep-config  # Keep ~/.reposwarm config`,
+  reposwarm uninstall --keep-config  # Keep config.json and worker.env`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, _ := config.Load()
-			installDir := ""
-			if cfg != nil {
-				installDir = cfg.EffectiveInstallDir()
+			cfg, err := config.Load()
+			if err != nil {
+				return fmt.Errorf("%w; nothing was removed. Repair ~/.reposwarm/config.json or move it away", err)
+			}
+			configDir, err := config.ConfigDir()
+			if err != nil {
+				return err
+			}
+			installDir := cfg.EffectiveInstallDir()
+			if !filepath.IsAbs(installDir) {
+				if !bootstrap.IsOurInstall(installDir) {
+					return fmt.Errorf("the config names the install folder %q, and there is no install there seen from here; nothing was removed. Run this command in the folder where you ran 'reposwarm new --local'", installDir)
+				}
+				if installDir, err = filepath.Abs(installDir); err != nil {
+					return err
+				}
 			}
 
-			// Detect if this is a local or remote setup
-			isLocal := installDir != "" && dirExists(installDir)
+			plan := bootstrap.PlanRemoval(installDir, configDir, keepConfigFlag, cfg)
+			var stop []*bootstrap.ServiceProcess
+			keep := plan.Kept
+			if _, err := os.Stat(installDir); err == nil && cfg.InstallDir != "" && !plan.Local() {
+				keep = append(keep, "no RepoSwarm install was found in "+installDir)
+			}
+			for _, service := range bootstrap.SourceServices {
+				if p := bootstrap.FindService(installDir, service); p != nil && p.Ours {
+					stop = append(stop, p)
+				} else if p != nil {
+					keep = append(keep, p.LeftAlone())
+				}
+				keep = append(keep, bootstrap.Strays(installDir, service)...)
+			}
+			binPath, binErr := os.Executable()
+			if binErr == nil {
+				binPath, binErr = filepath.EvalSymlinks(binPath)
+			}
+
+			var remove []string
+			for _, p := range stop {
+				remove = append(remove, fmt.Sprintf("Service: stop the %s, %s", p.Service, p))
+			}
+			if plan.Stack {
+				remove = append(remove, fmt.Sprintf("Docker: the containers and data (Temporal history, database tables) of %s", filepath.Join(installDir, config.ComposeSubDir, "docker-compose.yml")))
+			}
+			for _, dir := range plan.Clones {
+				remove = append(remove, fmt.Sprintf("Service folder: %s (RepoSwarm's clone, no changes of yours in it)", dir))
+			}
+			for _, path := range plan.Files {
+				remove = append(remove, "File: "+path)
+			}
+			if binErr == nil {
+				remove = append(remove, "CLI binary: "+binPath)
+			}
 
 			if flagJSON {
 				return output.JSON(map[string]any{
-					"installDir": installDir,
-					"isLocal":    isLocal,
-					"wouldRemove": buildRemovalList(installDir, isLocal, keepConfigFlag),
+					"installDir":  installDir,
+					"isLocal":     plan.Local(),
+					"wouldRemove": remove,
+					"wouldKeep":   append([]string{}, keep...),
 				})
 			}
 
 			output.F.Section("RepoSwarm Uninstall")
 			fmt.Println()
 
-			if isLocal {
+			if plan.Local() {
 				fmt.Printf("  Installation type: %s\n", output.Bold("Local (full stack)"))
 				fmt.Printf("  Install directory: %s\n", installDir)
 			} else {
@@ -64,12 +116,18 @@ Examples:
 			fmt.Println()
 			output.F.Section("Will Remove")
 			fmt.Println()
-
-			removals := buildRemovalList(installDir, isLocal, keepConfigFlag)
-			for _, r := range removals {
-				fmt.Printf("  • %s\n", r)
+			for _, line := range remove {
+				fmt.Printf("  • %s\n", line)
 			}
 			fmt.Println()
+			if len(keep) > 0 {
+				output.F.Section("Will Keep")
+				fmt.Println()
+				for _, line := range keep {
+					fmt.Printf("  • %s\n", line)
+				}
+				fmt.Println()
+			}
 
 			if !forceFlag && !flagAgent {
 				reader := bufio.NewReader(os.Stdin)
@@ -85,68 +143,30 @@ Examples:
 
 			fmt.Println()
 
-			// Execute removal steps
-			var errors []string
-
-			if isLocal {
-				// 1. Stop all services
-				fmt.Print("  Stopping services... ")
-				stopErrors := stopAllServices(installDir)
-				if len(stopErrors) > 0 {
-					fmt.Println(output.Yellow("partial"))
-					for _, e := range stopErrors {
-						errors = append(errors, e)
-					}
-				} else {
-					fmt.Println(output.Green("done"))
-				}
-
-				// 2. Docker compose down (Temporal)
-				temporalDir := filepath.Join(installDir, config.ComposeSubDir)
-				composePath := filepath.Join(temporalDir, "docker-compose.yml")
-				if fileExists(composePath) {
-					fmt.Print("  Stopping Temporal containers... ")
-					if err := execCmd("docker", "compose", "-f", composePath, "down", "-v"); err != nil {
-						fmt.Println(output.Yellow("failed"))
-						errors = append(errors, fmt.Sprintf("docker compose down: %v", err))
-					} else {
-						fmt.Println(output.Green("done"))
+			var problems []string
+			step := func(name string, do func() []error) {
+				fmt.Printf("  %s... ", name)
+				mark := output.Green("done")
+				for _, err := range do() {
+					if err != nil {
+						problems = append(problems, err.Error())
+						mark = output.Yellow("partial")
 					}
 				}
-
-				// 3. Remove install directory
-				fmt.Printf("  Removing %s... ", installDir)
-				if err := os.RemoveAll(installDir); err != nil {
-					fmt.Println(output.Yellow("failed"))
-					errors = append(errors, fmt.Sprintf("remove install dir: %v", err))
-				} else {
-					fmt.Println(output.Green("done"))
-				}
+				fmt.Println(mark)
 			}
-
-			// 4. Remove config directory
-			if !keepConfigFlag {
-				home, _ := os.UserHomeDir()
-				configDir := filepath.Join(home, ".reposwarm")
-				if dirExists(configDir) {
-					fmt.Printf("  Removing %s... ", configDir)
-					if err := os.RemoveAll(configDir); err != nil {
-						fmt.Println(output.Yellow("failed"))
-						errors = append(errors, fmt.Sprintf("remove config: %v", err))
-					} else {
-						fmt.Println(output.Green("done"))
-					}
-				}
+			for _, p := range stop {
+				step("Stopping the "+p.Service, func() []error { return []error{p.Stop()} })
 			}
+			if plan.Stack {
+				step("Removing the Docker containers and data", func() []error { return []error{bootstrap.RemoveStack(installDir)} })
+			}
+			step("Removing files", plan.Remove)
 
-			// 5. Remove CLI binary
-			binPath, err := os.Executable()
-			if err == nil {
-				binPath, _ = filepath.EvalSymlinks(binPath)
+			if binErr == nil {
 				fmt.Printf("  Removing CLI binary (%s)... ", binPath)
-				// We can't delete ourselves while running on some OSes,
-				// so we schedule removal
-				if err := scheduleRemoval(binPath); err != nil {
+				// Linux and macOS can unlink a program that runs.
+				if err := os.Remove(binPath); err != nil {
 					fmt.Println(output.Yellow("manual"))
 					fmt.Printf("\n  Remove manually: %s\n", output.Cyan(fmt.Sprintf("sudo rm %s", binPath)))
 				} else {
@@ -155,10 +175,10 @@ Examples:
 			}
 
 			fmt.Println()
-			if len(errors) > 0 {
-				output.F.Warning(fmt.Sprintf("Completed with %d warning(s):", len(errors)))
-				for _, e := range errors {
-					fmt.Printf("  • %s\n", e)
+			if len(problems) > 0 {
+				output.F.Warning(fmt.Sprintf("Completed with %d warning(s):", len(problems)))
+				for _, p := range problems {
+					fmt.Printf("  • %s\n", p)
 				}
 				fmt.Println()
 			} else {
@@ -166,7 +186,7 @@ Examples:
 			}
 
 			if keepConfigFlag {
-				output.F.Info("Config preserved at ~/.reposwarm/ (use for reinstall)")
+				output.F.Info("Config kept at " + filepath.Join(configDir, "config.json") + " (use for reinstall)")
 			}
 
 			return nil
@@ -174,85 +194,8 @@ Examples:
 	}
 
 	cmd.Flags().BoolVar(&forceFlag, "force", false, "Skip confirmation prompt")
-	cmd.Flags().BoolVar(&keepConfigFlag, "keep-config", false, "Keep ~/.reposwarm config directory")
+	cmd.Flags().BoolVar(&keepConfigFlag, "keep-config", false, "Keep config.json and worker.env")
 	return cmd
-}
-
-func buildRemovalList(installDir string, isLocal bool, keepConfig bool) []string {
-	var items []string
-
-	if isLocal {
-		items = append(items, fmt.Sprintf("Services: stop API, worker, UI processes"))
-		temporalDir := filepath.Join(installDir, config.ComposeSubDir)
-		if dirExists(temporalDir) {
-			items = append(items, "Temporal: docker compose down + remove volumes")
-		}
-		items = append(items, fmt.Sprintf("Install directory: %s (api, worker, ui, logs)", installDir))
-	}
-
-	if !keepConfig {
-		home, _ := os.UserHomeDir()
-		configDir := filepath.Join(home, ".reposwarm")
-		if dirExists(configDir) {
-			items = append(items, fmt.Sprintf("Config: %s (config.json, providers.json)", configDir))
-		}
-	}
-
-	binPath, err := os.Executable()
-	if err == nil {
-		binPath, _ = filepath.EvalSymlinks(binPath)
-		items = append(items, fmt.Sprintf("CLI binary: %s", binPath))
-	}
-
-	return items
-}
-
-func stopAllServices(installDir string) []string {
-	var errors []string
-	services := []struct {
-		name     string
-		patterns []string
-	}{
-		{"worker", []string{"python.*src.worker", "python.*worker"}},
-		{"ui", []string{"next-server", "node.*reposwarm-ui"}},
-		{"api", []string{"node.*reposwarm-api", "node.*dist/index"}},
-	}
-
-	for _, svc := range services {
-		for _, pattern := range svc.patterns {
-			out, err := exec.Command("pgrep", "-f", pattern).Output()
-			if err != nil {
-				continue
-			}
-			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-				if line == "" {
-					continue
-				}
-				if killErr := exec.Command("kill", line).Run(); killErr != nil {
-					errors = append(errors, fmt.Sprintf("kill %s (pid %s): %v", svc.name, line, killErr))
-				}
-			}
-		}
-	}
-
-	return errors
-}
-
-func execCmd(name string, args ...string) error {
-	cmd := exec.Command(name, args...)
-	cmd.Stdout = nil
-	cmd.Stderr = nil
-	return cmd.Run()
-}
-
-func scheduleRemoval(binPath string) error {
-	// On Linux/macOS: unlink works even while binary is running
-	return os.Remove(binPath)
-}
-
-func dirExists(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.IsDir()
 }
 
 func fileExists(path string) bool {
