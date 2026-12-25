@@ -43,6 +43,9 @@ func (a *answers) ask(label string) string {
 // a model with an alias can stay, because the other provider has its own ID for it.
 func keptModel(cfg *config.Config, provider config.Provider) string {
 	model := cfg.ChosenModel()
+	if config.ResolveModel(model, provider, nil) != model {
+		return model // 'config set defaultModel opus' saves the alias
+	}
 	if model == "" || (cfg.EffectiveProvider() == provider && modelFitsProvider(model, provider)) {
 		return model
 	}
@@ -125,7 +128,7 @@ func (k *keySetup) changesURL(proxyURL string) bool {
 // before vars are sent: it belongs to another URL, or the user wants none.
 func (k *keySetup) fitWorker(pc *config.ProviderConfig, vars map[string]string, client *api.Client) (removeKey bool, err error) {
 	isAnthropic := k.provider == config.ProviderAnthropic
-	if k.provider == config.ProviderBedrock || (isAnthropic && k.keyGiven) {
+	if k.provider == config.ProviderBedrock {
 		return false, nil
 	}
 	if !isAnthropic && !k.keyGiven && pc.ProxyURL == "" {
@@ -157,21 +160,23 @@ func (k *keySetup) readWorker(client *api.Client) (map[string]string, error) {
 
 // fitAnthropic: a key in the worker stays, unless it is the proxy's.
 func (k *keySetup) fitAnthropic(pc config.ProviderConfig, vars, worker map[string]string, readErr error) {
-	key := unquoted(worker["ANTHROPIC_API_KEY"])
+	key, given := unquoted(worker["ANTHROPIC_API_KEY"]), k.keyGiven
 	hasURL := k.composeDir == "" && worker["ANTHROPIC_BASE_URL"] != "" // with Docker the URL goes when the key does
-	if readErr == nil && !hasURL && (key == "" || key == pc.ProxyKey) {
+	if !hasURL && (given || (readErr == nil && (key == "" || key == pc.ProxyKey))) {
 		return
 	}
 	delete(vars, "ANTHROPIC_API_KEY")
 	switch {
 	case readErr != nil: // sayWhatASwitchLeaves tells
-	case hasURL && key != "":
+	case hasURL && key != "" && !given:
 		sayUnknownKeyStays()
-	case hasURL && k.savedAnthropicKey() != "":
-		say("warning", "The worker has a proxy URL in ANTHROPIC_BASE_URL, so the saved Anthropic key was not sent: it would go there. To use Anthropic, remove the URL, send the key, then restart the worker:")
+	case hasURL && (given || k.savedAnthropicKey() != ""):
+		say("warning", "The worker has a proxy URL in ANTHROPIC_BASE_URL, so the Anthropic key was saved but not sent: it would go there. To use Anthropic, remove the URL, send the key, then restart the worker:")
 		say("note", "  "+unsetCommand("ANTHROPIC_BASE_URL"))
 		say("note", "  reposwarm config provider set anthropic")
 	case hasURL:
+		say("warning", "The worker has a proxy URL in ANTHROPIC_BASE_URL, and an Anthropic key would go there. Remove the URL first:")
+		say("note", "  "+unsetCommand("ANTHROPIC_BASE_URL"))
 	case worker["ANTHROPIC_BASE_URL"] != "": // writeWorkerEnvForProvider tells
 	case key != pc.APIKey && k.savedAnthropicKey() != "":
 		say("note", "The worker keeps its own ANTHROPIC_API_KEY, "+notTheSaved(isMasked(key))+". This sends the saved one:")

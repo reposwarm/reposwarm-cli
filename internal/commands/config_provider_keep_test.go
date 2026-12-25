@@ -153,6 +153,15 @@ func TestProviderSetupKeepsWhatIsNotGivenBehindTheAPI(t *testing.T) {
 	})
 }
 
+// A proxy key whose URL was refused would go to Anthropic.
+func TestProviderSetupSendsNoProxyKeyWithoutItsURL(t *testing.T) {
+	envStoreAPI(t, map[string]any{"provider": "litellm"}, "", refusePuts)
+	_, err := runCmd(t, setupProvider("litellm", "--proxy-url", urlA, "--proxy-key", "key-new")...)
+	if err == nil || !strings.Contains(err.Error(), "ANTHROPIC_BASE_URL:") || strings.Contains(err.Error(), "ANTHROPIC_API_KEY:") {
+		t.Errorf("error = %v, want the URL refused and the key not tried", err)
+	}
+}
+
 // Without Docker, what a second set-up sends and whether the key in the worker
 // goes first. The API shows a key as "***", and a URL with a password too.
 func TestKeySetupBehindTheAPI(t *testing.T) {
@@ -176,6 +185,9 @@ func TestKeySetupBehindTheAPI(t *testing.T) {
 	}{
 		{name: "anthropic, a gateway URL in the worker", provider: "anthropic", saved: config.ProviderConfig{APIKey: saved}, worker: proxyPair(urlB, hidden), says: "worker-env unset ANTHROPIC_BASE_URL"},
 		{name: "anthropic, a gateway URL and no key", provider: "anthropic", saved: config.ProviderConfig{APIKey: saved}, worker: "ANTHROPIC_BASE_URL=" + urlB, says: "worker-env unset ANTHROPIC_BASE_URL"},
+		{name: "anthropic, a gateway URL and no key anywhere", provider: "anthropic", worker: "ANTHROPIC_BASE_URL=" + urlB, says: "worker-env unset ANTHROPIC_BASE_URL"},
+		{name: "anthropic, a new key and a gateway URL", provider: "anthropic", worker: proxyPair(urlB, hidden), key: "ant-new", says: "worker-env unset ANTHROPIC_BASE_URL"},
+		{name: "anthropic, a new key", provider: "anthropic", saved: config.ProviderConfig{APIKey: saved}, worker: anthropicKey(hidden), key: "ant-new", wantSent: "ANTHROPIC_API_KEY"},
 		{name: "anthropic, the worker cannot be read", provider: "anthropic", saved: config.ProviderConfig{APIKey: saved}, unreadable: true},
 		{name: "litellm, the worker cannot be read", provider: "litellm", saved: config.ProviderConfig{ProxyURL: urlA, ProxyKey: "key-a"}, unreadable: true, says: "none was sent"},
 		{name: "a new URL, the worker cannot be read", provider: "litellm", saved: config.ProviderConfig{ProxyURL: urlA, ProxyKey: "key-a"}, unreadable: true, url: urlB,
@@ -202,7 +214,11 @@ func TestKeySetupBehindTheAPI(t *testing.T) {
 			output.InitFormatter(false)
 			var err error
 			stdout, stderr, _ := captureStd(t, func() {
-				if err = k.apply(&pc, "", tc.url, tc.key); err != nil {
+				apiKey, proxyKey := "", tc.key
+				if tc.provider == config.ProviderAnthropic {
+					apiKey, proxyKey = tc.key, ""
+				}
+				if err = k.apply(&pc, apiKey, tc.url, proxyKey); err != nil {
 					return
 				}
 				vars = keysAndURL(config.WorkerEnvVars(&pc, "sonnet"))
@@ -288,6 +304,7 @@ func TestProviderSetupKeepsTheModel(t *testing.T) {
 		{"a chosen one", opus, true, "bedrock", opus, true},
 		{"one with no alias", "arn:aws:bedrock:us-east-1:1:inference-profile/x", true, "bedrock", "arn:aws:bedrock:us-east-1:1:inference-profile/x", true},
 		{"one that a release chose", "us.anthropic.claude-sonnet-4-6", false, "bedrock", sonnet, false},
+		{"its alias", "opus", true, "bedrock", opus, true},
 		{"another provider names it in its own way", opus, true, "anthropic", "claude-opus-5-5", true},
 		{"another provider cannot use it", "arn:aws:bedrock:us-east-1:1:inference-profile/x", true, "anthropic", "claude-sonnet-5-5", false},
 		{"LiteLLM's name for one", "openai/gpt-4o", true, "bedrock", sonnet, false},
@@ -302,8 +319,12 @@ func TestProviderSetupKeepsTheModel(t *testing.T) {
 			if err := config.Save(cfg); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := runCmd(t, setupProvider(tc.provider)...); err != nil {
+			out, err := runCmd(t, setupProvider(tc.provider)...)
+			if err != nil {
 				t.Fatal(err)
+			}
+			if gone := tc.chosen && !tc.wantChosen && config.RetiredModelReason(tc.saved) == ""; strings.Contains(out, "The saved model "+tc.saved) != gone {
+				t.Errorf("says that the model is gone = %v, want %v:\n%s", !gone, gone, out)
 			}
 			cfg = loadTestConfig(t)
 			if cfg.DefaultModel != tc.want || cfg.ModelChosen != tc.wantChosen {

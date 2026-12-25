@@ -319,7 +319,7 @@ Examples:
 				return fmt.Errorf("model %s (aliases: %s)", reason, aliasList())
 			}
 			if old := cfg.ChosenModel(); old != "" && !modelChosen {
-				say("note", fmt.Sprintf("The saved model %s is not one of %s, so the model is now %s", old, provider, resolved))
+				say("note", fmt.Sprintf("The saved model %s does not look like one of %s, so the model is now %s", old, provider, resolved))
 			}
 			cfg.DefaultModel, cfg.ModelChosen = resolved, modelChosen
 
