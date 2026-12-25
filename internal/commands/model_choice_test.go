@@ -342,7 +342,7 @@ func TestProviderSetupNeverPrintsURLPassword(t *testing.T) {
 			t.Errorf("%s prints the URL password: %s", name, text)
 		}
 	}
-	if !strings.Contains(err.Error(), "--proxy-url http://user:xxxxx@127.0.0.1:4000") || !strings.Contains(err.Error(), "--api-url http://u:xxxxx@") {
+	if !strings.Contains(err.Error(), "--proxy-url <http://user:xxxxx@127.0.0.1:4000>") || !strings.Contains(err.Error(), "--api-url <http://u:xxxxx@") {
 		t.Errorf("retry hint lost the redacted URLs: %v", err)
 	}
 	if !strings.Contains(out, "http://user:xxxxx@127.0.0.1:4000") {

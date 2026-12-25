@@ -490,8 +490,8 @@ Examples:
 						fmt.Println()
 						output.F.Info("Inference check skipped (Docker install — use 'reposwarm preflight' to verify)")
 					}
-				} else if keyRefused {
-					say("note", keyRefusedNoCheck)
+				} else if keyRefused || keys.held {
+					say("note", noInferenceCheck)
 				} else {
 				// Give the worker a moment to fully initialize with new env
 				time.Sleep(settleTime)
@@ -652,7 +652,7 @@ Examples:
 	return cmd
 }
 
-const keyRefusedNoCheck = "Inference check skipped: the worker did not take the key, so it would use an old one"
+const noInferenceCheck = "Inference check skipped: the worker did not get the new key and URL"
 
 // setupRetryCommand repeats 'config provider setup' with the flags the user
 // passed. Secret values are replaced by a placeholder, never printed.
@@ -675,9 +675,13 @@ func setupRetryCommand(cmd *cobra.Command) string {
 		case secret[name] && v != "":
 			v = "<" + name + ">"
 		case name == "api-url" || name == "proxy-url":
-			v = config.RedactURL(v) // a password in the URL is a secret too
+			hidden := config.RedactURL(v) != v // a password in the URL is a secret too
+			v = config.RedactURL(v)
 			if strings.ContainsAny(v, " \t'\"$`\\|&;<>()*?") {
 				v = "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
+			}
+			if hidden {
+				v = "<" + v + ">" // to fill in: as it is, it would be saved with the wrong password
 			}
 		case v == "" || strings.ContainsAny(v, " \t'\"$`\\|&;<>()*?"):
 			v = "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
@@ -865,22 +869,23 @@ switch removes the others from worker.env and names them:
 			var client *api.Client
 			client, clientErr = getClient()
 			writeErr := clientErr
-			held := false
+			held, keyRefused := false, false
 			if clientErr == nil {
 				var worker map[string]string
 				if dockerDir == "" && !isBedrock {
 					var readErr error
 					worker, readErr = workerEnvBehindAPI(client)
-					held = holdBack(config.Provider(provider), workerVars, worker, readErr)
+					held = holdBack(cfg.ProviderConfig, workerVars, worker, readErr)
 					sayReplaced(workerVars, worker)
 				}
 				for k, err := range sendWorkerVars(client, workerVars, worker) {
 					writeErr = err
 					say("warning", fmt.Sprintf("Could not set worker env %s: %v", k, err))
-					if k == "ANTHROPIC_API_KEY" && checkFlag {
-						say("note", keyRefusedNoCheck)
-						checkFlag = false
-					}
+					keyRefused = keyRefused || k == "ANTHROPIC_API_KEY"
+				}
+				if (held || keyRefused) && checkFlag {
+					say("note", noInferenceCheck)
+					checkFlag = false
 				}
 			}
 			if isBedrock && dockerDir == "" {

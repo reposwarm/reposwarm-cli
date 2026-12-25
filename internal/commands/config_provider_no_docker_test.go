@@ -397,7 +397,7 @@ func TestTheRetryHasNoBrokenURL(t *testing.T) {
 	a := startWorkerAPI(t, map[string]any{"provider": "litellm"}, "")
 	a.refuse = []string{"PUT"}
 	_, err := runCmd(t, setupProvider("litellm", "--proxy-url", secretURL)...)
-	if err == nil || strings.Contains(err.Error(), "pwd12345") || !strings.Contains(err.Error(), "--proxy-url <proxy-url>") {
+	if err == nil || strings.Contains(err.Error(), "pwd12345") || !strings.Contains(err.Error(), "--proxy-url <http://user:xxxxx@") {
 		t.Errorf("error = %v, want a retry that asks for the URL", err)
 	}
 }
