@@ -10,6 +10,8 @@ import (
 	"testing"
 )
 
+func init() { settleTime = 0 } // the workers of these tests are stubs
+
 // testServer creates a mock API server with route handlers.
 func testServer(t *testing.T, routes map[string]any) (*httptest.Server, func()) {
 	t.Helper()

@@ -691,17 +691,17 @@ func waitForHTTP(url string, timeout time.Duration) error {
 	defer ticker.Stop()
 
 	for {
+		resp, err := client.Get(url)
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode < 500 {
+				return nil
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("timeout waiting for %s", url)
 		case <-ticker.C:
-			resp, err := client.Get(url)
-			if err == nil {
-				resp.Body.Close()
-				if resp.StatusCode < 500 {
-					return nil
-				}
-			}
 		}
 	}
 }

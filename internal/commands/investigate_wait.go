@@ -15,6 +15,10 @@ import (
 // waitPoll is how often --wait reads a run's status; tests shorten it.
 var waitPoll = 3 * time.Second
 
+// settleTime is how long a restarted worker gets before the inference check.
+// The tests set it to 0.
+var settleTime = 3 * time.Second
+
 // waitMaxMisses is how many status reads in a row may fail (API down, run
 // not found) before --wait gives the run up as lost: about a minute.
 var waitMaxMisses = 20
