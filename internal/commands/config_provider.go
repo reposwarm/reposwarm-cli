@@ -131,6 +131,9 @@ Examples:
 					"1": "anthropic", "2": "bedrock", "3": "litellm",
 					"anthropic": "anthropic", "bedrock": "bedrock", "litellm": "litellm",
 				}, fallback)
+				if in.ended {
+					return errInputEnded
+				}
 
 				switch config.Provider(provider) {
 				case config.ProviderBedrock:
@@ -231,7 +234,7 @@ Examples:
 					pinGiven = pinGiven || pinStr != ""
 				}
 				if in.ended {
-					return fmt.Errorf("the input ended before the last question: nothing was changed")
+					return errInputEnded
 				}
 			}
 
@@ -315,6 +318,9 @@ Examples:
 			if reason := config.RetiredModelReason(resolved); reason != "" {
 				return fmt.Errorf("model %s (aliases: %s)", reason, aliasList())
 			}
+			if old := cfg.ChosenModel(); old != "" && !modelChosen {
+				say("note", fmt.Sprintf("The saved model %s is not one of %s, so the model is now %s", old, provider, resolved))
+			}
 			cfg.DefaultModel, cfg.ModelChosen = resolved, modelChosen
 
 			if pin {
@@ -370,7 +376,7 @@ Examples:
 			if clientErr != nil {
 				client = nil
 			}
-			removeKey, err := keys.fitWorker(cfg.ProviderConfig, workerVars, client)
+			removeKey, err := keys.fitWorker(&cfg.ProviderConfig, workerVars, client)
 			if err != nil {
 				return err
 			}
@@ -448,17 +454,24 @@ Examples:
 				isDocker := cfgErr2 == nil && isLocalInstall(cfg2) && getComposeDir(cfg2) != ""
 				var writeErr error
 				if !isDocker {
+					var proxyErr error // the proxy's key and URL go together or not at all
 					if removeKey {
-						if writeErr = removeWorkerKey(client); writeErr != nil {
-							delete(workerVars, "ANTHROPIC_BASE_URL")
-							syncErrs = append(syncErrs, "ANTHROPIC_BASE_URL: "+writeErr.Error())
+						if proxyErr = removeWorkerKey(client); proxyErr != nil {
+							writeErr = proxyErr
+							syncErrs = append(syncErrs, "ANTHROPIC_API_KEY: "+proxyErr.Error())
 						}
 					}
-					for k, v := range workerVars {
-						body := map[string]string{"value": v}
+					for _, k := range sendOrder(workerVars) {
+						if proxyErr != nil && (k == "ANTHROPIC_BASE_URL" || k == "ANTHROPIC_API_KEY") {
+							continue
+						}
+						body := map[string]string{"value": workerVars[k]}
 						var resp any
 						if err := client.Put(ctx(), "/workers/worker-1/env/"+api.PathSegment(k), body, &resp); err != nil {
 							writeErr = err
+							if k == "ANTHROPIC_BASE_URL" {
+								proxyErr = err
+							}
 							syncErrs = append(syncErrs, fmt.Sprintf("%s: %v", k, err))
 							if !flagJSON {
 								output.F.Warning(fmt.Sprintf("Could not set worker env %s: %v", k, err))
@@ -564,8 +577,8 @@ Examples:
 			syncErr := error(nil)
 			if len(syncErrs) > 0 {
 				sort.Strings(syncErrs)
-				syncErr = fmt.Errorf("worker env not updated (%d of %d values failed: %s); local config was saved but the worker was not fully updated. Retry: %s",
-					len(syncErrs), len(workerVars)+len(oldCredentials), strings.Join(syncErrs, "; "), setupRetryCommand(cmd))
+				syncErr = fmt.Errorf("worker env not updated (%d failed: %s); local config was saved but the worker was not fully updated. Retry: %s",
+					len(syncErrs), strings.Join(syncErrs, "; "), setupRetryCommand(cmd))
 			}
 
 			if flagJSON {
@@ -577,7 +590,7 @@ Examples:
 					"model":          resolved,
 					"region":         region,
 					"proxyUrl":       config.RedactURL(proxyURL),
-					"pinned":         pin,
+					"pinned":         len(cfg.ProviderConfig.ModelPins) > 0,
 					"workerVars":     keys.printable(workerVars),
 					"inferenceCheck": inferenceOK,
 				})
@@ -592,7 +605,7 @@ Examples:
 			if proxyURL != "" {
 				output.F.KeyValue("Proxy URL", config.RedactURL(proxyURL))
 			}
-			if pin {
+			if len(cfg.ProviderConfig.ModelPins) > 0 {
 				output.F.KeyValue("Pinned", "yes")
 			}
 			fmt.Println()

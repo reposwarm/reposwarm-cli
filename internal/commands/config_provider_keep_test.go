@@ -3,12 +3,16 @@ package commands
 import (
 	"encoding/json"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/reposwarm/reposwarm-cli/internal/api"
 	"github.com/reposwarm/reposwarm-cli/internal/config"
+	"github.com/reposwarm/reposwarm-cli/internal/output"
 )
 
 const (
@@ -115,6 +119,10 @@ func TestProviderSetupKeepsWhatIsNotGiven(t *testing.T) {
 			setupProvider("litellm"), keptA, proxyPair(urlB, "key-hand"), "reposwarm config provider set litellm"},
 		{"the URL the worker has already", savedA, proxyPair(urlB, "key-hand"),
 			setupProvider("litellm", "--proxy-url", urlB), map[string]any{"proxyUrl": urlB}, proxyPair(urlB, "key-hand"), ""},
+		{"only the config has the new URL", map[string]any{"provider": "litellm", "proxyUrl": urlB, "proxyKey": "key-a"}, proxyPair(urlA, "key-a"),
+			setupProvider("litellm", "--proxy-url", urlB), map[string]any{"proxyUrl": urlB}, "ANTHROPIC_BASE_URL=" + urlB + "\n", "--proxy-key"},
+		{"one key saved for both", map[string]any{"provider": "anthropic", "apiKey": "key-a", "proxyKey": "key-a"}, anthropicKey("key-a"),
+			setupProvider("anthropic"), map[string]any{"apiKey": "key-a", "proxyKey": "key-a"}, "", setAnthropicKey},
 		{"a saved proxy key without a URL is not sent", map[string]any{"provider": "bedrock", "proxyKey": "key-a"}, bedrockEnv,
 			setupProvider("litellm"), map[string]any{"proxyKey": "key-a"}, "", "--proxy-url"},
 	}, keepCases...)
@@ -143,6 +151,97 @@ func TestProviderSetupKeepsWhatIsNotGivenBehindTheAPI(t *testing.T) {
 			t.Errorf("worker = %v, want %v", got, want)
 		}
 	})
+}
+
+// Without Docker, what a second set-up sends and whether the key in the worker
+// goes first. The API shows a key as "***", and a URL with a password too.
+func TestKeySetupBehindTheAPI(t *testing.T) {
+	const (
+		secretURL = "http://user:pw@a.example:4000"
+		masked    = "http...4000"
+		hidden    = "***"
+	)
+	const saved, both = "ant-saved", "ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY"
+	tests := []struct {
+		name       string
+		provider   config.Provider
+		saved      config.ProviderConfig
+		worker     string
+		unreadable bool
+		url, key   string // given now
+		noKey      bool   // --proxy-key ""
+		wantSent   string
+		wantRemove bool
+		says       string
+	}{
+		{name: "anthropic, a gateway URL in the worker", provider: "anthropic", saved: config.ProviderConfig{APIKey: saved}, worker: proxyPair(urlB, hidden), says: "worker-env unset ANTHROPIC_BASE_URL"},
+		{name: "anthropic, a gateway URL and no key", provider: "anthropic", saved: config.ProviderConfig{APIKey: saved}, worker: "ANTHROPIC_BASE_URL=" + urlB, says: "worker-env unset ANTHROPIC_BASE_URL"},
+		{name: "anthropic, the worker cannot be read", provider: "anthropic", saved: config.ProviderConfig{APIKey: saved}, unreadable: true},
+		{name: "litellm, the worker cannot be read", provider: "litellm", saved: config.ProviderConfig{ProxyURL: urlA, ProxyKey: "key-a"}, unreadable: true, says: "none was sent"},
+		{name: "a new URL, the worker cannot be read", provider: "litellm", saved: config.ProviderConfig{ProxyURL: urlA, ProxyKey: "key-a"}, unreadable: true, url: urlB,
+			wantSent: "ANTHROPIC_BASE_URL", wantRemove: true, says: "no longer saved"},
+		{name: "an Anthropic key and a saved URL without a key", provider: "litellm", saved: config.ProviderConfig{ProxyURL: urlA}, worker: anthropicKey(hidden), says: "worker-env unset ANTHROPIC_API_KEY"},
+		{name: "an Anthropic key and a saved proxy", provider: "litellm", saved: config.ProviderConfig{ProxyURL: urlA, ProxyKey: "key-a"}, worker: anthropicKey(hidden), wantSent: both, wantRemove: true},
+		{name: "another URL in the worker, no key saved", provider: "litellm", saved: config.ProviderConfig{ProxyURL: urlA}, worker: proxyPair(urlB, hidden), says: "worker-env unset ANTHROPIC_API_KEY"},
+		{name: "another URL in the worker, no key there", provider: "litellm", saved: config.ProviderConfig{ProxyURL: urlA, ProxyKey: "key-a"}, worker: "ANTHROPIC_BASE_URL=" + urlB, says: "not the saved one"},
+		{name: "a hidden URL that can be the saved one", provider: "litellm", saved: config.ProviderConfig{ProxyURL: secretURL}, worker: proxyPair(masked, hidden), url: secretURL, wantSent: "ANTHROPIC_BASE_URL"},
+		{name: "a hidden URL that cannot be the saved one", provider: "litellm", saved: config.ProviderConfig{ProxyURL: urlA}, worker: proxyPair(masked, hidden), url: urlA, wantSent: "ANTHROPIC_BASE_URL", wantRemove: true},
+		{name: "a new URL with a password", provider: "litellm", saved: config.ProviderConfig{ProxyURL: urlA}, worker: proxyPair(masked, hidden), url: secretURL, wantSent: "ANTHROPIC_BASE_URL", wantRemove: true},
+		{name: "a new URL and key", provider: "litellm", saved: config.ProviderConfig{ProxyURL: urlA, ProxyKey: "key-a"}, worker: proxyPair(urlA, hidden), url: urlB, key: "key-b", wantSent: both, wantRemove: true},
+		{name: "a new key", provider: "litellm", saved: config.ProviderConfig{ProxyURL: urlA, ProxyKey: "key-a"}, worker: proxyPair(urlA, hidden), key: "key-new", wantSent: both},
+		{name: "no key any more", provider: "litellm", saved: config.ProviderConfig{ProxyURL: urlA, ProxyKey: "key-a"}, worker: proxyPair(urlA, hidden), noKey: true, wantSent: "ANTHROPIC_BASE_URL", wantRemove: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			pc := tc.saved
+			pc.Provider = tc.provider
+			k := keySetup{provider: tc.provider, sameAsOld: true, saved: pc, urlGiven: tc.url != "", keyGiven: tc.key != "" || tc.noKey}
+			client := envAPI(t, tc.worker, tc.unreadable)
+			var vars map[string]string
+			var remove bool
+			output.InitFormatter(false)
+			var err error
+			stdout, stderr, _ := captureStd(t, func() {
+				if err = k.apply(&pc, "", tc.url, tc.key); err != nil {
+					return
+				}
+				vars = keysAndURL(config.WorkerEnvVars(&pc, "sonnet"))
+				remove, err = k.fitWorker(&pc, vars, client)
+				k.say(pc)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := stdout + stderr
+			if got := strings.Join(sendOrder(vars), " and "); got != tc.wantSent {
+				t.Errorf("sends %q, want %q", got, tc.wantSent)
+			}
+			if remove != tc.wantRemove {
+				t.Errorf("removes the worker's key = %v, want %v", remove, tc.wantRemove)
+			}
+			if !strings.Contains(out, tc.says) {
+				t.Errorf("the output lacks %q:\n%s", tc.says, out)
+			}
+		})
+	}
+}
+
+// envAPI is an API whose worker has env. The values are shown as they are.
+func envAPI(t *testing.T, env string, refuses bool) *api.Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if refuses {
+			w.WriteHeader(500)
+			return
+		}
+		var entries []map[string]any
+		for key, value := range envOf(env) {
+			entries = append(entries, map[string]any{"key": key, "value": value, "source": ".env", "set": true})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"entries": entries}})
+	}))
+	t.Cleanup(srv.Close)
+	return api.New(srv.URL, "tok")
 }
 
 // The new key can belong to either URL, so the user has to say.
@@ -191,6 +290,8 @@ func TestProviderSetupKeepsTheModel(t *testing.T) {
 		{"one that a release chose", "us.anthropic.claude-sonnet-4-6", false, "bedrock", sonnet, false},
 		{"another provider names it in its own way", opus, true, "anthropic", "claude-opus-5-5", true},
 		{"another provider cannot use it", "arn:aws:bedrock:us-east-1:1:inference-profile/x", true, "anthropic", "claude-sonnet-5-5", false},
+		{"LiteLLM's name for one", "openai/gpt-4o", true, "bedrock", sonnet, false},
+		{"another name of a LiteLLM model", "my-gateway-model", true, "bedrock", sonnet, false},
 		{"a retired one", "claude-sonnet-4-20250514", true, "bedrock", sonnet, false},
 	}
 	for _, tc := range tests {
@@ -288,8 +389,12 @@ func TestProviderWizardOffersNoKeyForAnotherURL(t *testing.T) {
 	path := dockerInstallWithEnv(t, map[string]any{"provider": "litellm", "proxyUrl": urlA, "proxyKey": "key-a"}, proxyPair(urlA, "key-a"))
 	atATerminal(t)
 	stdinFrom(t, "\n"+urlB+"\n\n\n\n")
-	if _, err := runCmd(t, "config", "provider", "setup"); err != nil {
+	out, err := runCmd(t, "config", "provider", "setup")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(out, "key (blank if none)") {
+		t.Errorf("the wizard offers the saved key for another URL:\n%s", out)
 	}
 	if got := loadTestConfig(t).ProviderConfig; got.ProxyURL != urlB || got.ProxyKey != "" {
 		t.Errorf("config = %q with key %q, want %s with none", got.ProxyURL, got.ProxyKey, urlB)
@@ -326,13 +431,13 @@ func TestProviderWizardStopsAtTheEndOfTheInput(t *testing.T) {
 
 // A saved key was not typed now, so the output must not show it.
 func TestProviderSetupJSONHidesASavedKey(t *testing.T) {
-	dockerInstallWithEnv(t, map[string]any{"provider": "anthropic", "apiKey": "ant-saved-key"}, "")
-	out, err := runCmd(t, append(setupProvider("anthropic"), "--json")...)
+	dockerInstallWithEnv(t, map[string]any{"provider": "litellm", "proxyUrl": "http://user:secretpw@a.example", "proxyKey": "saved-key-a"}, "")
+	out, err := runCmd(t, append(setupProvider("litellm"), "--json")...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(out, "ant-saved-key") {
-		t.Errorf("the output shows the saved key:\n%s", out)
+	if strings.Contains(out, "saved-key-a") || strings.Contains(out, "secretpw") {
+		t.Errorf("the output shows the saved key or the password:\n%s", out)
 	}
 	if !strings.Contains(out, "ANTHROPIC_API_KEY") {
 		t.Errorf("the output does not name the key it sent:\n%s", out)
