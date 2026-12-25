@@ -1,10 +1,13 @@
 package bootstrap
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -18,8 +21,10 @@ var (
 	awsLoginKeys = []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN",
 		"AWS_CREDENTIAL_EXPIRATION", "AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_BEARER_TOKEN_BEDROCK"}
 	// With one of these the shell names its own gateway: a key of the file is not for it.
-	gatewayKeys  = []string{"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_BEDROCK_BASE_URL"}
-	providerKeys = slices.Concat(endpointKeys, awsLoginKeys, []string{
+	// The worker's client for Bedrock reads only the second one.
+	claudeGateway  = []string{"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS"}
+	bedrockGateway = []string{"ANTHROPIC_BEDROCK_BASE_URL"}
+	providerKeys   = slices.Concat(endpointKeys, awsLoginKeys, []string{
 		"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_PROVIDER", "AWS_REGION",
 		"ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "CLAUDE_MODEL", "MODEL", "MODEL_ID",
 		"ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"})
@@ -35,11 +40,11 @@ var (
 //	bedrock    the login of the auth       half of a key pair, a pair with a session token
 //	           method in the config        (the worker does not get that), iam-role
 //
-// Nothing is taken when the shell names a gateway. unread are the keys of lines
+// Nothing is taken when the shell names a gateway for that provider. unread are the keys of lines
 // that the worker does not get, such as "export ANTHROPIC_BASE_URL".
 // All else stays out, models too: a name does not tell which provider it is for.
 func takenFromFile(saved config.ProviderConfig, file map[string]string, unread []string) []string {
-	if slices.ContainsFunc(gatewayKeys, func(key string) bool { return os.Getenv(key) != "" }) {
+	if len(gatewayOf(saved.Provider, os.Getenv)) > 0 {
 		return nil
 	}
 	key, hasURL := unquote(file["ANTHROPIC_API_KEY"]), unquote(file["ANTHROPIC_BASE_URL"]) != ""
@@ -79,6 +84,88 @@ func takenFromFile(saved config.ProviderConfig, file map[string]string, unread [
 	return nil
 }
 
+// gatewayOf returns the settings in get that name a gateway for the provider.
+func gatewayOf(provider config.Provider, get func(string) string) []string {
+	keys := claudeGateway
+	if provider == config.ProviderBedrock {
+		keys = bedrockGateway
+	}
+	return slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return get(key) == "" || isNoGateway(get(key)) })
+}
+
+// vendorHost is Anthropic itself, or Bedrock. Other names below amazonaws.com can
+// be anyone's gateway, such as a load balancer.
+var vendorHost = regexp.MustCompile(`^(api\.anthropic\.com|([a-z0-9-]+\.)?bedrock-runtime(-fips)?\.[a-z0-9-]+\.(vpce\.)?amazonaws\.com)$`)
+
+func isNoGateway(text string) bool {
+	u, err := url.Parse(text)
+	return err == nil && vendorHost.MatchString(u.Hostname())
+}
+
+// keepApart keeps a key away from a gateway that it is not for. given is what
+// the config and worker/.env give the worker; direct says that worker/.env sends
+// its key to Anthropic. It returns what of the shell must stay out: the shell's
+// gateway and its keys when the worker goes somewhere else. It is an error when
+// the worker would go to the shell's gateway with a key that is not the shell's:
+// for whom that key is cannot be told.
+func keepApart(saved config.ProviderConfig, given map[string]string, direct bool) (out []string, err error) {
+	inShell := func(keys ...string) []string {
+		return slices.DeleteFunc(keys, func(key string) bool { return os.Getenv(key) == "" })
+	}
+	either := func(key string) string { return cmp.Or(given[key], os.Getenv(key)) }
+	set := inShell("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS")
+	shellURL, key, ownURL := os.Getenv("ANTHROPIC_BASE_URL"), given["ANTHROPIC_API_KEY"], given["ANTHROPIC_BASE_URL"]
+
+	if either("CLAUDE_CODE_USE_BEDROCK") == "1" || either("CLAUDE_PROVIDER") == "bedrock" {
+		bearer := given["AWS_BEARER_TOKEN_BEDROCK"]
+		if gateway := os.Getenv("ANTHROPIC_BEDROCK_BASE_URL"); gateway != "" && !isNoGateway(gateway) {
+			if bearer != "" && bearer != os.Getenv("AWS_BEARER_TOKEN_BEDROCK") {
+				return nil, notTold("AWS_BEARER_TOKEN_BEDROCK", "ANTHROPIC_BEDROCK_BASE_URL", "set the key in the shell too")
+			}
+			return nil, nil // its headers can be in the shell
+		}
+		if shellURL == "" {
+			return nil, nil
+		}
+		return set, nil
+	}
+
+	// A key that the config has for the other provider.
+	others := map[config.Provider]string{config.ProviderAnthropic: saved.ProxyKey, config.ProviderLiteLLM: saved.APIKey}[saved.Provider]
+	switch {
+	case shellURL != "" && (direct || ownURL != "" && strings.TrimRight(unquote(ownURL), "/") != strings.TrimRight(shellURL, "/")):
+		if saved.Provider == "" && key == "" && len(inShell("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")) > 0 {
+			return nil, errors.New("the worker would have no key for the gateway in worker/.env: the key in the shell is for another one, which ANTHROPIC_BASE_URL in the shell names. Put ANTHROPIC_API_KEY=<key> in worker/.env, or unset ANTHROPIC_BASE_URL, then run this again")
+		}
+		return set, nil
+	case shellURL == "" || saved.Provider != config.ProviderLiteLLM && isNoGateway(shellURL):
+		if key == "" && others != "" && os.Getenv("ANTHROPIC_API_KEY") == others {
+			return []string{"ANTHROPIC_API_KEY"}, nil
+		}
+	case ownURL == "" && key != "" && key != os.Getenv("ANTHROPIC_API_KEY") && key != os.Getenv("ANTHROPIC_AUTH_TOKEN"):
+		return nil, notTold("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "reposwarm config provider setup --non-interactive --provider litellm --proxy-url <url> --proxy-key <key>")
+	}
+	return nil, nil
+}
+
+func notTold(key, gateway, cure string) error {
+	unset := []string{gateway}
+	for _, name := range claudeGateway { // a token and headers of the gateway go with its URL
+		if gateway == "ANTHROPIC_BASE_URL" && name != gateway && os.Getenv(name) != "" {
+			unset = append(unset, name)
+		}
+	}
+	return fmt.Errorf("the worker would send %s of 'reposwarm config' or worker/.env to the gateway that %s in the shell names, and that key is not the shell's. If the key is not for that gateway: unset %s, then run this again. If it is: %s", key, gateway, strings.Join(unset, " "), cure)
+}
+
+// without returns the lines of env that set none of the keys.
+func without(env, keys []string) []string {
+	return slices.DeleteFunc(env, func(line string) bool {
+		key, _, _ := strings.Cut(line, "=")
+		return slices.Contains(keys, key)
+	})
+}
+
 func isBaseURL(key string) bool { return strings.Contains(strings.ToUpper(key), "ANTHROPIC_BASE_URL") }
 
 // workerEnv returns the environment of a worker that the CLI starts: the shell,
@@ -95,18 +182,20 @@ func workerEnv(installDir string, cfg *Config) (env, notes []string, err error) 
 	if len(unknown) > 0 {
 		notes = append(notes, "worker/.env: the worker does not get "+showNames(unknown)+": not a setting that RepoSwarm passes on, or a control character in the value")
 	}
+	shell, saved := os.Environ(), cfg.Provider
+	if method, err := config.ParseBedrockAuth(string(saved.BedrockAuth)); err == nil {
+		saved.BedrockAuth = method // an old config can hold an old name, such as "api-key"
+	}
+	fileURL, hasLine := file["ANTHROPIC_BASE_URL"]
+	direct := saved.Provider == "" && hasLine && fileURL == "" && file["ANTHROPIC_API_KEY"] != ""
 	// An empty line sets nothing: it must not take away what the shell or the config gives.
 	maps.DeleteFunc(file, func(_, value string) bool { return value == "" })
-	shell, saved := os.Environ(), cfg.Provider
 	if saved.Provider != "" {
 		taken := takenFromFile(saved, file, unknown)
 		for _, set := range [][]string{endpointKeys, awsLoginKeys} {
 			if slices.ContainsFunc(taken, func(key string) bool { return slices.Contains(set, key) }) {
 				// The file gives this set whole: nothing of the shell may mix in.
-				shell = slices.DeleteFunc(shell, func(line string) bool {
-					key, _, _ := strings.Cut(line, "=")
-					return slices.Contains(set, key)
-				})
+				shell = without(shell, set)
 				maps.DeleteFunc(settings, func(key, _ string) bool { return slices.Contains(set, key) })
 			}
 		}
@@ -140,7 +229,18 @@ func workerEnv(installDir string, cfg *Config) (env, notes []string, err error) 
 		notes = append(notes, "worker/.env wins over 'reposwarm config' for "+showNames(differ)+". To use the config, delete the line there")
 	}
 
-	env = slices.Concat(shell, envLines(settings), envLines(file))
+	given := maps.Clone(settings)
+	maps.Copy(given, file)
+	out, err := keepApart(saved, given, direct)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(out) > 0 {
+		shell = without(shell, out)
+		notes = append(notes, "Not used from the shell: "+showNames(out)+". It is for another gateway or provider than the worker uses. See 'reposwarm config show' and worker/.env")
+	}
+
+	env = slices.Concat(shell, envLines(given))
 	if missing := missingLogin(saved, env); missing != "" {
 		return nil, nil, errors.New(strings.Join(append([]string{missing}, notes...), "\n  "))
 	}
@@ -177,16 +277,17 @@ func missingLogin(saved config.ProviderConfig, env []string) string {
 	case config.ProviderBedrock:
 		// Without a method, or with iam-role, the machine's role can give the login.
 		if saved.BedrockAuth != "" && saved.BedrockAuth != config.BedrockAuthIAMRole && !hasAWSLogin() {
-			what, command = "AWS login", "put the lines for "+string(saved.BedrockAuth)+" in worker/.env, or for the role of this machine: reposwarm config provider setup --non-interactive --provider bedrock --auth-method iam-role"
+			what, command = "AWS login", "put the lines for "+string(saved.BedrockAuth)+" in worker/.env. Or, for the role of this machine, run the next command: it deletes the AWS keys and the profile name saved for the worker, and the CLI keeps no copy. reposwarm config provider setup --non-interactive --provider bedrock --auth-method iam-role"
 		}
 	}
 	if what == "" {
 		return ""
 	}
-	if slices.ContainsFunc(gatewayKeys, func(key string) bool { return get(key) != "" }) {
-		command += ". A key in worker/.env is not used while the shell or the config names a gateway"
+	blocked := ""
+	if gateway := gatewayOf(saved.Provider, get); len(gateway) > 0 {
+		blocked = " A key in worker/.env is not used while the shell or the config names a gateway: " + showNames(gateway) + "."
 	}
-	return fmt.Sprintf("the worker would have no %s for %s, the provider in 'reposwarm config'. To set it: %s", what, saved.Provider, command)
+	return fmt.Sprintf("the worker would have no %s for %s, the provider in 'reposwarm config'.%s To set it: %s", what, saved.Provider, blocked, command)
 }
 
 // workerSettings are what the config gives the worker.
