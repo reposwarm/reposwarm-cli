@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -92,10 +93,13 @@ func gatewayOf(provider config.Provider, get func(string) string) []string {
 	return slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return get(key) == "" || isNoGateway(get(key)) })
 }
 
-// isNoGateway tells whether a URL is the one of Anthropic or AWS itself.
+// vendorHost is Anthropic itself, or Bedrock. Other names below amazonaws.com can
+// be anyone's gateway, such as a load balancer.
+var vendorHost = regexp.MustCompile(`^(api\.anthropic\.com|([a-z0-9-]+\.)?bedrock-runtime(-fips)?\.[a-z0-9-]+\.(vpce\.)?amazonaws\.com)$`)
+
 func isNoGateway(text string) bool {
 	u, err := url.Parse(text)
-	return err == nil && (u.Hostname() == "api.anthropic.com" || strings.HasSuffix(u.Hostname(), ".amazonaws.com"))
+	return err == nil && vendorHost.MatchString(u.Hostname())
 }
 
 // keepApart keeps a key away from a gateway that it is not for. given is what
@@ -111,9 +115,6 @@ func keepApart(saved config.ProviderConfig, given map[string]string, direct bool
 	either := func(key string) string { return cmp.Or(given[key], os.Getenv(key)) }
 	set := inShell("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS")
 	shellURL, key, ownURL := os.Getenv("ANTHROPIC_BASE_URL"), given["ANTHROPIC_API_KEY"], given["ANTHROPIC_BASE_URL"]
-	if saved.Provider != config.ProviderLiteLLM && isNoGateway(shellURL) {
-		shellURL = ""
-	}
 
 	if either("CLAUDE_CODE_USE_BEDROCK") == "1" || either("CLAUDE_PROVIDER") == "bedrock" {
 		bearer := given["AWS_BEARER_TOKEN_BEDROCK"]
@@ -132,15 +133,15 @@ func keepApart(saved config.ProviderConfig, given map[string]string, direct bool
 	// A key that the config has for the other provider.
 	others := map[config.Provider]string{config.ProviderAnthropic: saved.ProxyKey, config.ProviderLiteLLM: saved.APIKey}[saved.Provider]
 	switch {
-	case shellURL == "":
-		if key == "" && others != "" && os.Getenv("ANTHROPIC_API_KEY") == others {
-			return []string{"ANTHROPIC_API_KEY"}, nil
-		}
-	case direct || ownURL != "" && strings.TrimRight(unquote(ownURL), "/") != strings.TrimRight(shellURL, "/"):
+	case shellURL != "" && (direct || ownURL != "" && strings.TrimRight(unquote(ownURL), "/") != strings.TrimRight(shellURL, "/")):
 		if saved.Provider == "" && key == "" && len(inShell("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")) > 0 {
 			return nil, errors.New("the worker would have no key for the gateway in worker/.env: the key in the shell is for another one, which ANTHROPIC_BASE_URL in the shell names. Put ANTHROPIC_API_KEY=<key> in worker/.env, or unset ANTHROPIC_BASE_URL, then run this again")
 		}
 		return set, nil
+	case shellURL == "" || saved.Provider != config.ProviderLiteLLM && isNoGateway(shellURL):
+		if key == "" && others != "" && os.Getenv("ANTHROPIC_API_KEY") == others {
+			return []string{"ANTHROPIC_API_KEY"}, nil
+		}
 	case ownURL == "" && key != "" && key != os.Getenv("ANTHROPIC_API_KEY") && key != os.Getenv("ANTHROPIC_AUTH_TOKEN"):
 		return nil, notTold("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "reposwarm config provider setup --non-interactive --provider litellm --proxy-url <url> --proxy-key <key>")
 	}
@@ -148,7 +149,13 @@ func keepApart(saved config.ProviderConfig, given map[string]string, direct bool
 }
 
 func notTold(key, gateway, cure string) error {
-	return fmt.Errorf("the worker would send %s of 'reposwarm config' or worker/.env to the gateway that %s in the shell names, and that key is not the shell's. If the key is not for that gateway: unset %s, then run this again. If it is: %s", key, gateway, gateway, cure)
+	unset := []string{gateway}
+	for _, name := range claudeGateway { // a token and headers of the gateway go with its URL
+		if gateway == "ANTHROPIC_BASE_URL" && name != gateway && os.Getenv(name) != "" {
+			unset = append(unset, name)
+		}
+	}
+	return fmt.Errorf("the worker would send %s of 'reposwarm config' or worker/.env to the gateway that %s in the shell names, and that key is not the shell's. If the key is not for that gateway: unset %s, then run this again. If it is: %s", key, gateway, strings.Join(unset, " "), cure)
 }
 
 // without returns the lines of env that set none of the keys.
@@ -230,7 +237,7 @@ func workerEnv(installDir string, cfg *Config) (env, notes []string, err error) 
 	}
 	if len(out) > 0 {
 		shell = without(shell, out)
-		notes = append(notes, "Not used from the shell: "+showNames(out)+". 'reposwarm config' or worker/.env sends the worker somewhere else than they are for")
+		notes = append(notes, "Not used from the shell: "+showNames(out)+". It is for another gateway or provider than the worker uses. See 'reposwarm config show' and worker/.env")
 	}
 
 	env = slices.Concat(shell, envLines(given))

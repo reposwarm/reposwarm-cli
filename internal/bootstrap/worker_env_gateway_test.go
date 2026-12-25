@@ -167,6 +167,13 @@ func TestWhatBelongsTogetherStaysTogether(t *testing.T) {
 		{"Anthropic's address, the key in the config", config.ProviderConfig{Provider: anthropic, APIKey: "v-config"}, "", shell{url: "https://api.anthropic.com"}, "config>https://api.anthropic.com"},
 		{"AWS's address", config.ProviderConfig{Provider: config.ProviderBedrock, BedrockAuth: config.BedrockAuthAPIKeys}, bearer + "=v-file\n",
 			shell{bedrockURL: "https://bedrock-runtime.us-east-1.amazonaws.com"}, "file>https://bedrock-runtime.us-east-1.amazonaws.com"},
+		{"a load balancer on AWS is a gateway, for Bedrock", config.ProviderConfig{Provider: config.ProviderBedrock, BedrockAuth: config.BedrockAuthAPIKeys}, bearer + "=v-file\n",
+			shell{bedrockURL: "http://x.us-east-1.elb.amazonaws.com"}, refused},
+		{"a load balancer on AWS is a gateway, for Claude", config.ProviderConfig{Provider: anthropic, APIKey: "v-config"}, "", shell{url: "http://x.us-east-1.elb.amazonaws.com"}, refused},
+		{"Anthropic's address in the shell, another URL in the file", config.ProviderConfig{}, url + "=v-gw\n", shell{url: "https://api.anthropic.com", key: "v-sh"}, refused},
+		{"the same, only a token in the shell", config.ProviderConfig{}, url + "=v-gw\n", shell{url: "https://api.anthropic.com", token: "v-sh"}, refused},
+		{"Anthropic's address in the shell, another URL in the config", config.ProviderConfig{Provider: litellm, ProxyURL: "v-gw"}, "", shell{url: "https://api.anthropic.com", key: "v-sh"}, refused},
+		{"Anthropic's address, a proxy key in the config", config.ProviderConfig{Provider: litellm, ProxyKey: "v-config"}, "", shell{url: "https://api.anthropic.com"}, refused},
 		{"the Bedrock key in file and shell", config.ProviderConfig{}, "CLAUDE_PROVIDER=bedrock\n" + bearer + "=v-same\n", shell{bedrockURL: "v-gw", bearer: "v-same"}, "same>gw"},
 		{"Bedrock named only by CLAUDE_PROVIDER", config.ProviderConfig{}, "CLAUDE_PROVIDER=bedrock\n" + bearer + "=v-file\n", shell{bedrockURL: "v-gw", bearer: "v-sh"}, refused},
 		// A key that the config has for the other provider.
@@ -187,6 +194,15 @@ func TestWhatBelongsTogetherStaysTogether(t *testing.T) {
 				t.Errorf("got %s, want %s; said:\n%s", got, tt.want, said)
 			}
 		})
+	}
+}
+
+// With only the URL gone, the headers would go to Anthropic.
+func TestARefusalNamesTheWholeGateway(t *testing.T) {
+	_, said, err := startEnv(t, config.ProviderConfig{Provider: config.ProviderAnthropic, APIKey: "v-config"}, "",
+		map[string]string{"ANTHROPIC_BASE_URL": "v-gw", "ANTHROPIC_CUSTOM_HEADERS": "v-head"})
+	if err == nil || !strings.Contains(said, "unset ANTHROPIC_BASE_URL ANTHROPIC_CUSTOM_HEADERS,") {
+		t.Errorf("err = %v; said:\n%s", err, said)
 	}
 }
 
