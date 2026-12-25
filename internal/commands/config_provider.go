@@ -497,7 +497,7 @@ Examples:
 					}
 				} else {
 				// Give the worker a moment to fully initialize with new env
-				time.Sleep(3 * time.Second)
+				time.Sleep(settleTime)
 
 				if !flagJSON {
 					fmt.Println()

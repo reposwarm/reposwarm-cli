@@ -560,7 +560,8 @@ func TestUninstallStopsOnlyItsOwnProcesses(t *testing.T) {
 		inPidFile, stops  bool
 	}{
 		{"the user's own folder", "own/worker", runs, 0, true, false},
-		{"ours, starts a new child when stopped", ".reposwarm/worker", restarts, 0, true, true},
+		// The api, for a worker gets 2 minutes; TestStopKillsAServiceThatHangs has one.
+		{"ours, starts a new child when stopped", ".reposwarm/api", restarts, 0, true, true},
 		{"ours", ".reposwarm/worker", runs, 0, true, true},
 		{"in another folder", "", runs, 0, true, false},
 		{"younger than the pid file", ".reposwarm/worker", runs, time.Hour, true, false},
@@ -570,19 +571,22 @@ func TestUninstallStopsOnlyItsOwnProcesses(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newSandbox(t)
-			install := ".reposwarm"
+			install, service, repo := ".reposwarm", "worker", "reposwarm"
+			if tt.dir == ".reposwarm/api" {
+				service, repo = "api", "reposwarm-api"
+			}
 			if tt.dir == "own/worker" {
 				install = "own"
 				s.write("own/worker", "main.txt", "")
 				s.write("own/worker", "worker.log", "")
 			} else {
-				s.clone(install, "worker", "https://github.com/reposwarm/reposwarm.git")
+				s.clone(install, service, "https://github.com/reposwarm/"+repo+".git")
 			}
 			s.config(filepath.Join(s.home, install))
 			s.install(install)
 			cmd := s.program(tt.dir, tt.script)
 			if tt.inPidFile {
-				path := s.write(filepath.Join(install, "worker"), "worker.pid", fmt.Sprint(cmd.Process.Pid))
+				path := s.write(filepath.Join(install, service), service+".pid", fmt.Sprint(cmd.Process.Pid))
 				when := time.Now().Add(-tt.pidFileAge)
 				if err := os.Chtimes(path, when, when); err != nil {
 					t.Fatal(err)
@@ -592,8 +596,12 @@ func TestUninstallStopsOnlyItsOwnProcesses(t *testing.T) {
 			out := s.run("", nil, "uninstall", "--force")
 
 			time.Sleep(100 * time.Millisecond)
-			if data, err := os.ReadFile(filepath.Join(s.home, "child.pid")); err == nil && lives(string(data)) {
+			data, err := os.ReadFile(filepath.Join(s.home, "child.pid"))
+			if err == nil && lives(string(data)) {
 				t.Errorf("the child still runs; output:\n%s", out)
+			}
+			if started := err == nil; started != (tt.script == restarts) {
+				t.Errorf("started a child = %v", started)
 			}
 			if tt.dir == ".reposwarm/worker" && !tt.stops {
 				s.wantThere(out, ".reposwarm/worker/main.txt") // a program runs there

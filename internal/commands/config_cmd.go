@@ -34,30 +34,29 @@ func newConfigInitCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "init",
 		Short: "Interactive setup wizard",
-		Long:  "Set up API URL and token interactively. Tests the connection before saving.",
+		Long: `Set up API URL and token interactively. Tests the connection before saving.
+
+On a machine that is set up, Enter keeps the saved value, and every other
+setting stays. A new URL needs its token typed.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg := config.DefaultConfig()
-			reader := bufio.NewReader(os.Stdin)
+			// The file as it is on disk: REPOSWARM_API_URL and
+			// REPOSWARM_API_TOKEN are for one run and must not be saved.
+			cfg, err := config.LoadFile()
+			if err != nil {
+				path, _ := config.ConfigPath()
+				return fmt.Errorf("%w; nothing was changed. Repair %s, or move it away to start anew, then run 'reposwarm config init' again", err, path)
+			}
 
 			F := output.F
 			F.Section("RepoSwarm CLI Setup")
 
-			fmt.Printf("  API URL [%s]: ", config.RedactURL(cfg.APIUrl))
-			if line, _ := reader.ReadString('\n'); strings.TrimSpace(line) != "" {
-				cfg.APIUrl = strings.TrimSpace(line)
+			apiURL, token, err := askConnection(bufio.NewReader(os.Stdin), cfg)
+			if err != nil {
+				return err
 			}
 
-			for cfg.APIToken == "" {
-				fmt.Print("  API Token: ")
-				line, _ := reader.ReadString('\n')
-				cfg.APIToken = strings.TrimSpace(line)
-				if cfg.APIToken == "" {
-					F.Warning("API token is required — paste your token and press Enter")
-				}
-			}
-
-			F.Info(fmt.Sprintf("Testing connection to %s...", config.RedactURL(cfg.APIUrl)))
-			client := api.New(cfg.APIUrl, cfg.APIToken)
+			F.Info(fmt.Sprintf("Testing connection to %s...", config.RedactURL(apiURL)))
+			client := api.New(apiURL, token)
 			health, err := client.Health(ctx())
 			if err != nil {
 				return fmt.Errorf("connection test failed: %w", err)
@@ -65,7 +64,7 @@ func newConfigInitCmd() *cobra.Command {
 
 			F.Success(fmt.Sprintf("Connected to RepoSwarm API %s (%s)", health.Version, health.Status))
 
-			if err := config.Save(cfg); err != nil {
+			if err := config.SaveConnection(apiURL, token); err != nil {
 				return fmt.Errorf("saving config: %w", err)
 			}
 
@@ -75,6 +74,45 @@ func newConfigInitCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// askConnection asks for the API URL and token. Enter keeps the saved one; the
+// end of the input is an error.
+func askConnection(reader *bufio.Reader, saved *config.Config) (apiURL, token string, err error) {
+	savedURL := orDefault(saved.APIUrl, config.DefaultConfig().APIUrl)
+	fmt.Printf("  API URL [%s]: ", config.RedactURL(savedURL))
+	apiURL, err = typedLine(reader)
+	if err != nil {
+		return "", "", err
+	}
+	apiURL = orDefault(apiURL, savedURL)
+
+	prompt, savedToken := "  API Token: ", ""
+	if saved.APIToken != "" && apiURL == savedURL { // it is not for another server
+		savedToken = saved.APIToken
+		prompt = fmt.Sprintf("  API Token [%s, Enter keeps it]: ", config.MaskedToken(savedToken))
+	}
+	for {
+		fmt.Print(prompt)
+		if token, err = typedLine(reader); err != nil {
+			return "", "", err
+		}
+		if token = orDefault(token, savedToken); token != "" {
+			return apiURL, token, nil
+		}
+		output.F.Warning("API token is required — paste your token and press Enter")
+	}
+}
+
+// typedLine reads one line. A last line without a line break counts too.
+func typedLine(reader *bufio.Reader) (string, error) {
+	line, err := reader.ReadString('\n')
+	line = strings.TrimSpace(line)
+	if err != nil && line == "" {
+		fmt.Println()
+		return "", fmt.Errorf("no input: nothing was changed. Run it in a terminal, or use 'reposwarm config set apiUrl <url>' and 'reposwarm config set apiToken <token>'")
+	}
+	return line, nil
 }
 
 func newConfigShowCmd() *cobra.Command {

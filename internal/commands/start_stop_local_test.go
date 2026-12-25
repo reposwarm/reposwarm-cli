@@ -239,8 +239,12 @@ func TestStopLetsTheWorkerFinishItsWork(t *testing.T) {
 	for _, args := range [][]string{{"stop", "worker", "--local"}, {"restart", "worker", "--local"}, {"uninstall", "--force"}} {
 		t.Run(args[0], func(t *testing.T) {
 			s := sourceInstall(t)
-			cmd := s.program(".reposwarm/worker", "sh -c 'sleep 12; echo done > ../../finished' & work=$!\ntrap 'wait $work; exit' TERM; "+runs)
+			// The 12 seconds begin when the worker is told to end.
+			cmd := s.program(".reposwarm/worker", "sh -c 'while [ ! -f ../../told ]; do sleep 0.1; done; sleep 12; echo done > ../../finished' & work=$!\ntrap ': > ../../told; wait $work; exit' TERM; "+runs)
 			s.write(".reposwarm/worker", "worker.pid", fmt.Sprint(cmd.Process.Pid))
+			// Each waits 12 seconds. Not before the start: a program that was just
+			// written does not start while another test starts one.
+			t.Parallel()
 
 			out := s.run("", nil, args...)
 
@@ -248,7 +252,7 @@ func TestStopLetsTheWorkerFinishItsWork(t *testing.T) {
 				t.Errorf("the worker still runs:\n%s", out)
 			}
 			s.wantThere(out, "finished")
-			if !strings.Contains(out, "finish the work it has") {
+			if !strings.Contains(out, "finish the work it has. Waiting up to 120 seconds") {
 				t.Errorf("the output does not say why it waits:\n%s", out)
 			}
 		})
@@ -647,6 +651,34 @@ func TestStartGivesTheWorkerItsEnvFile(t *testing.T) {
 	}
 	if strings.Contains(out, "a=b") || strings.Contains(out, "secret-path") || strings.Contains(out, "eu-west-1") {
 		t.Errorf("a value is shown:\n%s", out)
+	}
+}
+
+// A Claude gateway in the shell is not for Bedrock: the worker still gets the
+// Bedrock login of worker/.env.
+func TestAClaudeGatewayInTheShellLeavesTheBedrockLoginAlone(t *testing.T) {
+	for _, command := range []string{"start", "restart"} {
+		t.Run(command, func(t *testing.T) {
+			s := sourceInstall(t)
+			s.write(".reposwarm", "config.json", `{"providerConfig":{"provider":"bedrock","bedrockAuth":"access-keys","awsRegion":"us-west-2"}}`)
+			s.write(".reposwarm/worker", "src/worker.py", "")
+			python := s.write(".reposwarm/worker", ".venv/bin/python", "#!/bin/sh\necho \"$AWS_ACCESS_KEY_ID $AWS_SECRET_ACCESS_KEY.\" > ../../got\n")
+			if err := os.Chmod(python, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			s.write(".reposwarm/worker", ".env", "AWS_ACCESS_KEY_ID=v-id\nAWS_SECRET_ACCESS_KEY=v-secret\nAWS_SESSION_TOKEN=\n")
+
+			out := s.run("", []string{"ANTHROPIC_BASE_URL=http://gateway.invalid", "ANTHROPIC_AUTH_TOKEN=v-token"}, command, "worker", "--local")
+
+			got := ""
+			for end := time.Now().Add(5 * time.Second); !strings.HasSuffix(got, ".\n") && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+				data, _ := os.ReadFile(filepath.Join(s.home, "got"))
+				got = string(data)
+			}
+			if got != "v-id v-secret.\n" || strings.Contains(out, "v-") {
+				t.Errorf("the worker got %q; output:\n%s", got, out)
+			}
+		})
 	}
 }
 
