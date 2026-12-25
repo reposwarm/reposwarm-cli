@@ -55,8 +55,13 @@ Supported providers:
   bedrock    — Amazon Bedrock (needs AWS credentials)
   litellm    — LiteLLM proxy (needs proxy URL and optional key)
 
-Interactive mode walks you through each step. It needs a terminal.
+Interactive mode walks you through each step. It needs a terminal. Enter keeps
+what is saved, Ctrl-D stops and changes nothing.
 Non-interactive mode requires --provider and provider-specific flags.
+
+Run it again and what you do not give stays as it is saved: key, proxy URL,
+region, auth method, model and pins (--pin=false drops the pins). A proxy key
+stays with its URL: with another --proxy-url give --proxy-key too.
 
 Examples:
   reposwarm config provider setup
@@ -80,6 +85,7 @@ Examples:
 			proxyURL := proxyURLFlag
 			proxyKey := proxyKeyFlag
 			pin := pinFlag
+			pinGiven := cmd.Flags().Changed("pin")
 			authMethod := authMethodFlag
 			if authMethod != "" {
 				// Check the name before any prompt, send or save, and use the
@@ -97,6 +103,7 @@ Examples:
 			awsSecret := awsSecretFlag
 			bedrockAPIKey := bedrockAPIKeyFlag
 			apiKey := apiKeyFlag
+			keys := keySetup{saved: savedProvider, shellKey: shellKey}
 
 			if !nonInterFlag && !flagAgent && provider == "" {
 				// Interactive mode. With nobody to answer, the prompts' defaults
@@ -104,7 +111,7 @@ Examples:
 				if !stdinIsTerminal() {
 					return fmt.Errorf("--provider is required when stdin is not a terminal, for example: reposwarm config provider setup --provider anthropic --api-key <key>")
 				}
-				reader := bufio.NewReader(os.Stdin)
+				in := &answers{reader: bufio.NewReader(os.Stdin)}
 
 				fmt.Println()
 				output.F.Section("Provider Setup")
@@ -116,16 +123,20 @@ Examples:
 				fmt.Println("  3) litellm    — LiteLLM proxy (custom endpoint)")
 				fmt.Println()
 
-				provider = promptChoice(reader, "Provider [1/2/3]", map[string]string{
+				question, fallback := "Provider [1/2/3]", "anthropic"
+				if saved := string(savedProvider.Provider); config.IsValidProvider(saved) {
+					question, fallback = question+" (Enter keeps "+saved+")", saved
+				}
+				provider = promptChoice(in, question, map[string]string{
 					"1": "anthropic", "2": "bedrock", "3": "litellm",
 					"anthropic": "anthropic", "bedrock": "bedrock", "litellm": "litellm",
-				}, "anthropic")
+				}, fallback)
 
 				switch config.Provider(provider) {
 				case config.ProviderBedrock:
 					if region == "" {
 						// Enter keeps the saved region, see below
-						region = promptString(reader, "AWS Region ["+orDefault(cfg.ProviderConfig.AWSRegion, "us-east-1")+"]", "")
+						region = promptString(in, "AWS Region ["+orDefault(cfg.ProviderConfig.AWSRegion, "us-east-1")+"]", "")
 					}
 
 					// Ask for auth method. Enter keeps the saved one, with its
@@ -144,7 +155,7 @@ Examples:
 						fmt.Println("  4) api-keys     — Bedrock API keys (from AWS console)")
 						fmt.Println()
 
-						authMethod = promptChoice(reader, "Auth method [1/2/3/4] ("+keeps+")", map[string]string{
+						authMethod = promptChoice(in, "Auth method [1/2/3/4] ("+keeps+")", map[string]string{
 							"1": "iam-role", "2": "access-keys", "3": "profile", "4": "api-keys",
 							"iam-role": "iam-role", "access-keys": "access-keys", "profile": "profile", "api-keys": "api-keys",
 							"long-term-keys": "access-keys", // legacy alias
@@ -156,19 +167,19 @@ Examples:
 					switch config.BedrockAuthMethod(authMethod) {
 					case config.BedrockAuthLongTermKeys, config.BedrockAuthAccessKeys:
 						if awsKey == "" {
-							awsKey = promptString(reader, "AWS Access Key ID", "")
+							awsKey = promptString(in, "AWS Access Key ID", "")
 						}
 						if awsSecret == "" {
-							awsSecret = promptString(reader, "AWS Secret Access Key", "")
+							awsSecret = promptString(in, "AWS Secret Access Key", "")
 						}
 					case config.BedrockAuthAPIKeys:
 						if bedrockAPIKey == "" {
-							bedrockAPIKey = promptString(reader, "Bedrock API Key", "")
+							bedrockAPIKey = promptString(in, "Bedrock API Key", "")
 						}
 					case config.BedrockAuthProfile, config.BedrockAuthSSO:
 						if awsProfile == "" {
 							fallback := orDefault(savedProvider.AWSProfile, "default")
-							awsProfile = promptString(reader, "AWS Profile name ["+fallback+"]", "")
+							awsProfile = promptString(in, "AWS Profile name ["+fallback+"]", "")
 							if awsProfile == "" {
 								cfg.ProviderConfig.AWSProfile = fallback
 							}
@@ -176,19 +187,25 @@ Examples:
 					}
 
 				case config.ProviderAnthropic:
-					if apiKey == "" {
-						apiKey = shellKey
-					}
-					if apiKey == "" {
-						apiKey = promptString(reader, "Anthropic API Key", "")
+					if saved := keys.savedAnthropicKey(); apiKey == "" && saved != "" {
+						apiKey = promptString(in, "Anthropic API Key ["+config.MaskedToken(saved)+", Enter keeps it]", "")
+					} else if apiKey == "" && shellKey == "" {
+						apiKey = promptString(in, "Anthropic API Key", "")
 					}
 
 				case config.ProviderLiteLLM:
-					if proxyURL == "" {
-						proxyURL = promptString(reader, "LiteLLM proxy URL", "http://localhost:4000")
+					if saved := savedProvider.ProxyURL; proxyURL == "" && saved != "" {
+						// Enter keeps the saved URL, see below
+						proxyURL = promptString(in, "LiteLLM proxy URL ["+config.RedactURL(saved)+"]", "")
+					} else if proxyURL == "" {
+						proxyURL = promptString(in, "LiteLLM proxy URL", "http://localhost:4000")
 					}
 					if proxyKey == "" {
-						proxyKey = promptString(reader, "LiteLLM proxy API key (blank if none)", "")
+						question := "LiteLLM proxy API key (blank if none)"
+						if savedProvider.ProxyKey != "" && (proxyURL == "" || proxyURL == savedProvider.ProxyURL) {
+							question = "LiteLLM proxy API key [" + config.MaskedToken(savedProvider.ProxyKey) + ", Enter keeps it]"
+						}
+						proxyKey = promptString(in, question, "")
 					}
 				}
 
@@ -196,13 +213,25 @@ Examples:
 					fmt.Println()
 					fmt.Println("  Model aliases: " + aliasList())
 					fmt.Println("  Or specify a full model ID.")
-					model = promptString(reader, "Model", "sonnet")
+					if kept := keptModel(cfg, config.Provider(provider)); kept != "" {
+						model = promptString(in, "Model ["+kept+"]", "") // Enter keeps it, see below
+					} else {
+						model = promptString(in, "Model", "sonnet")
+					}
 				}
 
 				if !pin {
 					fmt.Println()
-					pinStr := promptString(reader, "Pin model versions? (recommended for stability) [y/N]", "n")
-					pin = strings.ToLower(pinStr) == "y" || strings.ToLower(pinStr) == "yes"
+					question := "Pin model versions? (recommended for stability) [y/N]"
+					if len(savedProvider.ModelPins) > 0 && config.Provider(provider) == cfg.EffectiveProvider() {
+						question = "Pin model versions again? n drops the saved pins [y/n, Enter keeps them]"
+					}
+					pinStr := strings.ToLower(promptString(in, question, ""))
+					pin = pinStr == "y" || pinStr == "yes"
+					pinGiven = pinGiven || pinStr != ""
+				}
+				if in.ended {
+					return fmt.Errorf("the input ended before the last question: nothing was changed")
 				}
 			}
 
@@ -219,6 +248,7 @@ Examples:
 			if authNamed {
 				authChange.chosen = config.BedrockAuthMethod(authMethod)
 			}
+			kept := keptModel(cfg, config.Provider(provider))
 			if config.Provider(provider) != oldProvider {
 				cfg.ProviderConfig.SmallModel = config.ModelForProvider(cfg.ProviderConfig.SmallModel, oldProvider, config.Provider(provider), nil)
 			}
@@ -244,46 +274,49 @@ Examples:
 					authChange.given["AWS_PROFILE"] = awsProfile
 					cfg.ProviderConfig.AWSProfile = awsProfile
 				}
+			}
 
-			case config.ProviderAnthropic:
-				// Source API key from flag, env var, or config
-				if apiKey == "" {
-					apiKey = shellKey
-				}
-				if apiKey != "" && apiKey == cfg.ProviderConfig.ProxyKey {
-					return fmt.Errorf("this key is saved as the LiteLLM proxy key, so it is not used for Anthropic; if it is your Anthropic key too, first run: %s", clearProxyKeyCommand)
-				}
-				cfg.ProviderConfig.APIKey = apiKey
+			keys.provider, keys.sameAsOld = config.Provider(provider), config.Provider(provider) == oldProvider
+			keys.keyGiven = apiKey != ""
+			if keys.provider == config.ProviderLiteLLM {
+				keys.keyGiven = proxyKey != "" || cmd.Flags().Changed("proxy-key") // "" says that there is none
+			}
+			keys.urlGiven = proxyURL != ""
+			if err := keys.apply(&cfg.ProviderConfig, apiKey, proxyURL, proxyKey); err != nil {
+				return err
+			}
+			if keys.provider == config.ProviderLiteLLM {
+				proxyURL = cfg.ProviderConfig.ProxyURL
+			}
 
-			case config.ProviderLiteLLM:
-				cfg.ProviderConfig.ProxyURL = proxyURL
-				cfg.ProviderConfig.ProxyKey = proxyKey
+			// Pins hold the old provider's model IDs: a switch drops them
+			if config.Provider(provider) != oldProvider || pinGiven {
+				cfg.ProviderConfig.ModelPins = nil
+			}
+			pins := cfg.ProviderConfig.ModelPins
+			droppedPins, droppedNames := dropUnfitPins(pins, config.Provider(provider))
+			if pinGiven && !pin {
+				droppedPins = savedProvider.ModelPins
 			}
 
 			// Resolve model. A model given by flag or at the prompt is the
-			// user's choice and is sent with each run; the "sonnet" fallback
-			// is not (see Config.ChosenModel).
-			modelChosen := model != ""
-			if modelChosen {
+			// user's choice and is sent with each run, and stays until another
+			// is given; the "sonnet" fallback is not (see Config.ChosenModel).
+			modelChosen := model != "" || kept != ""
+			if model != "" {
 				var err error
 				if model, err = config.NormalizeModelInput(model, config.Provider(provider)); err != nil {
 					return fmt.Errorf("%w (aliases: %s)", err, aliasList())
 				}
 			} else {
-				model = "sonnet"
+				model = orDefault(kept, "sonnet")
 			}
-			resolved := config.ResolveModel(model, config.Provider(provider), nil)
+			resolved := config.ResolveModel(model, config.Provider(provider), pins)
 			if reason := config.RetiredModelReason(resolved); reason != "" {
 				return fmt.Errorf("model %s (aliases: %s)", reason, aliasList())
 			}
 			cfg.DefaultModel, cfg.ModelChosen = resolved, modelChosen
 
-			// Clear old pins from different provider, then optionally re-pin
-			var droppedPins map[string]string
-			if !pin {
-				droppedPins = cfg.ProviderConfig.ModelPins
-				cfg.ProviderConfig.ModelPins = nil
-			}
 			if pin {
 				cfg.ProviderConfig.ModelPins = map[string]string{}
 				for _, a := range config.KnownAliases() {
@@ -328,11 +361,23 @@ Examples:
 			if cfgErr == nil && isLocalInstall(cfgLocal) {
 				dockerDir = getComposeDir(cfgLocal)
 			}
+			keys.composeDir = dockerDir
 			isBedrock := config.Provider(provider) == config.ProviderBedrock
 			if isBedrock {
 				authChange.readBefore(dockerDir, client, clientErr)
 				authChange.keepProfile(&cfg.ProviderConfig, workerVars)
 			}
+			if clientErr != nil {
+				client = nil
+			}
+			removeKey, err := keys.fitWorker(cfg.ProviderConfig, workerVars, client)
+			if err != nil {
+				return err
+			}
+			if !pin {
+				leavePinLines(workerVars, dockerDir)
+			}
+			keys.say(cfg.ProviderConfig)
 			// dropOldAuth runs once the new values are written
 			var oldCredentials []string // could not be removed
 			dropOldAuth := func(writeErr error) {
@@ -403,6 +448,12 @@ Examples:
 				isDocker := cfgErr2 == nil && isLocalInstall(cfg2) && getComposeDir(cfg2) != ""
 				var writeErr error
 				if !isDocker {
+					if removeKey {
+						if writeErr = removeWorkerKey(client); writeErr != nil {
+							delete(workerVars, "ANTHROPIC_BASE_URL")
+							syncErrs = append(syncErrs, "ANTHROPIC_BASE_URL: "+writeErr.Error())
+						}
+					}
 					for k, v := range workerVars {
 						body := map[string]string{"value": v}
 						var resp any
@@ -527,7 +578,7 @@ Examples:
 					"region":         region,
 					"proxyUrl":       config.RedactURL(proxyURL),
 					"pinned":         pin,
-					"workerVars":     workerVars,
+					"workerVars":     keys.printable(workerVars),
 					"inferenceCheck": inferenceOK,
 				})
 			}
@@ -546,6 +597,10 @@ Examples:
 			}
 			fmt.Println()
 
+			if len(droppedNames) > 0 {
+				output.F.Warning(fmt.Sprintf("Dropped model pins %s cannot use: %s", provider, strings.Join(droppedNames, ", ")))
+			}
+
 			if syncErr != nil {
 				return syncErr
 			}
@@ -557,7 +612,7 @@ Examples:
 			} else {
 				output.F.Warning("Could not sync to worker API — set env vars manually")
 				fmt.Println()
-				for k, v := range workerVars {
+				for k, v := range keys.printable(workerVars) {
 					if k == "ANTHROPIC_BASE_URL" {
 						v = config.RedactURL(v) // the proxy URL may hold a password
 					}
@@ -674,16 +729,7 @@ switch removes the others from worker.env and names them:
 				cfg.ProviderConfig.ModelPins = nil
 			}
 			pins := cfg.ProviderConfig.ModelPins
-			droppedPins := map[string]string{}
-			var droppedNames []string
-			for alias, id := range pins {
-				if !pinFitsProvider(id, config.Provider(provider)) {
-					delete(pins, alias)
-					droppedPins[alias] = id
-					droppedNames = append(droppedNames, alias+"="+id)
-				}
-			}
-			sort.Strings(droppedNames)
+			droppedPins, droppedNames := dropUnfitPins(pins, config.Provider(provider))
 
 			// Re-resolve default model for new provider
 			if setModel != "" {
@@ -760,12 +806,7 @@ switch removes the others from worker.env and names them:
 					}
 				}
 				if !setPinFlag {
-					// A pin line that is already there may be set by hand.
-					for key := range readEnvLines(workerEnvPath) {
-						if _, isPin := pinLineAlias(key); isPin {
-							delete(workerVars, key)
-						}
-					}
+					leavePinLines(workerVars, composeDir)
 				}
 				err := writeWorkerEnvForProvider(workerEnvPath, workerVars, provider, string(oldProvider), droppedPins)
 				if err != nil {
@@ -781,12 +822,7 @@ switch removes the others from worker.env and names them:
 					authChange.finish(cfg.ProviderConfig.BedrockAuth, err)
 				}
 			} else if !setPinFlag {
-				// The API may hold a pin set by hand: only pinning sends pins.
-				for key := range workerVars {
-					if _, isPin := pinLineAlias(key); isPin {
-						delete(workerVars, key)
-					}
-				}
+				leavePinLines(workerVars, "")
 			}
 
 			// For Docker installs with --check, verify the written env file
@@ -920,6 +956,37 @@ switch removes the others from worker.env and names them:
 	cmd.Flags().StringVar(&setArchHubRepo, "arch-hub-repo", "", "Architecture hub repo name (default: architecture-hub)")
 	cmd.Flags().StringVar(&setGitToken, "github-token", "", "GitHub token for repo access")
 	return cmd
+}
+
+// dropUnfitPins deletes the pins the provider cannot use. It returns them as
+// alias to model ID, and as sorted "alias=ID" texts.
+func dropUnfitPins(pins map[string]string, provider config.Provider) (dropped map[string]string, names []string) {
+	dropped = map[string]string{}
+	for alias, id := range pins {
+		if !pinFitsProvider(id, provider) {
+			delete(pins, alias)
+			dropped[alias] = id
+			names = append(names, alias+"="+id)
+		}
+	}
+	sort.Strings(names)
+	return dropped, names
+}
+
+// leavePinLines takes out of vars, the values to send, the pins that may be set
+// by hand in the worker: with Docker those that have a line in worker.env,
+// behind the API (composeDir "") all of them. Only --pin replaces those.
+func leavePinLines(vars map[string]string, composeDir string) {
+	var lines map[string]string
+	if composeDir != "" {
+		lines = readEnvLines(filepath.Join(composeDir, "worker.env"))
+	}
+	for key := range vars {
+		_, inWorker := lines[key]
+		if _, isPin := pinLineAlias(key); isPin && (inWorker || composeDir == "") {
+			delete(vars, key)
+		}
+	}
 }
 
 // pinFitsProvider reports whether the provider can use a pinned model ID.
@@ -1147,25 +1214,16 @@ func newProviderShowCmd() *cobra.Command {
 
 // ── Prompt helpers ──
 
-func promptString(reader *bufio.Reader, label, defaultVal string) string {
+func promptString(in *answers, label, defaultVal string) string {
 	if defaultVal != "" {
-		fmt.Printf("  %s [%s]: ", label, defaultVal)
-	} else {
-		fmt.Printf("  %s: ", label)
+		label += " [" + defaultVal + "]"
 	}
-	input, _ := reader.ReadString('\n')
-	input = strings.TrimSpace(input)
-	if input == "" {
-		return defaultVal
-	}
-	return input
+	return orDefault(in.ask(label), defaultVal)
 }
 
-func promptChoice(reader *bufio.Reader, label string, choices map[string]string, defaultVal string) string {
+func promptChoice(in *answers, label string, choices map[string]string, defaultVal string) string {
 	for {
-		fmt.Printf("  %s: ", label)
-		input, _ := reader.ReadString('\n')
-		input = strings.TrimSpace(input)
+		input := in.ask(label)
 		if input == "" {
 			return defaultVal
 		}
