@@ -1,9 +1,11 @@
 package bootstrap
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -87,50 +89,66 @@ func gatewayOf(provider config.Provider, get func(string) string) []string {
 	if provider == config.ProviderBedrock {
 		keys = bedrockGateway
 	}
-	return slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return get(key) == "" })
+	return slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return get(key) == "" || isNoGateway(get(key)) })
 }
 
-// notForShellsGateway returns what the shell has for its own gateway, when the
-// config or worker/.env sends the worker somewhere else.
-func notForShellsGateway(saved config.ProviderConfig, file map[string]string) []string {
-	shellURL := os.Getenv("ANTHROPIC_BASE_URL")
-	fileURL, inFile := file["ANTHROPIC_BASE_URL"]
-	elsewhere := false
-	switch saved.Provider {
-	case config.ProviderAnthropic:
-		elsewhere = saved.APIKey != "" && !isShellsKey(saved.APIKey)
-	case config.ProviderLiteLLM:
-		elsewhere = saved.ProxyURL != "" && saved.ProxyURL != shellURL ||
-			saved.ProxyURL == "" && saved.ProxyKey != "" && !isShellsKey(saved.ProxyKey)
-	case "": // an empty line with a key says: not a gateway
-		elsewhere = inFile && fileURL != shellURL && (fileURL != "" || file["ANTHROPIC_API_KEY"] != "")
-	}
-	if shellURL == "" || !elsewhere {
-		return nil
-	}
-	return slices.DeleteFunc(append(slices.Clone(claudeGateway), "ANTHROPIC_API_KEY"), func(key string) bool { return os.Getenv(key) == "" })
+// isNoGateway tells whether a URL is the one of Anthropic or AWS itself.
+func isNoGateway(text string) bool {
+	u, err := url.Parse(text)
+	return err == nil && (u.Hostname() == "api.anthropic.com" || strings.HasSuffix(u.Hostname(), ".amazonaws.com"))
 }
 
-// isShellsKey tells whether the shell has the same key: then it is for the shell's gateway.
-func isShellsKey(key string) bool {
-	return key == os.Getenv("ANTHROPIC_API_KEY") || key == os.Getenv("ANTHROPIC_AUTH_TOKEN")
+// keepApart keeps a key away from a gateway that it is not for. given is what
+// the config and worker/.env give the worker; direct says that worker/.env sends
+// its key to Anthropic. It returns what of the shell must stay out: the shell's
+// gateway and its keys when the worker goes somewhere else. It is an error when
+// the worker would go to the shell's gateway with a key that is not the shell's:
+// for whom that key is cannot be told.
+func keepApart(saved config.ProviderConfig, given map[string]string, direct bool) (out []string, err error) {
+	inShell := func(keys ...string) []string {
+		return slices.DeleteFunc(keys, func(key string) bool { return os.Getenv(key) == "" })
+	}
+	either := func(key string) string { return cmp.Or(given[key], os.Getenv(key)) }
+	set := inShell("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS")
+	shellURL, key, ownURL := os.Getenv("ANTHROPIC_BASE_URL"), given["ANTHROPIC_API_KEY"], given["ANTHROPIC_BASE_URL"]
+	if saved.Provider != config.ProviderLiteLLM && isNoGateway(shellURL) {
+		shellURL = ""
+	}
+
+	if either("CLAUDE_CODE_USE_BEDROCK") == "1" || either("CLAUDE_PROVIDER") == "bedrock" {
+		bearer := given["AWS_BEARER_TOKEN_BEDROCK"]
+		if gateway := os.Getenv("ANTHROPIC_BEDROCK_BASE_URL"); gateway != "" && !isNoGateway(gateway) {
+			if bearer != "" && bearer != os.Getenv("AWS_BEARER_TOKEN_BEDROCK") {
+				return nil, notTold("AWS_BEARER_TOKEN_BEDROCK", "ANTHROPIC_BEDROCK_BASE_URL", "set the key in the shell too")
+			}
+			return nil, nil // its headers can be in the shell
+		}
+		if shellURL == "" {
+			return nil, nil
+		}
+		return set, nil
+	}
+
+	// A key that the config has for the other provider.
+	others := map[config.Provider]string{config.ProviderAnthropic: saved.ProxyKey, config.ProviderLiteLLM: saved.APIKey}[saved.Provider]
+	switch {
+	case shellURL == "":
+		if key == "" && others != "" && os.Getenv("ANTHROPIC_API_KEY") == others {
+			return []string{"ANTHROPIC_API_KEY"}, nil
+		}
+	case direct || ownURL != "" && strings.TrimRight(unquote(ownURL), "/") != strings.TrimRight(shellURL, "/"):
+		if saved.Provider == "" && key == "" && len(inShell("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")) > 0 {
+			return nil, errors.New("the worker would have no key for the gateway in worker/.env: the key in the shell is for another one, which ANTHROPIC_BASE_URL in the shell names. Put ANTHROPIC_API_KEY=<key> in worker/.env, or unset ANTHROPIC_BASE_URL, then run this again")
+		}
+		return set, nil
+	case ownURL == "" && key != "" && key != os.Getenv("ANTHROPIC_API_KEY") && key != os.Getenv("ANTHROPIC_AUTH_TOKEN"):
+		return nil, notTold("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "reposwarm config provider setup --non-interactive --provider litellm --proxy-url <url> --proxy-key <key>")
+	}
+	return nil, nil
 }
 
-// strayKey returns an error when worker/.env, without a provider in the config,
-// has a key and the shell a gateway. For whom the key is cannot be told.
-func strayKey(file map[string]string, env []string) error {
-	key, gateway := "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"
-	same := isShellsKey(file[key])
-	cure := "put its URL in worker/.env too, as " + gateway + "=<url>"
-	if lastValue(env, "CLAUDE_CODE_USE_BEDROCK") == "1" || lastValue(env, "CLAUDE_PROVIDER") == "bedrock" {
-		key, gateway = "AWS_BEARER_TOKEN_BEDROCK", "ANTHROPIC_BEDROCK_BASE_URL"
-		same = file[key] == os.Getenv(key)
-		cure = "set " + key + " in the shell too"
-	}
-	if file[key] == "" || file[gateway] != "" || lastValue(env, gateway) == "" || same {
-		return nil
-	}
-	return fmt.Errorf("the worker would send %s of worker/.env to the gateway that %s in the shell names. If the key is not for that gateway: unset %s, then run this again. If it is: %s", key, gateway, gateway, cure)
+func notTold(key, gateway, cure string) error {
+	return fmt.Errorf("the worker would send %s of 'reposwarm config' or worker/.env to the gateway that %s in the shell names, and that key is not the shell's. If the key is not for that gateway: unset %s, then run this again. If it is: %s", key, gateway, gateway, cure)
 }
 
 // without returns the lines of env that set none of the keys.
@@ -161,10 +179,8 @@ func workerEnv(installDir string, cfg *Config) (env, notes []string, err error) 
 	if method, err := config.ParseBedrockAuth(string(saved.BedrockAuth)); err == nil {
 		saved.BedrockAuth = method // an old config can hold an old name, such as "api-key"
 	}
-	if keys := notForShellsGateway(saved, file); len(keys) > 0 {
-		shell = without(shell, keys)
-		notes = append(notes, "Not used from the shell: "+showNames(keys)+". They are for a gateway, and 'reposwarm config' or worker/.env sends the worker somewhere else. To use that gateway: reposwarm config provider setup, then choose litellm")
-	}
+	fileURL, hasLine := file["ANTHROPIC_BASE_URL"]
+	direct := saved.Provider == "" && hasLine && fileURL == "" && file["ANTHROPIC_API_KEY"] != ""
 	// An empty line sets nothing: it must not take away what the shell or the config gives.
 	maps.DeleteFunc(file, func(_, value string) bool { return value == "" })
 	if saved.Provider != "" {
@@ -206,32 +222,35 @@ func workerEnv(installDir string, cfg *Config) (env, notes []string, err error) 
 		notes = append(notes, "worker/.env wins over 'reposwarm config' for "+showNames(differ)+". To use the config, delete the line there")
 	}
 
-	env = slices.Concat(shell, envLines(settings), envLines(file))
-	if saved.Provider == "" {
-		if err := strayKey(file, env); err != nil {
-			return nil, nil, err
-		}
+	given := maps.Clone(settings)
+	maps.Copy(given, file)
+	out, err := keepApart(saved, given, direct)
+	if err != nil {
+		return nil, nil, err
 	}
+	if len(out) > 0 {
+		shell = without(shell, out)
+		notes = append(notes, "Not used from the shell: "+showNames(out)+". 'reposwarm config' or worker/.env sends the worker somewhere else than they are for")
+	}
+
+	env = slices.Concat(shell, envLines(given))
 	if missing := missingLogin(saved, env); missing != "" {
 		return nil, nil, errors.New(strings.Join(append([]string{missing}, notes...), "\n  "))
 	}
 	return env, notes, nil
 }
 
-// lastValue returns the value of key in env. Of two lines the last one counts.
-func lastValue(env []string, key string) string {
-	for _, line := range slices.Backward(env) {
-		if k, value, _ := strings.Cut(line, "="); k == key {
-			return value
-		}
-	}
-	return ""
-}
-
 // missingLogin says what the provider in the config needs and env does not
 // have, and how to set it. The worker ends at once without it.
 func missingLogin(saved config.ProviderConfig, env []string) string {
-	get := func(key string) string { return lastValue(env, key) }
+	get := func(key string) string {
+		for _, line := range slices.Backward(env) { // the last one counts
+			if k, value, _ := strings.Cut(line, "="); k == key {
+				return value
+			}
+		}
+		return ""
+	}
 	if saved.Provider != config.ProviderBedrock && (get("CLAUDE_CODE_USE_BEDROCK") == "1" || get("CLAUDE_PROVIDER") == "bedrock") {
 		return "" // the shell sends the worker to Bedrock
 	}
