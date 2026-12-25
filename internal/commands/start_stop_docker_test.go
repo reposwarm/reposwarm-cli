@@ -51,14 +51,23 @@ compose*" ps --format json"*)
 	[ -f "$state" ] && read -r now < "$state" && echo "{\"Service\":\"$service\",\"State\":\"$now\",\"Health\":\"$health\",\"Status\":\"${STATUS:-Up About a minute}\"}"
 	[ -z "$CRASHES" ] || echo exited > "$state" ;;
 compose*" ps "*) [ -f "$state" ] && read -r now < "$state" && [ "$now" != exited ] && echo "$now" ;;
-compose*" up "*)
-	echo running > "$state"
+compose*" up "* | "compose config")
 	# The files that compose takes: those of -f, else COMPOSE_FILE in .env, else the default two.
 	files=docker-compose.yml
-	[ ! -f docker-compose.override.yml ] || files=$files:docker-compose.override.yml
+	for more in compose.override.yml docker-compose.override.yml; do
+		[ ! -f $more ] || files=docker-compose.yml:$more
+	done
 	while read -r line; do case "$line" in COMPOSE_FILE=*) files=${line#*=} ;; esac; done < .env
 	[ -z "$COMPOSE_FILE" ] || files=$COMPOSE_FILE
 	case "$*" in *" -f "*) files=${*#* -f }; files=${files%% *} ;; esac
+	if [ "$*" = "compose config" ]; then # the last name wins
+		name=${COMPOSE_PROJECT_NAME:-reposwarm}
+		IFS=:
+		for file in $files; do while read -r key value; do [ "$key" != name ] || name=$value; done < "$file"; done
+		echo "name: $name"
+		exit 0
+	fi
+	echo running > "$state"
 	echo "$files" >> "$HOME/../files" ;;
 compose*" stop "*) for service; do [ -f "$HOME/../state/$service" ] && echo exited > "$HOME/../state/$service"; done ;;
 esac
@@ -197,14 +206,14 @@ func TestStartDoesNotTakeTheComposeFileOfTheShell(t *testing.T) {
 // The user's compose file can name another project. A restart uses that one; in
 // ours a start would add a second container.
 func TestStartAndStopWithAnotherProjectInTheOverride(t *testing.T) {
-	for _, command := range []string{"start", "stop"} {
-		for file, env := range map[string]string{"docker-compose.override.yml": "", "mine.yml": "COMPOSE_FILE=docker-compose.yml:mine.yml\n"} {
+	for _, command := range []string{"start worker", "stop worker", "stop temporal"} {
+		for file, env := range map[string]string{"docker-compose.override.yml": "", "compose.override.yml": "", "mine.yml": "COMPOSE_FILE=docker-compose.yml:mine.yml\n"} {
 			t.Run(command+" "+file, func(t *testing.T) {
 				s := dockerInstall(t)
 				s.write(".reposwarm", "temporal/.env", env)
 				s.write(".reposwarm", "temporal/"+file, "name: mine\nservices: {}\n")
-				out := s.run("", nil, command, "worker")
-				if !failedRun(out) || !strings.Contains(out, file) || strings.Contains(s.dockerLog(), " up ") {
+				out := s.run("", nil, strings.Fields(command)...)
+				if !failedRun(out) || !strings.Contains(out, `the Docker project "mine"`) || strings.Contains(s.dockerLog(), " up ") {
 					t.Errorf("docker: %s\noutput:\n%s", s.dockerLog(), out)
 				}
 			})
@@ -225,7 +234,8 @@ func TestStartWaitsForTheHealthOfAContainer(t *testing.T) {
 		{"healthy late", "starting\nstarting\nhealthy", "", 20, false, "worker started"},
 		{"one look fails", "starting\nerror\nhealthy", "", 20, false, "worker started"},
 		{"unhealthy", "starting\nunhealthy", "", 20, true, "timeout waiting"},
-		{"starts again and again", "starting", "Up 9 seconds", 1, true, "keeps restarting"},
+		{"starts again and again", "starting", "Up 9 seconds", 1, true, "restarted during the wait"},
+		{"an old look, then none", "starting\nerror", "Up 2 seconds", 1, false, unknown},
 	}
 	for _, tt := range tests {
 		for _, flags := range [][]string{nil, {"--json"}} {
@@ -269,6 +279,14 @@ func TestStopNamesTheAPIOnAnotherMachine(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestStopFromSourceDoesNotNameTheAPI(t *testing.T) {
+	s := sourceInstall(t)
+	s.write(".reposwarm", "config.json", `{"apiUrl":"http://build.example:3000/v1","apiToken":"x"}`)
+	if out := s.run("", nil, "stop", "worker", "--local"); strings.Contains(out, "Only this machine") {
+		t.Errorf("output:\n%s", out)
 	}
 }
 
