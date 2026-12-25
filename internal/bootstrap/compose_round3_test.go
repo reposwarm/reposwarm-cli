@@ -414,7 +414,13 @@ func TestComposeUpPathsAskFirst(t *testing.T) {
 	if err := localStartTemporal(dir, &Config{}); err == nil || err.Error() != "refused here" {
 		t.Errorf("start: %v", err)
 	}
-	if asked != 2 {
+	docker := DockerCombined
+	defer func() { DockerCombined = docker }()
+	DockerCombined = func(string, ...string) ([]byte, error) { return nil, nil }
+	if err := LocalStart(dir, "api", &Config{}); err == nil || err.Error() != "refused here" {
+		t.Errorf("start of a container: %v", err)
+	}
+	if asked != 3 {
 		t.Errorf("asked %d", asked)
 	}
 	if ComposeKeepsDynamoDBOnVolume(filepath.Join(dir, ComposeSubDir)) {

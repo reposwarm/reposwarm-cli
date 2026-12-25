@@ -1,7 +1,10 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -345,8 +348,9 @@ func newStartCmd() *cobra.Command {
 		Short: "Start a RepoSwarm service",
 		Long: `Start a RepoSwarm service. Tries the API first, falls back to local
 process management if the API is unreachable (e.g. when starting the API itself).
+In a Docker install it does not ask the API: it starts the container.
 
-Use --local to force local mode (skip API, spawn process directly).
+Use --local to skip the API.
 
 Examples:
   reposwarm start api           # Start the API (uses local fallback automatically)
@@ -359,8 +363,12 @@ Examples:
 				return fmt.Errorf("unknown service: %s", svc)
 			}
 
-			// Try API first (unless --local or starting the API itself)
-			if !local && svc != "api" {
+			cfg, _ := config.Load()
+			docker := runsInDocker(cfg, svc)
+
+			// Try API first (unless --local, starting the API itself, or a
+			// container: the API starts a process)
+			if !local && svc != "api" && !docker {
 				client, err := getClient()
 				if err == nil {
 					var resp map[string]any
@@ -381,15 +389,14 @@ Examples:
 				}
 			}
 
-			// Local fallback: start the process directly
-			cfg, _ := config.Load()
+			// Local fallback: start the process or the container directly
 			defer sayWhatRunsWhenBrokenOff(cfg, args)()
-			return startLocal(svc)
+			return startLocal(svc, wait && docker && svc != "temporal")
 		},
 	}
 
 	cmd.Flags().BoolVar(&wait, "wait", true, "Wait for service to be healthy")
-	cmd.Flags().BoolVar(&local, "local", false, "Force local start (skip API, spawn process directly)")
+	cmd.Flags().BoolVar(&local, "local", false, "Force local start (skip API)")
 	return cmd
 }
 
@@ -400,7 +407,9 @@ func newStopCmd() *cobra.Command {
 		Use:   "stop [service]",
 		Short: "Stop one or all RepoSwarm services",
 		Long: `Stop a RepoSwarm service or all services. Tries the API first, falls back to local
-process management if the API is unreachable.
+process management if the API is unreachable. In a Docker install it does not ask
+the API: it stops the container. The exit code is 1 when a service did not stop, and 0
+when it was not running.
 
 Examples:
   reposwarm stop              # Stop all services
@@ -411,7 +420,7 @@ Examples:
 			// If no service specified, stop all services
 			var services []string
 			if len(args) == 0 {
-				services = knownServices
+				services = []string{"api", "worker", "ui", "temporal"} // a stop of temporal stops all containers
 			} else {
 				svc := args[0]
 				if !isKnownService(svc) {
@@ -424,14 +433,15 @@ Examples:
 			// Try API first (unless --local)
 			var results []map[string]any
 			stoppedCount := 0
+			var failed []string
 			cfg, _ := config.Load()
 			defer sayWhatRunsWhenBrokenOff(cfg, services)()
 
 			for _, svc := range services {
 				result := map[string]any{"service": svc}
 
-				// Try API first (unless --local or stopping the API itself)
-				if !local && svc != "api" && !(svc == "worker" && runsOurWorker(cfg)) {
+				// Try API first (unless --local, stopping the API itself, or a container)
+				if !local && svc != "api" && !runsInDocker(cfg, svc) && !(svc == "worker" && runsOurWorker(cfg)) {
 					client, err := getClient()
 					if err == nil {
 						var resp map[string]any
@@ -456,6 +466,9 @@ Examples:
 									output.F.Error(fmt.Sprintf("%s: unexpected status: %s", svc, status))
 								}
 							}
+							if status != "stopped" && status != "not_found" {
+								failed = append(failed, svc)
+							}
 							continue
 						}
 						if !flagJSON && len(services) == 1 {
@@ -465,7 +478,20 @@ Examples:
 				}
 
 				// Local fallback
-				if err := stopLocal(svc); err != nil {
+				result["mode"] = "local"
+				if err := stopLocal(svc); errors.Is(err, bootstrap.ErrNotRunning) {
+					result["status"] = "not_found" // as the API says it
+					text := err.Error()
+					if host := apiOnAnotherMachine(cfg); host != "" && runsInDocker(cfg, svc) {
+						note := fmt.Sprintf("Only this machine was looked at, not %s, where the API is", host)
+						result["note"] = note
+						text += ". " + note
+					}
+					if !flagJSON {
+						output.F.Info(text)
+					}
+				} else if err != nil {
+					failed = append(failed, svc)
 					result["status"] = "error"
 					result["error"] = err.Error()
 					if !flagJSON {
@@ -481,28 +507,36 @@ Examples:
 			}
 
 			if flagJSON {
-				return output.JSON(map[string]any{
+				if err := output.JSON(map[string]any{
 					"stopped": stoppedCount,
 					"total":   len(services),
 					"results": results,
-				})
-			}
-
-			if len(services) > 1 && stoppedCount > 0 {
+				}); err != nil {
+					return err
+				}
+			} else if len(services) > 1 && stoppedCount > 0 {
 				output.F.Println()
 				output.Successf("Stopped %d/%d services", stoppedCount, len(services))
+			}
+			if len(failed) > 0 {
+				return fmt.Errorf("not stopped: %s", strings.Join(failed, ", "))
 			}
 			return nil
 		},
 	}
 
-	cmd.Flags().BoolVar(&local, "local", false, "Force local stop (skip API, use PID files)")
+	cmd.Flags().BoolVar(&local, "local", false, "Force local stop (skip API)")
 	return cmd
 }
 
-// startLocal starts a service by spawning the process directly. For the API it
-// returns when the API answers.
-func startLocal(svc string) error {
+// containerWait is how many seconds a started container gets to be healthy.
+// While docker does not know its health yet it gets containerStartingWait more:
+// our images look at it every 30 seconds. The tests shorten both.
+var containerWait, containerStartingWait = 30, 60
+
+// startLocal starts a service by spawning the process, or its container in a
+// Docker install. For the API it returns when the API answers.
+func startLocal(svc string, waitForContainer bool) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
@@ -518,7 +552,17 @@ func startLocal(svc string) error {
 		output.F.Info(fmt.Sprintf("Starting %s locally from %s...", svc, installDir))
 	}
 
-	if err := bootstrap.LocalStart(installDir, svc, bsCfg); err != nil {
+	err = bootstrap.LocalStart(installDir, svc, bsCfg)
+	note := ""
+	if err == nil && waitForContainer {
+		starting, waitErr := bootstrap.WaitForStartedContainer(installDir, svc, containerWait, containerStartingWait)
+		if starting {
+			note = fmt.Sprintf("%s runs, but docker does not know its health yet, so it can still fail. To see it: reposwarm services", svc)
+		} else {
+			err = waitErr
+		}
+	}
+	if err != nil {
 		if flagJSON {
 			_ = output.JSON(map[string]any{"service": svc, "status": "error", "error": err.Error(), "mode": "local"})
 		}
@@ -526,14 +570,22 @@ func startLocal(svc string) error {
 	}
 
 	if flagJSON {
-		return output.JSON(map[string]any{"service": svc, "status": "started", "mode": "local"})
+		result := map[string]any{"service": svc, "status": "started", "mode": "local"}
+		if note != "" {
+			result["note"] = note
+		}
+		return output.JSON(result)
 	}
 
 	output.Successf("%s started (local)", svc)
+	if note != "" {
+		output.F.Info(note)
+	}
 	return nil
 }
 
-// stopLocal stops a service using PID files.
+// stopLocal stops a service using PID files, or its container in a Docker
+// install.
 func stopLocal(svc string) error {
 	cfg, err := config.Load()
 	if err != nil {
@@ -549,11 +601,43 @@ func stopLocal(svc string) error {
 		return err
 	}
 
-	if flagJSON {
-		return output.JSON(map[string]any{"service": svc, "status": "stopped", "mode": "local"})
+	if !flagJSON {
+		output.Successf("%s stopped (local)", svc)
 	}
-	output.Successf("%s stopped (local)", svc)
 	return nil
+}
+
+// apiOnAnotherMachine returns the host of the API in the config, or "" when it
+// is this machine.
+func apiOnAnotherMachine(cfg *config.Config) string {
+	if cfg == nil {
+		return ""
+	}
+	u, err := url.Parse(cfg.APIUrl)
+	if err != nil {
+		return ""
+	}
+	host, own := u.Hostname(), "localhost"
+	if name, err := os.Hostname(); err == nil {
+		own = name
+	}
+	if ip := net.ParseIP(host); ip.IsLoopback() || ip.IsUnspecified() || strings.EqualFold(host, "localhost") || strings.EqualFold(host, own) {
+		return ""
+	}
+	return host
+}
+
+// runsInDocker tells whether a start and a stop of the service are for its
+// container. Temporal goes with the worker: the API can be on another machine.
+func runsInDocker(cfg *config.Config, svc string) bool {
+	if cfg == nil {
+		return false
+	}
+	installDir, err := resolveInstallDir(cfg)
+	if svc == "temporal" {
+		svc = "worker"
+	}
+	return err == nil && bootstrap.RunsInDocker(installDir, svc, toBsConfig(cfg))
 }
 
 // runsOurWorker tells whether the worker is a process on this machine. The API
