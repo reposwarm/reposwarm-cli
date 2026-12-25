@@ -296,6 +296,15 @@ func TestARefusedProxyKeyLeavesNoWrongPair(t *testing.T) {
 	t.Run("the URL cannot go back", func(t *testing.T) {
 		a := startWorkerAPI(t, saved, anthropicKey("sk-ant-saved"))
 		a.refuse = []string{"PUT ANTHROPIC_API_KEY", "DELETE"}
+		for _, args := range [][]string{setupProvider("litellm"), setProvider("litellm", "--check")} {
+			if _, _ = runCmd(t, args...); len(a.atWrong) > 0 {
+				t.Fatalf("%v: the inference check used %v", args, a.atWrong)
+			}
+			a.env = envOf(anthropicKey("sk-ant-saved"))
+		}
+		if _, err := runCmd(t, "config", "set", "provider", "anthropic"); err != nil {
+			t.Fatal(err)
+		}
 		_, err := runCmd(t, setupProvider("litellm")...)
 		if err == nil || !strings.Contains(err.Error(), "before a retry, run: reposwarm config worker-env unset ANTHROPIC_API_KEY") {
 			t.Errorf("error = %v, want one that says how to remove the old key", err)

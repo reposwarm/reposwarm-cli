@@ -361,6 +361,7 @@ Examples:
 			inferenceOK := false
 			workerRestarted := false
 			var syncErrs []string // worker env values that were not written
+			keyRefused := false   // the worker may have the old key with the new URL
 
 			cfgLocal, cfgErr := config.Load()
 			dockerDir := "" // stays empty without Docker
@@ -466,6 +467,7 @@ Examples:
 					}
 					for k, err := range sendWorkerVars(client, workerVars, keys.worker) {
 						writeErr = err
+						keyRefused = keyRefused || k == "ANTHROPIC_API_KEY"
 						syncErrs = append(syncErrs, fmt.Sprintf("%s: %v", k, err))
 						if !flagJSON {
 							output.F.Warning(fmt.Sprintf("Could not set worker env %s: %v", k, err))
@@ -488,6 +490,8 @@ Examples:
 						fmt.Println()
 						output.F.Info("Inference check skipped (Docker install — use 'reposwarm preflight' to verify)")
 					}
+				} else if keyRefused {
+					say("note", keyRefusedNoCheck)
 				} else {
 				// Give the worker a moment to fully initialize with new env
 				time.Sleep(settleTime)
@@ -647,6 +651,8 @@ Examples:
 	cmd.Flags().StringVar(&apiKeyFlag, "api-key", "", "Anthropic API key (for anthropic provider)")
 	return cmd
 }
+
+const keyRefusedNoCheck = "Inference check skipped: the worker did not take the key, so it would use an old one"
 
 // setupRetryCommand repeats 'config provider setup' with the flags the user
 // passed. Secret values are replaced by a placeholder, never printed.
@@ -871,6 +877,10 @@ switch removes the others from worker.env and names them:
 				for k, err := range sendWorkerVars(client, workerVars, worker) {
 					writeErr = err
 					say("warning", fmt.Sprintf("Could not set worker env %s: %v", k, err))
+					if k == "ANTHROPIC_API_KEY" && checkFlag {
+						say("note", keyRefusedNoCheck)
+						checkFlag = false
+					}
 				}
 			}
 			if isBedrock && dockerDir == "" {
