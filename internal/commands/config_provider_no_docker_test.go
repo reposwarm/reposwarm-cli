@@ -361,3 +361,43 @@ func TestTheRetryRepeatsThatThereIsNoKey(t *testing.T) {
 		t.Errorf("error = %v, want a retry with --proxy-key ''", err)
 	}
 }
+
+// A key that only the shell has is not saved by 'provider set', so the printed
+// commands must not count on it.
+func TestProviderSetWithAKeyInTheShellCanBeFinishedElsewhere(t *testing.T) {
+	a := startWorkerAPI(t, map[string]any{"provider": "litellm", "proxyUrl": urlA, "proxyKey": "sk-proxy-a"}, proxyPair(urlA, "sk-proxy-a"))
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-saved")
+	out, err := runCmd(t, setProvider("anthropic")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.want(t, out, proxyPair(urlA, "sk-proxy-a"))
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	runPrinted(t, out)
+	a.want(t, out, anthropicKey("sk-ant-typed"))
+}
+
+// A check of the old URL and key says nothing about the new provider.
+func TestNoInferenceCheckWhenTheKeyWasHeldBack(t *testing.T) {
+	saved := map[string]any{"provider": "litellm", "apiKey": "sk-ant-saved", "proxyUrl": urlA, "proxyKey": "sk-proxy-a"}
+	for _, args := range [][]string{append(setupProvider("anthropic"), "--json"), setProvider("anthropic", "--check", "--json")} {
+		startWorkerAPI(t, saved, proxyPair(urlA, "sk-proxy-a"))
+		out, stderr, err := runCmdStderr(t, args...)
+		var result map[string]any
+		if err != nil || json.Unmarshal([]byte(out), &result) != nil {
+			t.Fatalf("%v: %v, no JSON in %q", args, err, out)
+		}
+		if result["inferenceCheck"] == true || !strings.Contains(stderr, "Inference check skipped") {
+			t.Errorf("%v: %s\n%s", args, out, stderr)
+		}
+	}
+}
+
+func TestTheRetryHasNoBrokenURL(t *testing.T) {
+	a := startWorkerAPI(t, map[string]any{"provider": "litellm"}, "")
+	a.refuse = []string{"PUT"}
+	_, err := runCmd(t, setupProvider("litellm", "--proxy-url", secretURL)...)
+	if err == nil || strings.Contains(err.Error(), "pwd12345") || !strings.Contains(err.Error(), "--proxy-url <proxy-url>") {
+		t.Errorf("error = %v, want a retry that asks for the URL", err)
+	}
+}
