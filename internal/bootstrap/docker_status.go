@@ -186,11 +186,26 @@ func CleanupOldProjectContainers(composeDir string) {
 // to verify the container stays in "running" state (not just momentarily).
 // Returns nil if healthy within timeout, error otherwise.
 func WaitForDockerHealth(installDir, service string, timeoutSec int) error {
+	return waitForHealth(installDir, service, timeoutSec, "compose")
+}
+
+// WaitForStartedContainer is WaitForDockerHealth for the project that LocalStart
+// uses, also when the shell names another one.
+func WaitForStartedContainer(installDir, service string, timeoutSec int) error {
+	project, err := ownProject(filepath.Join(installDir, ComposeSubDir))
+	if err != nil {
+		return err
+	}
+	return waitForHealth(installDir, service, timeoutSec, "compose", "-p", project, "-f", "docker-compose.yml")
+}
+
+func waitForHealth(installDir, service string, timeoutSec int, compose ...string) error {
+	ps := slices.Concat(compose, []string{"ps", "--format", "json", service})
 	composeDir := filepath.Join(installDir, ComposeSubDir)
 	deadline := time.Now().Add(time.Duration(timeoutSec) * time.Second)
 
 	for time.Now().Before(deadline) {
-		cmd := exec.Command("docker", "compose", "ps", "--format", "json", service)
+		cmd := exec.Command("docker", ps...)
 		cmd.Dir = composeDir
 		out, err := cmd.Output()
 		if err == nil && len(out) > 0 {
@@ -205,7 +220,7 @@ func WaitForDockerHealth(installDir, service string, timeoutSec int) error {
 				if health == "" && state == "running" {
 					// Wait and re-check to confirm the container stays running
 					time.Sleep(3 * time.Second)
-					cmd2 := exec.Command("docker", "compose", "ps", "--format", "json", service)
+					cmd2 := exec.Command("docker", ps...)
 					cmd2.Dir = composeDir
 					out2, err2 := cmd2.Output()
 					if err2 == nil && len(out2) > 0 {

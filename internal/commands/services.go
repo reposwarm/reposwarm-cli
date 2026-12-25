@@ -346,9 +346,9 @@ func newStartCmd() *cobra.Command {
 		Short: "Start a RepoSwarm service",
 		Long: `Start a RepoSwarm service. Tries the API first, falls back to local
 process management if the API is unreachable (e.g. when starting the API itself).
-In a Docker install it starts the container of the service.
+In a Docker install it does not ask the API: it starts the container.
 
-Use --local to force local mode (skip API, spawn process directly).
+Use --local to skip the API.
 
 Examples:
   reposwarm start api           # Start the API (uses local fallback automatically)
@@ -389,12 +389,12 @@ Examples:
 
 			// Local fallback: start the process or the container directly
 			defer sayWhatRunsWhenBrokenOff(cfg, args)()
-			return startLocal(svc, wait && docker)
+			return startLocal(svc, wait && docker && svc != "temporal")
 		},
 	}
 
 	cmd.Flags().BoolVar(&wait, "wait", true, "Wait for service to be healthy")
-	cmd.Flags().BoolVar(&local, "local", false, "Force local start (skip API, spawn process directly)")
+	cmd.Flags().BoolVar(&local, "local", false, "Force local start (skip API)")
 	return cmd
 }
 
@@ -405,8 +405,8 @@ func newStopCmd() *cobra.Command {
 		Use:   "stop [service]",
 		Short: "Stop one or all RepoSwarm services",
 		Long: `Stop a RepoSwarm service or all services. Tries the API first, falls back to local
-process management if the API is unreachable. In a Docker install it stops the
-container of the service. The exit code is 1 when a service did not stop, and 0
+process management if the API is unreachable. In a Docker install it does not ask
+the API: it stops the container. The exit code is 1 when a service did not stop, and 0
 when it was not running.
 
 Examples:
@@ -517,7 +517,7 @@ Examples:
 		},
 	}
 
-	cmd.Flags().BoolVar(&local, "local", false, "Force local stop (skip API, use PID files)")
+	cmd.Flags().BoolVar(&local, "local", false, "Force local stop (skip API)")
 	return cmd
 }
 
@@ -541,7 +541,7 @@ func startLocal(svc string, waitForContainer bool) error {
 
 	err = bootstrap.LocalStart(installDir, svc, bsCfg)
 	if err == nil && waitForContainer {
-		err = bootstrap.WaitForDockerHealth(installDir, svc, 30)
+		err = bootstrap.WaitForStartedContainer(installDir, svc, 30)
 	}
 	if err != nil {
 		if flagJSON {
@@ -581,9 +581,17 @@ func stopLocal(svc string) error {
 	return nil
 }
 
-// runsInDocker tells whether a start and a stop of the service are for its container.
+// runsInDocker tells whether a start and a stop of the service are for its
+// container. Temporal goes with the worker: the API can be on another machine.
 func runsInDocker(cfg *config.Config, svc string) bool {
-	return cfg != nil && bootstrap.RunsInDocker(cfg.EffectiveInstallDir(), svc, toBsConfig(cfg))
+	if cfg == nil {
+		return false
+	}
+	installDir, err := resolveInstallDir(cfg)
+	if svc == "temporal" {
+		svc = "worker"
+	}
+	return err == nil && bootstrap.RunsInDocker(installDir, svc, toBsConfig(cfg))
 }
 
 // runsOurWorker tells whether the worker is a process on this machine. The API
