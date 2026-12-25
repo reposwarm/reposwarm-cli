@@ -40,7 +40,9 @@ func parseWorkerEnv(text string) (env map[string]string, leftOut []string) {
 	}
 	for key, value := range env {
 		if !config.WorkerEnvKeyAllowed(key) || strings.ContainsFunc(value, breaksLine) {
-			leftOut = append(leftOut, key)
+			if unquote(value) != "" { // an empty line gives nothing to miss
+				leftOut = append(leftOut, key)
+			}
 			delete(env, key)
 		}
 	}
