@@ -194,7 +194,7 @@ func holdBack(pc config.ProviderConfig, vars, worker map[string]string, readErr 
 		say("note", "  "+unsetCommand(remove))
 	}
 	if pc.Provider == config.ProviderAnthropic && pc.APIKey == "" { // it is only in the shell
-		say("note", "  "+setAnthropicKeyCommand)
+		say("note", "  reposwarm config provider setup --non-interactive --provider anthropic --api-key <your Anthropic key>")
 	} else {
 		say("note", "  reposwarm config provider set "+string(pc.Provider))
 	}

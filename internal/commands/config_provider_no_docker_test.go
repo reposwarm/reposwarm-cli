@@ -375,6 +375,17 @@ func TestProviderSetWithAKeyInTheShellCanBeFinishedElsewhere(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "")
 	runPrinted(t, out)
 	a.want(t, out, anthropicKey("sk-ant-typed"))
+
+	// Nor may they send a key to a URL that could not be seen.
+	a = startWorkerAPI(t, map[string]any{"provider": "litellm"}, proxyPair(urlA, "sk-proxy-a"))
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-saved")
+	a.refuse = []string{"GET"}
+	if out, err = runCmd(t, setProvider("anthropic")...); err != nil {
+		t.Fatal(err)
+	}
+	a.refuse = nil
+	runPrinted(t, out)
+	a.want(t, out, proxyPair(urlA, "sk-proxy-a"))
 }
 
 // A check of the old URL and key says nothing about the new provider.
