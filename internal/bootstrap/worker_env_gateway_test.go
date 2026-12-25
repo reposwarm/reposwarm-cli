@@ -9,7 +9,8 @@ import (
 )
 
 // Each provider, with the key in each place, against a gateway in each place.
-// "file>AWS" says that the worker sends the key of worker/.env to AWS.
+// "file>AWS" says that the worker sends the key of worker/.env to AWS. A start is
+// refused when it cannot be told that a key is for the gateway of the shell.
 func TestWhereEachKeyGoes(t *testing.T) {
 	const (
 		gatewayKey = "ANTHROPIC_AUTH_TOKEN"
@@ -49,7 +50,7 @@ func TestWhereEachKeyGoes(t *testing.T) {
 		want  [8]string // one for each gateway
 	}{
 		{"anthropic", config.ProviderConfig{Provider: config.ProviderAnthropic, APIKey: "v-config"}, anthropicKey, "config",
-			[8]string{"config>Anthropic", "config>Anthropic", "config>Anthropic", "config>Anthropic", "config>Anthropic", "config>Anthropic", "config>Anthropic", "config>Anthropic"}},
+			[8]string{"config>Anthropic", "config>Anthropic", "config>Anthropic", refused, "config>Anthropic", refused, refused, "config>Anthropic"}},
 		{"anthropic", anthropic, anthropicKey, "file",
 			[8]string{"file>Anthropic", refused, "file>Anthropic", refused, refused, refused, refused, "file>Anthropic"}},
 		{"anthropic", anthropic, anthropicKey, "shell",
@@ -89,12 +90,11 @@ func TestWhereEachKeyGoes(t *testing.T) {
 		{"bedrock, iam-role", bedrock(config.BedrockAuthIAMRole), pair, "file",
 			[8]string{">AWS", ">AWS", ">AWS", ">AWS", ">AWS", ">AWS", ">AWS", ">shbedrock"}},
 
-		// Without a provider worker/.env wins. For whom a key without a URL is
-		// cannot be told when the shell has a gateway, so it is not sent.
+		// Without a provider worker/.env wins.
 		{"no provider", none, anthropicKey, "file",
 			[8]string{"file>Anthropic", "file>filegw", "file>Anthropic", refused, "file>Anthropic", "file>Anthropic", "file>filegw", "file>Anthropic"}},
 		{"no provider", none, anthropicKey, "shell",
-			[8]string{"shell>Anthropic", "shell>filegw", "shell>Anthropic", "shell>shgw", "shell>Anthropic", "shell>shgw", ">filegw", "shell>Anthropic"}},
+			[8]string{"shell>Anthropic", "shell>filegw", "shell>Anthropic", "shell>shgw", "shell>Anthropic", "shell>shgw", refused, "shell>Anthropic"}},
 		{"no provider", none, anthropicKey, "file and shell",
 			[8]string{"file>Anthropic", "file>filegw", "file>Anthropic", refused, "file>Anthropic", "file>Anthropic", "file>filegw", "file>Anthropic"}},
 		{"no provider, Bedrock in the file", none, func(place string) map[string]string {
@@ -130,30 +130,69 @@ func TestWhereEachKeyGoes(t *testing.T) {
 					t.Errorf("a value is shown:\n%s", said)
 				}
 				// The headers of the shell's gateway can hold a key too.
-				if to := strings.SplitN(got, ">", 2); err == nil && shell[headers] != "" && to[1] != "shgw" && to[1] != "AWS" && env[headers] != "" {
-					t.Errorf("the headers for the shell's gateway go to %s", to[1])
+				if err == nil && shell[headers] != "" && !strings.HasSuffix(got, ">shgw") {
+					if env[headers] != "" {
+						t.Errorf("the headers for the shell's gateway go with %s", got)
+					}
+					if !strings.Contains(said, "Not used from the shell: ") {
+						t.Errorf("what the shell loses is not named:\n%s", said)
+					}
 				}
 			})
 		}
 	}
 }
 
-// A key that the shell has too is for the gateway of the shell.
-func TestTheKeyOfTheShellsGatewayGoesThere(t *testing.T) {
-	for _, name := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
-		shell := map[string]string{"ANTHROPIC_BASE_URL": "v-shgw", name: "v-same"}
-		for place, saved := range map[string]config.ProviderConfig{
-			"config": {Provider: config.ProviderAnthropic, APIKey: "v-same"},
-			"file":   {},
-		} {
-			t.Run(name+" / "+place, func(t *testing.T) {
-				file := map[string]string{"file": "ANTHROPIC_API_KEY=v-same\n"}[place]
-				env, said, err := startEnv(t, saved, file, shell)
-				if err != nil || sent(env) != "same>shgw" {
-					t.Errorf("got %s, err = %v; said:\n%s", sent(env), err, said)
+// The same key or the same URL in two places is one gateway. The address of
+// Anthropic or AWS is none.
+func TestWhatBelongsTogetherStaysTogether(t *testing.T) {
+	const key, url, token, bedrockURL, bearer = "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BEDROCK_BASE_URL", "AWS_BEARER_TOKEN_BEDROCK"
+	anthropic, litellm := config.ProviderAnthropic, config.ProviderLiteLLM
+	type shell = map[string]string
+	tests := []struct {
+		name  string
+		saved config.ProviderConfig
+		file  string
+		shell shell
+		want  string
+	}{
+		{"the key in config and shell", config.ProviderConfig{Provider: anthropic, APIKey: "v-same"}, "", shell{url: "v-gw", key: "v-same"}, "same>gw"},
+		{"the key in config, as a token in the shell", config.ProviderConfig{Provider: anthropic, APIKey: "v-same"}, "", shell{url: "v-gw", token: "v-same"}, "same>gw"},
+		{"the proxy key in config and shell", config.ProviderConfig{Provider: litellm, ProxyKey: "v-same"}, "", shell{url: "v-gw", key: "v-same"}, "same>gw"},
+		{"the key in file and shell", config.ProviderConfig{}, key + "=v-same\n", shell{url: "v-gw", key: "v-same"}, "same>gw"},
+		{"the URL in config and shell", config.ProviderConfig{Provider: litellm, ProxyURL: "v-gw"}, "", shell{url: "v-gw/", key: "v-sh"}, "sh>gw"},
+		{"the URL in file and shell", config.ProviderConfig{}, url + "=v-gw\n", shell{url: "v-gw/", key: "v-sh"}, "sh>gw"},
+		{"the URL in file and shell, the key in the file", config.ProviderConfig{}, url + "=v-gw\n" + key + "=v-file\n", shell{url: "v-gw", token: "v-sh"}, "file>gw"},
+		{"Anthropic's address, the key in the file", config.ProviderConfig{}, key + "=v-file\n", shell{url: "https://api.anthropic.com/"}, "file>https://api.anthropic.com/"},
+		{"Anthropic's address, the key in the config", config.ProviderConfig{Provider: anthropic, APIKey: "v-config"}, "", shell{url: "https://api.anthropic.com"}, "config>https://api.anthropic.com"},
+		{"AWS's address", config.ProviderConfig{Provider: config.ProviderBedrock, BedrockAuth: config.BedrockAuthAPIKeys}, bearer + "=v-file\n",
+			shell{bedrockURL: "https://bedrock-runtime.us-east-1.amazonaws.com"}, "file>https://bedrock-runtime.us-east-1.amazonaws.com"},
+		{"the Bedrock key in file and shell", config.ProviderConfig{}, "CLAUDE_PROVIDER=bedrock\n" + bearer + "=v-same\n", shell{bedrockURL: "v-gw", bearer: "v-same"}, "same>gw"},
+		{"Bedrock named only by CLAUDE_PROVIDER", config.ProviderConfig{}, "CLAUDE_PROVIDER=bedrock\n" + bearer + "=v-file\n", shell{bedrockURL: "v-gw", bearer: "v-sh"}, refused},
+		// A key that the config has for the other provider.
+		{"the proxy key in the shell, for Anthropic", config.ProviderConfig{Provider: anthropic, ProxyKey: "v-proxykey"}, "", shell{key: "v-proxykey"}, refused},
+		{"the Anthropic key in the shell, for a proxy", config.ProviderConfig{Provider: litellm, ProxyURL: "v-proxy", APIKey: "v-own"}, "", shell{key: "v-own"}, refused},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env, said, err := startEnv(t, tt.saved, tt.file, tt.shell)
+			got := refused
+			if err == nil {
+				if env["CLAUDE_PROVIDER"] == "bedrock" {
+					env["CLAUDE_CODE_USE_BEDROCK"] = "1" // the worker takes either
 				}
-			})
-		}
+				got = sent(env)
+			}
+			if got != tt.want || strings.Contains(said, "v-") {
+				t.Errorf("got %s, want %s; said:\n%s", got, tt.want, said)
+			}
+		})
+	}
+}
+
+func TestAnEmptyLineIsNotNamed(t *testing.T) {
+	if _, said, _ := startEnv(t, config.ProviderConfig{}, "AWS_SESSION_TOKEN=\nHTTPS_PROXY=\"\"\n", nil); said != "" {
+		t.Errorf("said %q", said)
 	}
 }
 
