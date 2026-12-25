@@ -190,3 +190,30 @@ func TestConfigInitKeepsAFileItCannotRead(t *testing.T) {
 		})
 	}
 }
+
+// REPOSWARM_API_URL and REPOSWARM_API_TOKEN are for one run.
+func TestConfigInitKeepsEnvOverridesOffDisk(t *testing.T) {
+	path, _ := initHome(t, savedSetup)
+	want := readJSONFile(t, path)
+	t.Setenv("REPOSWARM_API_URL", "http://env.example:3000/v1")
+	t.Setenv("REPOSWARM_API_TOKEN", "env-token")
+	if _, err := configInit(t, "\n\n"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readJSONFile(t, path); !reflect.DeepEqual(got, want) {
+		t.Errorf("config.json = %v\nwant %v", got, want)
+	}
+}
+
+func TestConfigInitSavesNothingWhenTheAPIDoesNotAnswer(t *testing.T) {
+	path, _ := initHome(t, savedSetup)
+	before, _ := os.ReadFile(path)
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	if _, err := configInit(t, closed.URL+"\nnew-token\n"); err == nil {
+		t.Error("no error for an API that does not answer")
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Errorf("the config file changed:\n%s", after)
+	}
+}
