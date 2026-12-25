@@ -655,7 +655,7 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 
 | Command | Description |
 |---------|-------------|
-| `reposwarm config init` | Interactive setup wizard |
+| `reposwarm config init` | Ask for the API URL and token. Run again, Enter keeps the saved value and every other setting stays |
 | `reposwarm config show` | Display config (includes server config + model drift warning) |
 | `reposwarm config set <key> <value>` | Update a config value |
 | `reposwarm config server` | View server-side config |

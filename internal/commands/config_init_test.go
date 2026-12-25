@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/reposwarm/reposwarm-cli/internal/config"
 )
 
 // initHome gives a throwaway HOME with file as config.json ("" for none) and
@@ -141,15 +143,18 @@ func TestConfigInitSendsNoSavedTokenToAnotherURL(t *testing.T) {
 }
 
 func TestConfigInitFirstTime(t *testing.T) {
-	path, apiURL := initHome(t, "")
-	if _, err := configInit(t, apiURL+"\n\nnew-token\n"); err != nil {
-		t.Fatal(err)
-	}
-	got := readJSONFile(t, path)
-	for key, want := range map[string]any{"apiUrl": apiURL, "apiToken": "new-token", "region": "us-east-1", "chunkSize": 10.0, "outputFormat": "pretty"} {
-		if got[key] != want {
-			t.Errorf("%s = %v, want %v", key, got[key], want)
-		}
+	for _, file := range []string{"", "null", "{}"} {
+		t.Run(file, func(t *testing.T) {
+			_, apiURL := initHome(t, file)
+			if _, err := configInit(t, apiURL+"\n\nnew-token\n"); err != nil {
+				t.Fatal(err)
+			}
+			want := config.DefaultConfig()
+			want.APIUrl, want.APIToken = apiURL, "new-token"
+			if got := loadTestConfig(t); !reflect.DeepEqual(got, want) {
+				t.Errorf("config = %+v\nwant %+v", got, want)
+			}
+		})
 	}
 }
 
