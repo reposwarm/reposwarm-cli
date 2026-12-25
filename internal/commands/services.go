@@ -545,8 +545,14 @@ func startLocal(svc string, waitForContainer bool) error {
 	}
 
 	err = bootstrap.LocalStart(installDir, svc, bsCfg)
+	note := ""
 	if err == nil && waitForContainer {
-		err = bootstrap.WaitForStartedContainer(installDir, svc, 30)
+		starting, waitErr := bootstrap.WaitForStartedContainer(installDir, svc, containerWait, containerStartingWait)
+		if starting {
+			note = fmt.Sprintf("%s runs, but docker does not know its health yet. To see it: reposwarm services", svc)
+		} else {
+			err = waitErr
+		}
 	}
 	if err != nil {
 		if flagJSON {
@@ -556,10 +562,17 @@ func startLocal(svc string, waitForContainer bool) error {
 	}
 
 	if flagJSON {
-		return output.JSON(map[string]any{"service": svc, "status": "started", "mode": "local"})
+		result := map[string]any{"service": svc, "status": "started", "mode": "local"}
+		if note != "" {
+			result["note"] = note
+		}
+		return output.JSON(result)
 	}
 
 	output.Successf("%s started (local)", svc)
+	if note != "" {
+		output.F.Info(note)
+	}
 	return nil
 }
 
