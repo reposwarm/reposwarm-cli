@@ -141,7 +141,7 @@ func TestSameProviderRemovesOnlyDroppedPinsFromWorkerEnv(t *testing.T) {
 			map[string]string{sonnetLine: hand, opusLine: good}},
 		{"a line set by hand over a dropped pin", map[string]string{"sonnet": bad}, sonnetLine + "=" + hand + "\n", set,
 			map[string]string{sonnetLine: hand}},
-		{"setup clears its pins", map[string]string{"opus": good}, opusLine + "=" + good + "\n" + haikuLine + "=" + hand + "\n", setup,
+		{"setup --pin=false clears its pins", map[string]string{"opus": good}, opusLine + "=" + good + "\n" + haikuLine + "=" + hand + "\n", append(setup, "--pin=false"),
 			map[string]string{haikuLine: hand}},
 	}
 	for _, tc := range tests {
