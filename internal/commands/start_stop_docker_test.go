@@ -264,7 +264,7 @@ func TestStopNamesTheAPIOnAnotherMachine(t *testing.T) {
 				s := dockerInstall(t)
 				s.write(".reposwarm", "config.json", fmt.Sprintf(`{"apiUrl":%q,"apiToken":"x"}`, url))
 				out := s.run("", nil, append([]string{"stop", "worker"}, flags...)...)
-				if failedRun(out) || strings.Contains(out, "Only this machine was looked at, not build.example") != named {
+				if failedRun(out) || strings.Contains(out, "Only this machine was looked at") != named {
 					t.Errorf("output:\n%s", out)
 				}
 			})

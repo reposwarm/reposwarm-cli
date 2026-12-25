@@ -205,14 +205,16 @@ func WaitForStartedContainer(installDir, service string, timeoutSec, startingSec
 func waitForHealth(installDir, service string, timeoutSec, startingSec int, compose ...string) (starting bool, err error) {
 	ps := slices.Concat(compose, []string{"ps", "--format", "json", service})
 	composeDir := filepath.Join(installDir, ComposeSubDir)
-	begin := time.Now()
+	begin, status := time.Now(), ""
 	waited := func(seconds int) bool { return time.Since(begin) >= time.Duration(seconds)*time.Second }
 
 	for !waited(timeoutSec) || starting && !waited(timeoutSec+startingSec) {
-		starting = false
 		cmd := exec.Command("docker", ps...)
 		cmd.Dir = composeDir
 		out, err := cmd.Output()
+		if err == nil { // a look that failed tells nothing new
+			starting = false
+		}
 		if err == nil && len(out) > 0 {
 			var raw dockerServiceJSON
 			if json.Unmarshal(bytes.TrimSpace(out), &raw) == nil {
@@ -221,7 +223,7 @@ func waitForHealth(installDir, service string, timeoutSec, startingSec int, comp
 				if health == "healthy" {
 					return false, nil
 				}
-				starting = health == "starting" && state == "running"
+				starting, status = health == "starting" && state == "running", raw.Status
 				// For containers without a healthcheck, verify stability
 				if health == "" && state == "running" {
 					// Wait and re-check to confirm the container stays running
@@ -244,5 +246,8 @@ func waitForHealth(installDir, service string, timeoutSec, startingSec int, comp
 		}
 		time.Sleep(2 * time.Second)
 	}
-	return starting, fmt.Errorf("timeout waiting for %s to be healthy (%.0fs)", service, time.Since(begin).Seconds())
+	if startingSec > 0 && starting && strings.Contains(status, "second") { // "Up 9 seconds": less than the wait
+		return false, fmt.Errorf("container %s keeps restarting (%s). See: reposwarm logs %s", service, status, service)
+	}
+	return starting, fmt.Errorf("timeout waiting for %s to be healthy (%ds)", service, timeoutSec)
 }

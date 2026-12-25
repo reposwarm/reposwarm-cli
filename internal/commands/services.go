@@ -483,7 +483,7 @@ Examples:
 					result["status"] = "not_found" // as the API says it
 					text := err.Error()
 					if host := apiOnAnotherMachine(cfg); host != "" && runsInDocker(cfg, svc) {
-						note := fmt.Sprintf("Only this machine was looked at, not %s, where the API in 'reposwarm config' is", host)
+						note := fmt.Sprintf("Only this machine was looked at, not %s, where the API is", host)
 						result["note"] = note
 						text += ". " + note
 					}
@@ -557,7 +557,7 @@ func startLocal(svc string, waitForContainer bool) error {
 	if err == nil && waitForContainer {
 		starting, waitErr := bootstrap.WaitForStartedContainer(installDir, svc, containerWait, containerStartingWait)
 		if starting {
-			note = fmt.Sprintf("%s runs, but docker does not know its health yet. To see it: reposwarm services", svc)
+			note = fmt.Sprintf("%s runs, but docker does not know its health yet, so it can still fail. To see it: reposwarm services", svc)
 		} else {
 			err = waitErr
 		}
@@ -614,10 +614,17 @@ func apiOnAnotherMachine(cfg *config.Config) string {
 		return ""
 	}
 	u, err := url.Parse(cfg.APIUrl)
-	if err != nil || u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback() {
+	if err != nil {
 		return ""
 	}
-	return u.Hostname()
+	host, own := u.Hostname(), "localhost"
+	if name, err := os.Hostname(); err == nil {
+		own = name
+	}
+	if ip := net.ParseIP(host); ip.IsLoopback() || ip.IsUnspecified() || strings.EqualFold(host, "localhost") || strings.EqualFold(host, own) {
+		return ""
+	}
+	return host
 }
 
 // runsInDocker tells whether a start and a stop of the service are for its

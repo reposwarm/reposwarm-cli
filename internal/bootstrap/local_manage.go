@@ -395,12 +395,41 @@ func containerState(composeDir, project, service string) (string, error) {
 	return "", nil
 }
 
+// containerProject is ownProject, and an error when a compose file of the user
+// names another project: restart and the install use that one.
+func containerProject(composeDir string) (string, error) {
+	project, err := ownProject(composeDir)
+	if err != nil {
+		return "", err
+	}
+	files := []string{"docker-compose.override.yml", "docker-compose.override.yaml"}
+	if env, err := readEnvFile(filepath.Join(composeDir, ".env")); err == nil {
+		if env.get("COMPOSE_PROJECT_NAME") != "" {
+			return project, nil // it wins over the files
+		}
+		if named := env.get("COMPOSE_FILE"); named != "" {
+			files = strings.Split(named, ":")
+		}
+	}
+	for _, name := range files {
+		path := name
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(composeDir, name)
+		}
+		data, _ := os.ReadFile(path)
+		if m := composeNameLine.FindSubmatch(data); m != nil && string(m[1]) != project {
+			return "", fmt.Errorf("%s names the Docker project %q, not %q, so nothing was started or stopped. Take the name out, or use docker compose in %s", name, m[1], project, composeDir)
+		}
+	}
+	return project, nil
+}
+
 func startContainer(installDir, service string, cfg *Config) error {
 	composeDir := filepath.Join(installDir, ComposeSubDir)
 	if _, _, err := ownServices(composeDir); err != nil {
 		return err
 	}
-	project, err := ownProject(composeDir)
+	project, err := containerProject(composeDir)
 	if err != nil {
 		return err
 	}
@@ -427,7 +456,12 @@ func startContainer(installDir, service string, cfg *Config) error {
 	defer release()
 	// Without -f: compose must also take the user's docker-compose.override.yml, or
 	// COMPOSE_FILE in .env. With other files it makes the containers again that
-	// this one needs, without the user's settings.
+	// this one needs, without the user's settings. COMPOSE_FILE in the shell stays
+	// out: it is for another project, and its services would take the place of ours.
+	if os.Getenv("COMPOSE_FILE") != "" {
+		sayOnStderr("COMPOSE_FILE in the shell is not used. To use it for RepoSwarm, put it in " + filepath.Join(composeDir, ".env"))
+		os.Unsetenv("COMPOSE_FILE")
+	}
 	if out, err := DockerCombined(composeDir, "compose", "-p", project, "up", "-d", service); err != nil {
 		return fmt.Errorf("docker compose up failed: %w\n%s", err, string(out))
 	}
@@ -439,7 +473,7 @@ func stopContainer(installDir, service string) error {
 	if _, _, err := ownServices(composeDir); err != nil {
 		return err
 	}
-	project, err := ownProject(composeDir)
+	project, err := containerProject(composeDir)
 	if err != nil {
 		return err
 	}
