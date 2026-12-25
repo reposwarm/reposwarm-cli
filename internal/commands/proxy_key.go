@@ -2,6 +2,7 @@ package commands
 
 import (
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
@@ -31,10 +32,16 @@ func unquoted(value string) string { return strings.Trim(value, `"'`) }
 func sayUnknownKeyStays() {
 	say("warning", "The worker still uses the URL in ANTHROPIC_BASE_URL. The CLI cannot tell whether ANTHROPIC_API_KEY belongs to it or is your Anthropic key, so both stay. To use Anthropic, remove the URL, set your Anthropic key if it is not that one yet, then restart the worker:")
 	say("note", "  "+unsetCommand("ANTHROPIC_BASE_URL"))
+	if os.Getenv("ANTHROPIC_API_KEY") != "" { // it would replace one that is not saved
+		say("note", "  "+giveAnthropicKeyCommand)
+		return
+	}
 	say("note", "  "+setAnthropicKeyCommand)
 }
 
 const (
+	giveAnthropicKeyCommand = "reposwarm config provider setup --non-interactive --provider anthropic --api-key <your Anthropic key>"
+
 	setAnthropicKeyCommand = "reposwarm config worker-env set ANTHROPIC_API_KEY <your Anthropic key>"
 	clearProxyKeyCommand   = "reposwarm config set proxyKey ''"
 )

@@ -226,7 +226,7 @@ func notTheSaved(hidden bool) string {
 // the shell has is not saved, so that one has to be given.
 func saySendCommand(pc config.ProviderConfig) {
 	if pc.Provider == config.ProviderAnthropic && pc.APIKey == "" {
-		say("note", "  reposwarm config provider setup --non-interactive --provider anthropic --api-key <your Anthropic key>")
+		say("note", "  "+giveAnthropicKeyCommand)
 		return
 	}
 	say("note", "  reposwarm config provider set "+string(pc.Provider))
@@ -317,7 +317,7 @@ func (k *keySetup) sendPair(client *api.Client, newURL, newKey string) (name str
 	const urlName, keyName = "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY"
 	oldURL, oldKey := k.worker[urlName], k.worker[keyName]
 	removesURL := newURL == "" && k.provider == config.ProviderAnthropic && isGateway(unquoted(oldURL))
-	changesURL := removesURL || (newURL != "" && unquoted(oldURL) != newURL)
+	changesURL := removesURL || (newURL != "" && !sameAddress(unquoted(oldURL), newURL))
 	// "***" is every key of up to eight letters, so it can be another one
 	replacesKey := oldKey != "" && (oldKey == "***" || !isSameKey(oldKey, newKey))
 	removesKey := replacesKey && (changesURL || newKey == "")
@@ -326,7 +326,7 @@ func (k *keySetup) sendPair(client *api.Client, newURL, newKey string) (name str
 		if err := deleteWorkerVar(client, keyName); err != nil {
 			return keyName, fmt.Errorf("the old key in the worker could not be removed, so neither URL nor key was changed (%w); before a retry, run: %s", err, unsetCommand(keyName))
 		}
-		k.sayKeyGone(oldKey)
+		k.sayGone(keyName, oldKey, newKey)
 	}
 	if removesURL {
 		if err := deleteWorkerVar(client, urlName); err != nil {
@@ -339,7 +339,7 @@ func (k *keySetup) sendPair(client *api.Client, newURL, newKey string) (name str
 		}
 	}
 	if changesURL && oldURL != "" {
-		say("note", "The old "+urlName+" left the worker")
+		k.sayGone(urlName, oldURL, newURL)
 	}
 	if newKey == "" {
 		return "", nil
@@ -348,17 +348,22 @@ func (k *keySetup) sendPair(client *api.Client, newURL, newKey string) (name str
 		return keyName, err
 	}
 	if replacesKey && !removesKey {
-		k.sayKeyGone(oldKey)
+		k.sayGone(keyName, oldKey, newKey)
 	}
 	return "", nil
 }
 
-func (k *keySetup) sayKeyGone(oldKey string) {
-	note := "The old ANTHROPIC_API_KEY left the worker"
-	if !isSameKey(oldKey, k.saved.APIKey) && !isSameKey(oldKey, k.saved.ProxyKey) {
-		note += ". It is not a saved one, so only you can set it again"
+// sayGone names a value that left the worker.
+func (k *keySetup) sayGone(name, old, replacement string) {
+	isSaved := isSameKey(old, k.saved.APIKey) || isSameKey(old, k.saved.ProxyKey) || ownerOfURL(old, k.saved.ProxyURL) == ours
+	switch {
+	case isSameKey(old, replacement):
+		say("note", "Set "+name+" in the worker again: the CLI cannot see whether it was the same")
+	case isSaved:
+		say("note", "The old "+name+" left the worker")
+	default:
+		say("note", "The old "+name+" left the worker. It is not a saved one, so only you can set it again")
 	}
-	say("note", note)
 }
 
 func putWorkerVar(client *api.Client, name, value string) error {
