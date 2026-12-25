@@ -24,12 +24,13 @@ var ownerOf = map[string]string{
 // does: every key, and a URL that holds a password. refuse holds requests such
 // as "GET" or "PUT ANTHROPIC_API_KEY" that it answers with 500.
 type workerAPI struct {
-	env     map[string]string
-	refuse  []string
-	deleted []string
-	atWrong []string // keys that the worker had with a URL that is not theirs
-	between []string // the same, after a request that removed one of the two
-	checked []string // keys that the inference check used, each with its URL
+	env      map[string]string
+	refuse   []string
+	hidesAll bool // also what is no secret
+	deleted  []string
+	atWrong  []string // keys that the worker had with a URL that is not theirs
+	between  []string // the same, after a request that removed one of the two
+	checked  []string // keys that the inference check used, each with its URL
 }
 
 func (a *workerAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -63,7 +64,7 @@ func (a *workerAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		entries := []map[string]any{}
 		for key, value := range a.env {
-			if strings.Contains(key, "KEY") || strings.Contains(value, "@") || r.URL.Query().Get("reveal") != "true" {
+			if a.hidesAll || strings.Contains(key, "KEY") || strings.Contains(value, "@") || r.URL.Query().Get("reveal") != "true" {
 				value = maskedByAPI(value)
 			}
 			entries = append(entries, map[string]any{"key": key, "value": value, "source": ".env", "set": true})
@@ -403,6 +404,145 @@ func TestNoProxyURLNextToAnAnthropicKey(t *testing.T) {
 	}
 }
 
+// The worker uses the saved proxy key with another URL. Either URL can be the one
+// that the key is for, so it is not sent, and it is not lost.
+func TestASavedProxyKeyIsNotMovedToAnotherURL(t *testing.T) {
+	for name, tc := range map[string]struct {
+		savedURL string
+		args     []string
+	}{
+		"the URL in the worker was set by hand": {urlA, setupProvider("litellm", "--proxy-url", urlA)},
+		"only the config has the new URL":       {urlB, setupProvider("litellm", "--proxy-url", urlB)},
+		"nothing given":                         {urlB, setupProvider("litellm")},
+		"provider set":                          {urlB, setProvider("litellm", "--check")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			workerURL := urlA
+			if tc.savedURL == urlA {
+				workerURL = urlB
+			}
+			a := startWorkerAPI(t, map[string]any{"provider": "litellm", "proxyUrl": tc.savedURL, "proxyKey": "sk-proxy-a"}, proxyPair(workerURL, "sk-proxy-a"))
+			before := maps.Clone(a.env)
+			out, err := runCmd(t, tc.args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !maps.Equal(keysAndURL(a.env), before) || len(a.checked) > 0 {
+				t.Errorf("worker = %v, want %v; checked %v\n%s", a.env, before, a.checked, out)
+			}
+			if got := loadTestConfig(t).ProviderConfig.ProxyKey; got != "sk-proxy-a" {
+				t.Errorf("saved proxy key = %q\n%s", got, out)
+			}
+			if !strings.Contains(out, "--proxy-url <url> --proxy-key <key>") || strings.Contains(out, "provider set") {
+				t.Errorf("does not ask for the URL with its key:\n%s", out)
+			}
+		})
+	}
+}
+
+// An API that hides every value shows the worker's URL as "http...4000".
+func TestASetUpAgainBehindAnAPIThatHidesAll(t *testing.T) {
+	a := startWorkerAPI(t, map[string]any{"provider": "litellm", "proxyUrl": urlA, "proxyKey": "sk-proxy-a"}, proxyPair(urlA, "sk-proxy-a"))
+	a.hidesAll = true
+	out, err := runCmd(t, setupProvider("litellm", "--proxy-url", urlA, "--model", "opus")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.want(t, out, proxyPair(urlA, "sk-proxy-a"))
+	if got := loadTestConfig(t).ProviderConfig.ProxyKey; got != "sk-proxy-a" {
+		t.Errorf("saved proxy key = %q", got)
+	}
+}
+
+func TestASlashAtTheEndIsNoOtherURL(t *testing.T) {
+	a := startWorkerAPI(t, map[string]any{"provider": "litellm", "proxyUrl": urlA, "proxyKey": "sk-proxy-a"}, proxyPair(urlA, "sk-proxy-a"))
+	out, err := runCmd(t, setupProvider("litellm", "--proxy-url", urlA+"/")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := keysAndURL(a.env); got["ANTHROPIC_API_KEY"] != "sk-proxy-a" || got["ANTHROPIC_BASE_URL"] != urlA+"/" {
+		t.Errorf("worker = %v\n%s", got, out)
+	}
+}
+
+// The shell holds the key that the worker uses with the proxy: it is the proxy's,
+// although it is not the saved one.
+func TestAKeyThatTheWorkerUsesWithTheProxyIsNoAnthropicKey(t *testing.T) {
+	saved := map[string]any{"provider": "litellm", "proxyUrl": urlA, "proxyKey": "sk-proxy-a"}
+	for _, args := range [][]string{setupProvider("anthropic"), setProvider("anthropic", "--check")} {
+		check := func(t *testing.T, out string, env map[string]string) {
+			t.Helper()
+			if got, want := keysAndURL(env), envOf(proxyPair(urlA, "sk-proxy-a2")); !maps.Equal(got, want) {
+				t.Errorf("%v: worker = %v, want %v\n%s", args, got, want, out)
+			}
+			if got := loadTestConfig(t).ProviderConfig.APIKey; got != "" {
+				t.Errorf("%v: %q was saved as the Anthropic key", args, got)
+			}
+		}
+		a := startWorkerAPI(t, saved, proxyPair(urlA, "sk-proxy-a2"))
+		t.Setenv("ANTHROPIC_API_KEY", "sk-proxy-a2")
+		out, err := runCmd(t, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if check(t, out, a.env); len(a.checked) > 0 {
+			t.Errorf("%v: checked %v", args, a.checked)
+		}
+		if args[2] == "setup" {
+			path := dockerInstallWithEnv(t, saved, proxyPair(urlA, "sk-proxy-a2"))
+			t.Setenv("ANTHROPIC_API_KEY", "sk-proxy-a2")
+			if out, err = runCmd(t, args...); err != nil {
+				t.Fatal(err)
+			}
+			check(t, out, readEnvLines(path))
+		}
+	}
+}
+
+// The API shows every key of up to eight letters as "***".
+func TestTwoShortKeysAreNotTakenForOne(t *testing.T) {
+	a := startWorkerAPI(t, map[string]any{"provider": "litellm", "proxyUrl": urlA, "proxyKey": "sk-1234"}, proxyPair(urlA, "sk-1234"))
+	a.refuse = []string{"PUT ANTHROPIC_API_KEY"}
+	if _, err := runCmd(t, setupProvider("litellm", "--proxy-url", urlB, "--proxy-key", "sk-5678")...); err == nil {
+		t.Error("no error")
+	}
+	if got := keysAndURL(a.env); got["ANTHROPIC_API_KEY"] != "" {
+		t.Errorf("worker = %v, want no old key at the new URL", got)
+	}
+
+	a = startWorkerAPI(t, map[string]any{"provider": "litellm", "apiKey": "sk-ant-saved", "proxyUrl": urlA, "proxyKey": "sk-1234"}, proxyPair(urlA, "sk-9999"))
+	out, err := runCmd(t, setupProvider("litellm")...)
+	if err != nil || !strings.Contains(out, "ANTHROPIC_API_KEY") {
+		t.Errorf("does not name the key that it replaced (%v):\n%s", err, out)
+	}
+}
+
+// A pair or a provider that is not known to be right is not checked.
+func TestNoInferenceCheckWithAKeyOfAnother(t *testing.T) {
+	a := startWorkerAPI(t, map[string]any{"provider": "litellm", "apiKey": "sk-ant-saved", "proxyUrl": urlA, "proxyKey": "sk-proxy-a"}, proxyPair(urlB, "sk-ant-saved"))
+	if out, err := runCmd(t, setupProvider("litellm")...); err != nil || len(a.checked) > 0 {
+		t.Errorf("checked %v (%v)\n%s", a.checked, err, out)
+	}
+	a = startWorkerAPI(t, map[string]any{"provider": "litellm", "proxyKey": "sk-proxy-a"}, anthropicKey("sk-proxy-a"))
+	a.refuse = []string{"PUT CLAUDE_CODE_USE_BEDROCK"}
+	if out, err := runCmd(t, setupProvider("bedrock")...); err == nil || len(a.checked) > 0 {
+		t.Errorf("checked %v (%v)\n%s", a.checked, err, out)
+	}
+}
+
+// Nothing given, no proxy key saved: the worker's own pair stays, and the printed
+// commands do not send its key to the saved URL.
+func TestThePrintedCommandsLeaveAnotherProxy(t *testing.T) {
+	a := startWorkerAPI(t, map[string]any{"provider": "litellm", "proxyUrl": urlA}, proxyPair(urlB, "sk-proxy-b"))
+	out, err := runCmd(t, setupProvider("litellm")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.want(t, out, proxyPair(urlB, "sk-proxy-b"))
+	runPrinted(t, out)
+	a.want(t, out, "ANTHROPIC_BASE_URL="+urlA+"\n")
+}
+
 // The old key leaves before the URL changes, so a request that is refused leaves
 // no wrong pair. The printed retry then makes the right one.
 func TestARefusedProxyKeyLeavesNoWrongPair(t *testing.T) {
@@ -545,7 +685,7 @@ func TestNoInferenceCheckWhenTheKeyWasHeldBack(t *testing.T) {
 		if err != nil || json.Unmarshal([]byte(out), &result) != nil {
 			t.Fatalf("%v: %v, no JSON in %q", args, err, out)
 		}
-		if result["inferenceCheck"] == true || !strings.Contains(stderr, "Inference check skipped") {
+		if result["inferenceCheck"] != false || !strings.Contains(stderr, "Inference check skipped") {
 			t.Errorf("%v: %s\n%s", args, out, stderr)
 		}
 	}

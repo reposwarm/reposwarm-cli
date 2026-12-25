@@ -122,7 +122,7 @@ func TestProviderSetupKeepsWhatIsNotGiven(t *testing.T) {
 		{"the saved URL again, a key set by hand", savedA, proxyPair(urlA, "key-hand"),
 			setupProvider("litellm", "--proxy-url", urlA), keptA, proxyPair(urlA, "key-hand"), "reposwarm config provider set litellm"},
 		{"only the config has the new URL", map[string]any{"provider": "litellm", "proxyUrl": urlB, "proxyKey": "key-a"}, proxyPair(urlA, "key-a"),
-			setupProvider("litellm", "--proxy-url", urlB), map[string]any{"proxyUrl": urlB}, "ANTHROPIC_BASE_URL=" + urlB + "\n", "--proxy-key"},
+			setupProvider("litellm", "--proxy-url", urlB), map[string]any{"proxyUrl": urlB, "proxyKey": "key-a"}, proxyPair(urlA, "key-a"), "--proxy-key"},
 		{"one key saved for both", map[string]any{"provider": "anthropic", "apiKey": "key-a", "proxyKey": "key-a"}, anthropicKey("key-a"),
 			setupProvider("anthropic"), map[string]any{"apiKey": "key-a", "proxyKey": "key-a"}, "", setAnthropicKey},
 		{"a saved proxy key without a URL is not sent", map[string]any{"provider": "bedrock", "proxyKey": "key-a"}, bedrockEnv,
