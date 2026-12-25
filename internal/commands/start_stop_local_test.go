@@ -87,7 +87,8 @@ func TestStartStopsAtATakenPort(t *testing.T) {
 	for _, service := range []string{"api", "ui", "temporal"} {
 		t.Run(service, func(t *testing.T) {
 			s := sourceInstall(t)
-			s.install(".reposwarm")
+			// Only Temporal is in Docker here. For a container docker names the port.
+			s.write(".reposwarm", "temporal/docker-compose.yml", strings.Replace(ourCompose, "  api:\n    image: ghcr.io/reposwarm/api:latest\n", "", 1))
 			l, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
