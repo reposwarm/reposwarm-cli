@@ -175,6 +175,9 @@ func start(installDir string, service string, cfg *Config) error {
 	}
 
 	svcDir := filepath.Join(installDir, info.Dir)
+	if RunsInDocker(installDir, service, cfg) {
+		return startContainer(installDir, service, cfg)
+	}
 	if _, err := os.Stat(svcDir); os.IsNotExist(err) {
 		// Try to auto-clone the missing service
 		repoURL := serviceRepoURL(service, cfg)
@@ -243,11 +246,17 @@ func start(installDir string, service string, cfg *Config) error {
 	}
 }
 
+// ErrNotRunning is the error of a stop that found nothing to stop.
+var ErrNotRunning = errors.New("is not running")
+
 // LocalStop stops a locally running service.
 func LocalStop(installDir string, service string, cfg *Config) error {
 	goOn()
 	if service == "temporal" {
 		composeDir := filepath.Join(installDir, ComposeSubDir)
+		if !IsDockerInstall(installDir) {
+			return fmt.Errorf("temporal %w here (no docker-compose.yml in %s)", ErrNotRunning, composeDir)
+		}
 		if !isOurStack(installDir, cfg) {
 			return fmt.Errorf("no docker-compose.yml of RepoSwarm in %s; nothing was stopped", composeDir)
 		}
@@ -274,15 +283,22 @@ func LocalStop(installDir string, service string, cfg *Config) error {
 
 	pidPath := filepath.Join(installDir, info.Dir, info.PIDFile)
 	p := FindService(installDir, service, cfg)
+	if RunsInDocker(installDir, service, cfg) {
+		err := stopContainer(installDir, service)
+		// An earlier release could start the service on the host too.
+		if p == nil || !p.Ours || err != nil && !errors.Is(err, ErrNotRunning) {
+			return err
+		}
+	}
 	if p == nil {
 		if strays := Strays(installDir, service, cfg); len(strays) > 0 {
 			return fmt.Errorf("%s has no running process in its PID file, but %s", service, strings.Join(strays, "; "))
 		}
 		if _, err := os.Stat(pidPath); err != nil {
-			return fmt.Errorf("%s is not running (no PID file)", service)
+			return fmt.Errorf("%s %w (no PID file)", service, ErrNotRunning)
 		}
 		if dir := filepath.Dir(pidPath); !isServiceFolder(dir, cfg) {
-			return fmt.Errorf("%s is not running; %s is not a clone of RepoSwarm's %s and was left alone", service, dir, service)
+			return fmt.Errorf("%s %w; %s is not a clone of RepoSwarm's %s and was left alone", service, ErrNotRunning, dir, service)
 		}
 		os.Remove(pidPath)
 		return nil // it ended by itself
@@ -306,6 +322,89 @@ func RunsFromSource(installDir, service string) bool {
 	}
 	inDocker, _, err := ownServices(filepath.Join(installDir, ComposeSubDir))
 	return err == nil && !slices.Contains(inDocker, service)
+}
+
+// RunsInDocker tells whether a start and a stop of the service are for its
+// container: our compose file has the service. A folder with the source can be
+// left next to it.
+func RunsInDocker(installDir, service string, cfg *Config) bool {
+	if !slices.Contains(SourceServices, service) || !IsDockerInstall(installDir) || !isOurStack(installDir, cfg) {
+		return false
+	}
+	services, _, err := ownServices(filepath.Join(installDir, ComposeSubDir))
+	return err != nil || slices.Contains(services, service) // start and stop report the error
+}
+
+// containerState returns the state that docker gives a service, such as
+// "running" or "restarting", or "" when it has no container or a stopped one.
+func containerState(composeDir, project, service string) (string, error) {
+	out, err := composeOwn(composeDir, project, "ps", "--format", "{{.State}}", service)
+	if err != nil {
+		return "", fmt.Errorf("docker compose ps failed: %w\n%s", err, out)
+	}
+	for _, line := range strings.Split(out, "\n") { // docker can print a warning too
+		if state := strings.TrimSpace(line); slices.Contains([]string{"running", "restarting", "paused"}, state) {
+			return state, nil
+		}
+	}
+	return "", nil
+}
+
+func startContainer(installDir, service string, cfg *Config) error {
+	composeDir := filepath.Join(installDir, ComposeSubDir)
+	if _, _, err := ownServices(composeDir); err != nil {
+		return err
+	}
+	project, err := ownProject(composeDir)
+	if err != nil {
+		return err
+	}
+	if p := FindService(installDir, service, cfg); p != nil && p.Ours {
+		return fmt.Errorf("%s is already running (PID %d), not in Docker but from %s\n  Run: reposwarm stop %s, then reposwarm start %s", service, p.pid, filepath.Join(installDir, service), service, service)
+	}
+	state, err := containerState(composeDir, project, service)
+	if err != nil {
+		return err
+	}
+	if state == "running" {
+		return fmt.Errorf("%s is already running", service)
+	}
+	if port := serviceMap[service].Port(cfg); port != "" && state == "" {
+		if err := checkPortFree(installDir, service, port, cfg); err != nil {
+			return err
+		}
+	}
+	release, err := beforeComposeUp(composeDir)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if out, err := composeOwn(composeDir, project, "up", "-d", service); err != nil {
+		return fmt.Errorf("docker compose up failed: %w\n%s", err, out)
+	}
+	return nil
+}
+
+func stopContainer(installDir, service string) error {
+	composeDir := filepath.Join(installDir, ComposeSubDir)
+	if _, _, err := ownServices(composeDir); err != nil {
+		return err
+	}
+	project, err := ownProject(composeDir)
+	if err != nil {
+		return err
+	}
+	state, err := containerState(composeDir, project, service)
+	if err != nil {
+		return err
+	}
+	if state == "" {
+		return fmt.Errorf("%s %w", service, ErrNotRunning)
+	}
+	if out, err := composeOwn(composeDir, project, "stop", service); err != nil {
+		return fmt.Errorf("docker compose stop failed: %w\n%s", err, out)
+	}
+	return nil
 }
 
 // inDocker tells whether a restart of the service is for docker compose.

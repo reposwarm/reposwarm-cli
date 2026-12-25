@@ -31,6 +31,7 @@ case "$*" in
 esac
 state="$HOME/../state/$service"
 case "$*" in
+ps*) echo "$OTHER_FOLDER" ;;
 compose*" ps --format json"*) [ -f "$state" ] && read -r now < "$state" && echo "{\"Service\":\"$service\",\"State\":\"$now\",\"Health\":\"healthy\"}" ;;
 compose*" ps "*) [ -f "$state" ] && read -r now < "$state" && [ "$now" != exited ] && echo "$now" ;;
 compose*" up "*) echo running > "$state" ;;
@@ -158,17 +159,9 @@ func TestStopAndStartInDockerLeaveOthersAlone(t *testing.T) {
 	for _, command := range []string{"stop", "start"} {
 		t.Run(command+", the containers of another folder", func(t *testing.T) {
 			s := dockerInstall(t)
-			docker, err := os.ReadFile(filepath.Join(s.path, "docker"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			// As the docker of newSandbox: "docker ps" names the folder of the containers.
-			other := strings.Replace(string(docker), "exit 0\n", "case \"$*\" in ps*) echo /elsewhere/temporal;; esac\nexit 0\n", 1)
-			if err := os.WriteFile(filepath.Join(s.path, "docker"), []byte(other), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			out := s.run("", nil, command, "worker")
-			if log := s.dockerLog(); !failedRun(out) || !strings.Contains(out, "/elsewhere/temporal") || strings.Contains(log, " stop ") || strings.Contains(log, " up ") {
+			other := filepath.Dir(s.write("other/temporal", "docker-compose.yml", ""))
+			out := s.run("", []string{"OTHER_FOLDER=" + other}, command, "worker")
+			if log := s.dockerLog(); !failedRun(out) || !strings.Contains(out, other) || strings.Contains(log, " stop ") || strings.Contains(log, " up ") {
 				t.Errorf("docker: %s\noutput:\n%s", log, out)
 			}
 		})

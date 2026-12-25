@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -345,6 +346,7 @@ func newStartCmd() *cobra.Command {
 		Short: "Start a RepoSwarm service",
 		Long: `Start a RepoSwarm service. Tries the API first, falls back to local
 process management if the API is unreachable (e.g. when starting the API itself).
+In a Docker install it starts the container of the service.
 
 Use --local to force local mode (skip API, spawn process directly).
 
@@ -359,8 +361,12 @@ Examples:
 				return fmt.Errorf("unknown service: %s", svc)
 			}
 
-			// Try API first (unless --local or starting the API itself)
-			if !local && svc != "api" {
+			cfg, _ := config.Load()
+			docker := runsInDocker(cfg, svc)
+
+			// Try API first (unless --local, starting the API itself, or a
+			// container: the API starts a process)
+			if !local && svc != "api" && !docker {
 				client, err := getClient()
 				if err == nil {
 					var resp map[string]any
@@ -381,10 +387,9 @@ Examples:
 				}
 			}
 
-			// Local fallback: start the process directly
-			cfg, _ := config.Load()
+			// Local fallback: start the process or the container directly
 			defer sayWhatRunsWhenBrokenOff(cfg, args)()
-			return startLocal(svc)
+			return startLocal(svc, wait && docker)
 		},
 	}
 
@@ -400,7 +405,9 @@ func newStopCmd() *cobra.Command {
 		Use:   "stop [service]",
 		Short: "Stop one or all RepoSwarm services",
 		Long: `Stop a RepoSwarm service or all services. Tries the API first, falls back to local
-process management if the API is unreachable.
+process management if the API is unreachable. In a Docker install it stops the
+container of the service. The exit code is 1 when a service did not stop, and 0
+when it was not running.
 
 Examples:
   reposwarm stop              # Stop all services
@@ -411,7 +418,7 @@ Examples:
 			// If no service specified, stop all services
 			var services []string
 			if len(args) == 0 {
-				services = knownServices
+				services = []string{"api", "worker", "ui", "temporal"} // a stop of temporal stops all containers
 			} else {
 				svc := args[0]
 				if !isKnownService(svc) {
@@ -424,14 +431,15 @@ Examples:
 			// Try API first (unless --local)
 			var results []map[string]any
 			stoppedCount := 0
+			var failed []string
 			cfg, _ := config.Load()
 			defer sayWhatRunsWhenBrokenOff(cfg, services)()
 
 			for _, svc := range services {
 				result := map[string]any{"service": svc}
 
-				// Try API first (unless --local or stopping the API itself)
-				if !local && svc != "api" && !(svc == "worker" && runsOurWorker(cfg)) {
+				// Try API first (unless --local, stopping the API itself, or a container)
+				if !local && svc != "api" && !runsInDocker(cfg, svc) && !(svc == "worker" && runsOurWorker(cfg)) {
 					client, err := getClient()
 					if err == nil {
 						var resp map[string]any
@@ -456,6 +464,9 @@ Examples:
 									output.F.Error(fmt.Sprintf("%s: unexpected status: %s", svc, status))
 								}
 							}
+							if status != "stopped" && status != "not_found" {
+								failed = append(failed, svc)
+							}
 							continue
 						}
 						if !flagJSON && len(services) == 1 {
@@ -465,7 +476,14 @@ Examples:
 				}
 
 				// Local fallback
-				if err := stopLocal(svc); err != nil {
+				result["mode"] = "local"
+				if err := stopLocal(svc); errors.Is(err, bootstrap.ErrNotRunning) {
+					result["status"] = "not_found" // as the API says it
+					if !flagJSON {
+						output.F.Info(err.Error())
+					}
+				} else if err != nil {
+					failed = append(failed, svc)
 					result["status"] = "error"
 					result["error"] = err.Error()
 					if !flagJSON {
@@ -481,16 +499,19 @@ Examples:
 			}
 
 			if flagJSON {
-				return output.JSON(map[string]any{
+				if err := output.JSON(map[string]any{
 					"stopped": stoppedCount,
 					"total":   len(services),
 					"results": results,
-				})
-			}
-
-			if len(services) > 1 && stoppedCount > 0 {
+				}); err != nil {
+					return err
+				}
+			} else if len(services) > 1 && stoppedCount > 0 {
 				output.F.Println()
 				output.Successf("Stopped %d/%d services", stoppedCount, len(services))
+			}
+			if len(failed) > 0 {
+				return fmt.Errorf("not stopped: %s", strings.Join(failed, ", "))
 			}
 			return nil
 		},
@@ -500,9 +521,9 @@ Examples:
 	return cmd
 }
 
-// startLocal starts a service by spawning the process directly. For the API it
-// returns when the API answers.
-func startLocal(svc string) error {
+// startLocal starts a service by spawning the process, or its container in a
+// Docker install. For the API it returns when the API answers.
+func startLocal(svc string, waitForContainer bool) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
@@ -518,7 +539,11 @@ func startLocal(svc string) error {
 		output.F.Info(fmt.Sprintf("Starting %s locally from %s...", svc, installDir))
 	}
 
-	if err := bootstrap.LocalStart(installDir, svc, bsCfg); err != nil {
+	err = bootstrap.LocalStart(installDir, svc, bsCfg)
+	if err == nil && waitForContainer {
+		err = bootstrap.WaitForDockerHealth(installDir, svc, 30)
+	}
+	if err != nil {
 		if flagJSON {
 			_ = output.JSON(map[string]any{"service": svc, "status": "error", "error": err.Error(), "mode": "local"})
 		}
@@ -533,7 +558,8 @@ func startLocal(svc string) error {
 	return nil
 }
 
-// stopLocal stops a service using PID files.
+// stopLocal stops a service using PID files, or its container in a Docker
+// install.
 func stopLocal(svc string) error {
 	cfg, err := config.Load()
 	if err != nil {
@@ -549,11 +575,15 @@ func stopLocal(svc string) error {
 		return err
 	}
 
-	if flagJSON {
-		return output.JSON(map[string]any{"service": svc, "status": "stopped", "mode": "local"})
+	if !flagJSON {
+		output.Successf("%s stopped (local)", svc)
 	}
-	output.Successf("%s stopped (local)", svc)
 	return nil
+}
+
+// runsInDocker tells whether a start and a stop of the service are for its container.
+func runsInDocker(cfg *config.Config, svc string) bool {
+	return cfg != nil && bootstrap.RunsInDocker(cfg.EffectiveInstallDir(), svc, toBsConfig(cfg))
 }
 
 // runsOurWorker tells whether the worker is a process on this machine. The API

@@ -707,8 +707,8 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 | `reposwarm workers show <name>` | Worker deep-dive: env, logs, tasks |
 | `reposwarm services` | Process table: PID, status, port, manager |
 | `reposwarm restart [service]` | Restart one or all (`--wait`, `--timeout`). On an old install from source the worker gets up to 2 minutes to finish its work first, and is started with the settings in `worker/.env`. When the config names a provider, the config decides its key, URL, AWS login, region and models: `worker/.env` only adds a key with its URL, or an AWS login, that the config does not have, and never mixes two providers. What is not used is named. Without the key it needs, the running worker is not stopped. Ctrl-C ends only the command: it says which services run |
-| `reposwarm stop [service]` | Graceful stop of one service, or all when none is named. On an old install from source, the worker gets up to 2 minutes to finish its work, and a process that is not certainly RepoSwarm's is left running and named |
-| `reposwarm start <service>` | Start service (`--wait` for health check). Stops with an error that names the program when the port is taken |
+| `reposwarm stop [service]` | Graceful stop of one service, or all when none is named. In a Docker install it stops the container. Exit code 1 when a service did not stop, 0 when it was not running. On an old install from source, the worker gets up to 2 minutes to finish its work, and a process that is not certainly RepoSwarm's is left running and named |
+| `reposwarm start <service>` | Start service (`--wait` for health check). In a Docker install it starts the container. Stops with an error that names the program when the port is taken |
 
 ### Repositories
 
