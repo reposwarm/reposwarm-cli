@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -184,7 +185,7 @@ func TestStartAndStopOfAContainerDoNotAskTheAPI(t *testing.T) {
 // and stop away from its services, which are processes.
 func TestStopOfASourceServiceNextToABrokenComposeFile(t *testing.T) {
 	s := sourceInstall(t)
-	s.write(".reposwarm", "temporal/docker-compose.yml", ourCompose+"  broken: [\n")
+	s.write(".reposwarm", "temporal/docker-compose.yml", strings.Replace(ourCompose, "  api:\n    image: ghcr.io/reposwarm/api:latest\n", "", 1)+"  broken: [\n")
 	cmd := s.program(".reposwarm/worker", runs)
 	s.write(".reposwarm/worker", "worker.pid", fmt.Sprint(cmd.Process.Pid))
 	if out := s.run("", nil, "stop", "worker", "--local"); alive(cmd) || failedRun(out) {
@@ -192,13 +193,63 @@ func TestStopOfASourceServiceNextToABrokenComposeFile(t *testing.T) {
 	}
 }
 
-// Without the source, a broken compose file is no reason to clone it.
-func TestStartWithABrokenComposeFile(t *testing.T) {
+// In a Docker install a broken compose file is named. It is no reason to clone
+// the source, or to use a clone that is there.
+func TestStartAndStopWithABrokenComposeFile(t *testing.T) {
+	for _, leftover := range []bool{false, true} {
+		for _, command := range []string{"start", "stop"} {
+			t.Run(fmt.Sprint(command, " leftover clone ", leftover), func(t *testing.T) {
+				s := dockerInstall(t, "worker")
+				path := filepath.Join(s.home, ".reposwarm/temporal/docker-compose.yml")
+				compose, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				s.write(".reposwarm", "temporal/docker-compose.yml", string(compose)+"  broken: [\n")
+				if leftover {
+					s.clone(".reposwarm", "worker", "https://github.com/reposwarm/reposwarm.git")
+				}
+				out := s.run("", nil, command, "worker")
+				if !failedRun(out) || !strings.Contains(out, "docker-compose.yml: ") || strings.Contains(out, "cloning") {
+					t.Errorf("output:\n%s", out)
+				}
+			})
+		}
+	}
+}
+
+// A program of the user in the old folder is not the worker.
+func TestStopInDockerIgnoresAnotherProgramInTheOldFolder(t *testing.T) {
+	s := dockerInstall(t, "worker")
+	s.clone(".reposwarm", "worker", "https://github.com/reposwarm/reposwarm.git")
+	cmd := exec.Command(s.write("tools", "python", "#!/bin/sh\n"+runs), "notes.py")
+	if err := os.Chmod(cmd.Path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Dir = filepath.Join(s.home, ".reposwarm/worker")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	if out := s.run("", nil, "stop", "worker"); failedRun(out) || s.state("worker") != "exited" || !alive(cmd) {
+		t.Errorf("container %s, alive = %v; output:\n%s", s.state("worker"), alive(cmd), out)
+	}
+}
+
+// Without ps it cannot be told what the process in the .pid file is.
+func TestDockerStartAndStopWithoutPsNameTheProcess(t *testing.T) {
 	s := dockerInstall(t)
-	s.write(".reposwarm", "temporal/docker-compose.yml", ourCompose+"  broken: [\n")
-	out := s.run("", nil, "start", "worker")
-	if !failedRun(out) || !strings.Contains(out, "docker-compose.yml: ") || strings.Contains(out, "cloning") {
-		t.Errorf("output:\n%s", out)
+	s.clone(".reposwarm", "worker", "https://github.com/reposwarm/reposwarm.git")
+	cmd := s.program(".reposwarm/worker", runs)
+	s.write(".reposwarm/worker", "worker.pid", fmt.Sprint(cmd.Process.Pid))
+	if err := os.Remove(filepath.Join(s.path, "ps")); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"stop", "start"} {
+		out := s.run("", nil, command, "worker")
+		if !failedRun(out) || !strings.Contains(out, fmt.Sprint(cmd.Process.Pid)) || s.state("worker") == "running" {
+			t.Errorf("%s: container %q; output:\n%s", command, s.state("worker"), out)
+		}
 	}
 }
 
