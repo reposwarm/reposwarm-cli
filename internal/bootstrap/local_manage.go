@@ -410,7 +410,7 @@ func containerProject(composeDir string) (string, error) {
 		return project, nil // the next docker command says what is wrong
 	}
 	if m := composeNameLine.FindSubmatch(config); m != nil && string(m[1]) != project {
-		return "", fmt.Errorf("the compose files in %s name the Docker project %q, not %q, so nothing was started or stopped. Take that name out of the added file, or use docker compose there", composeDir, m[1], project)
+		return "", fmt.Errorf("the compose files in %s name the Docker project %q, not %q, so nothing was started or stopped. Remove the file that was added, or the name in it, or use docker compose there", composeDir, m[1], project)
 	}
 	return project, nil
 }
