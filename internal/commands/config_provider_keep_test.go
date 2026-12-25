@@ -101,6 +101,8 @@ func TestProviderSetupKeepsWhatIsNotGiven(t *testing.T) {
 			setupProvider("anthropic"), map[string]any{"apiKey": "ant-saved", "proxyKey": "key-a"}, anthropicKey("ant-saved"), ""},
 		{"a gateway set by hand stays with its key", map[string]any{"provider": "anthropic", "apiKey": "ant-saved"}, proxyPair(urlB, "key-hand"),
 			setupProvider("anthropic"), map[string]any{"apiKey": "ant-saved"}, proxyPair(urlB, "key-hand"), ""},
+		{"the saved key next to a proxy URL that was left", map[string]any{"provider": "anthropic", "apiKey": "ant-saved"}, proxyPair(urlB, "ant-saved"),
+			setupProvider("anthropic"), map[string]any{"apiKey": "ant-saved"}, anthropicKey("ant-saved"), "ANTHROPIC_BASE_URL"},
 		{"back to anthropic", map[string]any{"provider": "bedrock", "apiKey": "ant-saved"}, bedrockEnv,
 			setupProvider("anthropic"), map[string]any{"apiKey": "ant-saved"}, anthropicKey("ant-saved"), ""},
 		{"back to litellm", map[string]any{"provider": "bedrock", "proxyUrl": urlA, "proxyKey": "key-a"}, bedrockEnv,

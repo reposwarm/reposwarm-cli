@@ -5,13 +5,13 @@ import (
 	"maps"
 	"math/rand"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 )
 
 // keyWalk is a random sequence of set-ups, switches and values set by hand. It
 // follows each key: only the user may put one next to a URL that is not its own.
+// A proxy key with no URL is such a pair too: it goes to Anthropic.
 type keyWalk struct {
 	t      *testing.T
 	pick   *rand.Rand
@@ -56,7 +56,7 @@ func (w *keyWalk) command() (args []string, typed string) {
 	case 8:
 		args = setupProvider("bedrock")
 	case 9:
-		return setProvider(w.one("anthropic", "litellm", "bedrock")), ""
+		return append(setProvider(w.one("anthropic", "litellm", "bedrock")), w.one("--check", "--json", "--check=false")), ""
 	case 10:
 		return []string{"config", "worker-env", "set", "ANTHROPIC_API_KEY", w.one("sk-ant-hand", key)}, ""
 	case 11:
@@ -76,8 +76,9 @@ func (w *keyWalk) run(args []string, typed string) (string, error) {
 	before := w.env()
 	saved := loadTestConfig(w.t).ProviderConfig
 	if w.api != nil {
-		w.api.atWrong, w.api.deleted = nil, nil
+		w.api.atWrong, w.api.between, w.api.checked = nil, nil, nil
 	}
+	w.t.Setenv("ANTHROPIC_API_KEY", w.one("", "", "", "sk-ant-saved"))
 	if typed != "" {
 		stdinFrom(w.t, typed)
 	}
@@ -97,7 +98,14 @@ func (w *keyWalk) run(args []string, typed string) (string, error) {
 	}
 	wrong := &workerAPI{env: after}
 	if wrong.checkPair(); w.api != nil {
-		wrong.atWrong = append(wrong.atWrong, w.api.atWrong...)
+		wrong.atWrong = append(append(wrong.atWrong, w.api.atWrong...), w.api.between...)
+		for _, checked := range w.api.checked {
+			// Also when the user made the pair: a proxy key without a URL
+			key, isAlone := strings.CutSuffix(checked, " at ")
+			if isAlone && ownerOf[key] != "" {
+				fault("a proxy key was shown to Anthropic: " + key)
+			}
+		}
 	}
 	for _, found := range wrong.atWrong {
 		if found != pair(before) {
@@ -106,13 +114,10 @@ func (w *keyWalk) run(args []string, typed string) (string, error) {
 	}
 	setWithDocker := w.api == nil && args[2] == "set" // sends the saved values and names none
 	for name, was := range keysAndURL(before) {
-		known := was == saved.APIKey || was == saved.ProxyKey || was == saved.ProxyURL
-		if after[name] != was && !known && !setWithDocker && !slices.Contains(args, after[name]) && !strings.Contains(typed, after[name]+"\n") && !strings.Contains(out, name) {
+		known := w.api == nil && (was == saved.APIKey || was == saved.ProxyKey || was == saved.ProxyURL)
+		if after[name] != was && !known && !setWithDocker && !strings.Contains(out, name) {
 			fault("replaced in silence: " + name)
 		}
-	}
-	if now := loadTestConfig(w.t).ProviderConfig.Provider; w.api != nil && err == nil && now != saved.Provider && slices.Contains(w.api.deleted, "ANTHROPIC_API_KEY") {
-		fault("a switch deleted the key")
 	}
 	return out, err
 }

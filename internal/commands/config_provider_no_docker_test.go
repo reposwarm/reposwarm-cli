@@ -28,6 +28,8 @@ type workerAPI struct {
 	refuse  []string
 	deleted []string
 	atWrong []string // keys that the worker had with a URL that is not theirs
+	between []string // the same, after a request that removed one of the two
+	checked []string // keys that the inference check used, each with its URL
 }
 
 func (a *workerAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -43,14 +45,20 @@ func (a *workerAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var body map[string]string
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		a.env[name] = body["value"]
-		if name == "ANTHROPIC_API_KEY" {
+		if name == "ANTHROPIC_API_KEY" || name == "ANTHROPIC_BASE_URL" {
 			a.checkPair()
 		}
 	case http.MethodDelete:
 		delete(a.env, name)
 		a.deleted = append(a.deleted, name)
-	case http.MethodPost: // the inference check uses the pair
-		a.checkPair()
+		if wrong := wrongPair(a.env); wrong != "" {
+			a.between = append(a.between, wrong)
+		}
+	case http.MethodPost: // the inference check uses the pair, or Bedrock
+		if a.env["CLAUDE_CODE_USE_BEDROCK"] != "1" {
+			a.checkPair()
+			a.checked = append(a.checked, a.env["ANTHROPIC_API_KEY"]+" at "+a.env["ANTHROPIC_BASE_URL"])
+		}
 		data = map[string]any{"success": true}
 	default:
 		entries := []map[string]any{}
@@ -73,10 +81,19 @@ func maskedByAPI(value string) string {
 }
 
 func (a *workerAPI) checkPair() {
-	key, url := a.env["ANTHROPIC_API_KEY"], a.env["ANTHROPIC_BASE_URL"]
-	if owner := ownerOf[key]; key != "" && url != "" && owner != url {
-		a.atWrong = append(a.atWrong, key+" at "+url)
+	if wrong := wrongPair(a.env); wrong != "" {
+		a.atWrong = append(a.atWrong, wrong)
 	}
+}
+
+// wrongPair returns the worker's key and URL when the key is not for that URL.
+// With no URL it goes to Anthropic, so there a proxy key is wrong.
+func wrongPair(env map[string]string) string {
+	key, url := env["ANTHROPIC_API_KEY"], env["ANTHROPIC_BASE_URL"]
+	if key == "" || ownerOf[key] == strings.TrimPrefix(url, "https://api.anthropic.com") {
+		return ""
+	}
+	return key + " at " + url
 }
 
 func startWorkerAPI(t *testing.T, saved map[string]any, env string) *workerAPI {
@@ -121,31 +138,38 @@ func runPrinted(t *testing.T, out string) {
 	}
 }
 
-// Back to Anthropic while the worker still has the proxy: its key stays here
-// until the URL is gone, and the printed commands finish the switch.
-func TestNoAnthropicKeyNextToAProxyURL(t *testing.T) {
-	proxyThenAnthropic := map[string]any{"provider": "litellm", "apiKey": "sk-ant-saved", "proxyUrl": urlA, "proxyKey": "sk-proxy-a"}
+// Back to Anthropic while the worker has the saved proxy: one command, and no key
+// meets the wrong company on the way.
+func TestBackToAnthropicWithOneCommand(t *testing.T) {
+	saved := map[string]any{"provider": "litellm", "apiKey": "sk-ant-saved", "proxyUrl": urlA, "proxyKey": "sk-proxy-a"}
 	noKey := map[string]any{"provider": "litellm", "proxyUrl": urlA, "proxyKey": "sk-proxy-a"}
+	secret := map[string]any{"provider": "litellm", "apiKey": "sk-ant-saved", "proxyUrl": secretURL, "proxyKey": "sk-proxy-c"}
+	onlyURL := map[string]any{"provider": "litellm", "apiKey": "sk-ant-saved", "proxyUrl": urlA}
 	tests := []struct {
-		name  string
-		saved map[string]any
-		args  []string
-		typed string // in the wizard
-		after string
+		name   string
+		saved  map[string]any
+		worker string
+		args   []string
+		typed  string // in the wizard
+		after  string // "" for no key
 	}{
-		{"setup", proxyThenAnthropic, setupProvider("anthropic"), "", "sk-ant-saved"},
-		{"setup --json", proxyThenAnthropic, append(setupProvider("anthropic"), "--json"), "", "sk-ant-saved"},
-		{"setup --for-agent", proxyThenAnthropic, []string{"config", "provider", "setup", "--for-agent", "--provider", "anthropic"}, "", "sk-ant-saved"},
-		{"the wizard", proxyThenAnthropic, []string{"config", "provider", "setup"}, "1\n\n\n\n", "sk-ant-saved"},
-		{"a typed key", proxyThenAnthropic, setupProvider("anthropic", "--api-key", "sk-ant-typed"), "", "sk-ant-typed"},
-		{"provider set", proxyThenAnthropic, setProvider("anthropic"), "", "sk-ant-saved"},
-		{"no Anthropic key, setup", noKey, setupProvider("anthropic"), "", "sk-ant-typed"},
-		{"no Anthropic key, provider set", noKey, setProvider("anthropic"), "", "sk-ant-typed"},
-		{"no Anthropic key and no switch", map[string]any{"provider": "anthropic"}, setupProvider("anthropic"), "", "sk-ant-typed"},
+		{"setup", saved, proxyPair(urlA, "sk-proxy-a"), setupProvider("anthropic"), "", "sk-ant-saved"},
+		{"setup --json", saved, proxyPair(urlA, "sk-proxy-a"), append(setupProvider("anthropic"), "--json"), "", "sk-ant-saved"},
+		{"setup --for-agent", saved, proxyPair(urlA, "sk-proxy-a"), []string{"config", "provider", "setup", "--for-agent", "--provider", "anthropic"}, "", "sk-ant-saved"},
+		{"the wizard", saved, proxyPair(urlA, "sk-proxy-a"), []string{"config", "provider", "setup"}, "1\n\n\n\n", "sk-ant-saved"},
+		{"a typed key", saved, proxyPair(urlA, "sk-proxy-a"), setupProvider("anthropic", "--api-key", "sk-ant-typed"), "", "sk-ant-typed"},
+		{"provider set", saved, proxyPair(urlA, "sk-proxy-a"), setProvider("anthropic", "--check"), "", "sk-ant-saved"},
+		{"the API hides the URL", secret, proxyPair(secretURL, "sk-proxy-c"), setupProvider("anthropic"), "", "sk-ant-saved"},
+		{"a quoted key", saved, proxyPair(urlA, `"sk-proxy-a"`), setupProvider("anthropic"), "", "sk-ant-saved"},
+		{"the proxy needs no key", onlyURL, "ANTHROPIC_BASE_URL=" + urlA + "\n", setupProvider("anthropic"), "", "sk-ant-saved"},
+		{"only the proxy key is left", saved, anthropicKey("sk-proxy-a"), setupProvider("anthropic"), "", "sk-ant-saved"},
+		{"no Anthropic key, setup", noKey, proxyPair(urlA, "sk-proxy-a"), setupProvider("anthropic"), "", ""},
+		{"no Anthropic key, provider set", noKey, proxyPair(urlA, "sk-proxy-a"), setProvider("anthropic", "--check"), "", ""},
+		{"no Anthropic key, only the proxy key is left", noKey, anthropicKey("sk-proxy-a"), setupProvider("anthropic"), "", ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			a := startWorkerAPI(t, tc.saved, proxyPair(urlA, "sk-proxy-a"))
+			a := startWorkerAPI(t, tc.saved, tc.worker)
 			if tc.typed != "" {
 				atATerminal(t)
 				stdinFrom(t, tc.typed)
@@ -155,13 +179,124 @@ func TestNoAnthropicKeyNextToAProxyURL(t *testing.T) {
 				t.Fatal(err)
 			}
 			out += stderr
-			a.want(t, out, proxyPair(urlA, "sk-proxy-a"))
-			if len(a.deleted) > 0 {
-				t.Errorf("the switch deleted %v", a.deleted)
+			if tc.after == "" {
+				a.want(t, out, "")
+				if !strings.Contains(out, setAnthropicKey) {
+					t.Errorf("does not say how to set a key:\n%s", out)
+				}
+			} else {
+				a.want(t, out, anthropicKey(tc.after))
 			}
-			runPrinted(t, out)
-			a.want(t, out, anthropicKey(tc.after))
+			if len(a.between) > 0 {
+				t.Errorf("on the way the worker had %v", a.between)
+			}
+			for _, name := range slices.Sorted(maps.Keys(envOf(tc.worker))) {
+				if !strings.Contains(out, name) {
+					t.Errorf("does not name %s, which left the worker:\n%s", name, out)
+				}
+			}
 		})
+	}
+}
+
+// The ways back that the second review tried, from two ordinary set-ups. All end
+// with the right key, and no step shows a key to the wrong company.
+func TestEveryWayBackToAnthropicEndsWithTheRightKey(t *testing.T) {
+	const wizard = "the wizard"
+	unset := []string{"config", "worker-env", "unset", "ANTHROPIC_BASE_URL"}
+	setup, set := setupProvider("anthropic"), setProvider("anthropic")
+	for _, tc := range []struct {
+		name, shell string
+		steps       [][]string
+		want        string
+	}{
+		{"setup, URL, provider set", "", [][]string{setup, unset, set}, "sk-ant-saved"},
+		{"URL, setup", "", [][]string{unset, setup}, "sk-ant-saved"},
+		{"URL, setup, the key in the shell", "sk-ant-saved", [][]string{unset, setup}, "sk-ant-saved"},
+		{"URL, the wizard", "", [][]string{unset, {wizard}}, "sk-ant-saved"},
+		{"URL, provider set", "", [][]string{unset, setProvider("anthropic", "--check")}, "sk-ant-saved"},
+		{"setup, URL, setup", "", [][]string{setup, unset, setup}, "sk-ant-saved"},
+		{"setup, URL, setup, the key in the shell", "sk-ant-saved", [][]string{setup, unset, setup}, "sk-ant-saved"},
+		{"setup, URL, setup with a typed key", "", [][]string{setup, unset, setupProvider("anthropic", "--api-key", "sk-ant-typed")}, "sk-ant-typed"},
+		{"provider set, URL, setup with a model", "", [][]string{set, unset, setupProvider("anthropic", "--model", "opus")}, "sk-ant-saved"},
+		{"the wizard, URL, the wizard", "", [][]string{{wizard}, unset, {wizard}}, "sk-ant-saved"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := startWorkerAPI(t, map[string]any{}, "")
+			atATerminal(t)
+			steps := append([][]string{setupProvider("anthropic", "--api-key", "sk-ant-saved"),
+				setupProvider("litellm", "--proxy-url", urlA, "--proxy-key", "sk-proxy-a")}, tc.steps...)
+			for i, args := range steps {
+				if i == 2 {
+					t.Setenv("ANTHROPIC_API_KEY", tc.shell)
+				}
+				if args[0] == wizard {
+					stdinFrom(t, "1\n\n\n\n")
+					args = []string{"config", "provider", "setup"}
+				}
+				if out, err := runCmd(t, args...); err != nil || len(a.atWrong) > 0 {
+					t.Fatalf("%v: %v, wrong pairs %v\n%s", args, err, a.atWrong, out)
+				}
+			}
+			a.want(t, "", anthropicKey(tc.want))
+			for _, checked := range a.checked {
+				if strings.HasPrefix(checked, "sk-proxy") && strings.HasSuffix(checked, " at ") {
+					t.Errorf("the inference check showed a proxy key to Anthropic: %v", a.checked)
+				}
+			}
+		})
+	}
+}
+
+// A proxy key that is not the saved one cannot be told from an Anthropic key.
+// It stays, and it is not shown to Anthropic to find out.
+func TestAnUnknownKeyIsNotCheckedAtAnthropic(t *testing.T) {
+	a := startWorkerAPI(t, map[string]any{"provider": "litellm", "apiKey": "sk-ant-saved", "proxyUrl": urlA, "proxyKey": "sk-proxy-a"}, anthropicKey("sk-proxy-a2"))
+	out, err := runCmd(t, setupProvider("anthropic")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a.checked) > 0 || !strings.Contains(out, "Inference check skipped") {
+		t.Errorf("the inference check used %v\n%s", a.checked, out)
+	}
+	runPrinted(t, out)
+	a.want(t, out, anthropicKey("sk-ant-saved"))
+}
+
+// The URL or the key in the worker is not a saved one: both stay, and the printed
+// commands finish the switch.
+func TestNoAnthropicKeyNextToAnUnknownPair(t *testing.T) {
+	saved := map[string]any{"provider": "litellm", "apiKey": "sk-ant-saved", "proxyUrl": urlA, "proxyKey": "sk-proxy-a"}
+	for _, worker := range []string{proxyPair(urlB, "sk-proxy-b"), proxyPair(urlA, "sk-proxy-a2"), proxyPair(urlB, "sk-proxy-a")} {
+		for _, args := range [][]string{setupProvider("anthropic"), append(setupProvider("anthropic"), "--json")} {
+			a := startWorkerAPI(t, saved, worker)
+			before := maps.Clone(a.env)
+			out, stderr, err := runCmdStderr(t, args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out += stderr
+			if !maps.Equal(keysAndURL(a.env), before) || len(a.checked) > 0 {
+				t.Errorf("worker = %v, want %v and no check; checked %v\n%s", a.env, before, a.checked, out)
+			}
+			a.atWrong = nil
+			runPrinted(t, out)
+			a.want(t, out, anthropicKey("sk-ant-saved"))
+		}
+	}
+}
+
+// The worker has the saved URL, with a password, and a key set by hand. 'provider
+// set' has no other key to send, so the two stay and are checked.
+func TestProviderSetKeepsAHandSetKeyAtTheSavedURL(t *testing.T) {
+	a := startWorkerAPI(t, map[string]any{"provider": "litellm", "proxyUrl": secretURL}, proxyPair(secretURL, "sk-proxy-c"))
+	out, err := runCmd(t, setProvider("litellm", "--model", "opus", "--check")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.want(t, out, proxyPair(secretURL, "sk-proxy-c"))
+	if len(a.checked) != 1 || strings.Contains(out, "worker-env unset") {
+		t.Errorf("checked %v\n%s", a.checked, out)
 	}
 }
 
