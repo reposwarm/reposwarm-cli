@@ -425,8 +425,11 @@ func startContainer(installDir, service string, cfg *Config) error {
 		return err
 	}
 	defer release()
-	if out, err := composeOwn(composeDir, project, "up", "-d", service); err != nil {
-		return fmt.Errorf("docker compose up failed: %w\n%s", err, out)
+	// Without -f: compose must also take the user's docker-compose.override.yml, or
+	// COMPOSE_FILE in .env. With other files it makes the containers again that
+	// this one needs, without the user's settings.
+	if out, err := DockerCombined(composeDir, "compose", "-p", project, "up", "-d", service); err != nil {
+		return fmt.Errorf("docker compose up failed: %w\n%s", err, string(out))
 	}
 	return nil
 }
