@@ -3,6 +3,8 @@ package commands
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -479,8 +481,14 @@ Examples:
 				result["mode"] = "local"
 				if err := stopLocal(svc); errors.Is(err, bootstrap.ErrNotRunning) {
 					result["status"] = "not_found" // as the API says it
+					text := err.Error()
+					if host := apiOnAnotherMachine(cfg); host != "" && runsInDocker(cfg, svc) {
+						note := fmt.Sprintf("Only this machine was looked at, not %s, where the API in 'reposwarm config' is", host)
+						result["note"] = note
+						text += ". " + note
+					}
 					if !flagJSON {
-						output.F.Info(err.Error())
+						output.F.Info(text)
 					}
 				} else if err != nil {
 					failed = append(failed, svc)
@@ -597,6 +605,19 @@ func stopLocal(svc string) error {
 		output.Successf("%s stopped (local)", svc)
 	}
 	return nil
+}
+
+// apiOnAnotherMachine returns the host of the API in the config, or "" when it
+// is this machine.
+func apiOnAnotherMachine(cfg *config.Config) string {
+	if cfg == nil {
+		return ""
+	}
+	u, err := url.Parse(cfg.APIUrl)
+	if err != nil || u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback() {
+		return ""
+	}
+	return u.Hostname()
 }
 
 // runsInDocker tells whether a start and a stop of the service are for its
