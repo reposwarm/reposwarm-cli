@@ -1,6 +1,8 @@
 package bootstrap
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -8,6 +10,15 @@ import (
 	"testing"
 	"time"
 )
+
+// The first look comes at once, not after a wait: each start would take it.
+func TestWaitForHTTPLooksAtOnce(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	if err := waitForHTTP(server.URL, time.Second); err != nil {
+		t.Error(err)
+	}
+}
 
 // A service that hangs gets SIGKILL, and so does the command it runs.
 func TestStopKillsAServiceThatHangs(t *testing.T) {
