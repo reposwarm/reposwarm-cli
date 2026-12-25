@@ -239,7 +239,8 @@ func TestStopLetsTheWorkerFinishItsWork(t *testing.T) {
 	for _, args := range [][]string{{"stop", "worker", "--local"}, {"restart", "worker", "--local"}, {"uninstall", "--force"}} {
 		t.Run(args[0], func(t *testing.T) {
 			s := sourceInstall(t)
-			cmd := s.program(".reposwarm/worker", "sh -c 'sleep 12; echo done > ../../finished' & work=$!\ntrap 'wait $work; exit' TERM; "+runs)
+			// The 12 seconds begin when the worker is told to end.
+			cmd := s.program(".reposwarm/worker", "sh -c 'while [ ! -f ../../told ]; do sleep 0.1; done; sleep 12; echo done > ../../finished' & work=$!\ntrap ': > ../../told; wait $work; exit' TERM; "+runs)
 			s.write(".reposwarm/worker", "worker.pid", fmt.Sprint(cmd.Process.Pid))
 			// Each waits 12 seconds. Not before the start: a program that was just
 			// written does not start while another test starts one.
@@ -251,7 +252,7 @@ func TestStopLetsTheWorkerFinishItsWork(t *testing.T) {
 				t.Errorf("the worker still runs:\n%s", out)
 			}
 			s.wantThere(out, "finished")
-			if !strings.Contains(out, "finish the work it has") {
+			if !strings.Contains(out, "finish the work it has. Waiting up to 120 seconds") {
 				t.Errorf("the output does not say why it waits:\n%s", out)
 			}
 		})
