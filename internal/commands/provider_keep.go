@@ -5,12 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/reposwarm/reposwarm-cli/internal/api"
-	"github.com/reposwarm/reposwarm-cli/internal/bootstrap"
 	"github.com/reposwarm/reposwarm-cli/internal/config"
 )
 
@@ -142,7 +142,10 @@ func (k *keySetup) fitWorker(pc *config.ProviderConfig, vars map[string]string, 
 		return false, nil // writeWorkerEnvForProvider names what it replaces
 	}
 	worker, readErr := k.readWorker(client)
-	k.worker = worker
+	k.worker = maps.Clone(worker)
+	if !k.sameAsOld && !isAnthropic && !isGateway(unquoted(worker["ANTHROPIC_BASE_URL"])) {
+		delete(worker, "ANTHROPIC_BASE_URL") // Anthropic's own address gives way to the proxy's
+	}
 	switch {
 	case readErr != nil:
 	case isAnthropic:
@@ -195,7 +198,11 @@ func holdBack(provider config.Provider, vars, worker map[string]string, readErr 
 	return true
 }
 
-func isGateway(url string) bool { return url != "" && !bootstrap.IsNoGateway(url) }
+// isGateway reports whether a base URL is somebody else's than Anthropic's.
+func isGateway(baseURL string) bool {
+	u, err := url.Parse(baseURL)
+	return baseURL != "" && (err != nil || !strings.EqualFold(u.Hostname(), "api.anthropic.com"))
+}
 
 func (k *keySetup) readWorker(client *api.Client) (map[string]string, error) {
 	switch {
@@ -357,18 +364,24 @@ func putWorkerVar(client *api.Client, name, value string) error {
 	return client.Put(ctx(), "/workers/worker-1/env/"+api.PathSegment(name), map[string]string{"value": value}, &resp)
 }
 
-// putURLBack follows a refused key: the old key must not stay next to the new URL.
+// putURLBack follows a refused key: the old key must not stay next to the new
+// URL. When the old URL is hidden and so cannot go back, the old key leaves.
 func putURLBack(client *api.Client, vars, worker map[string]string, refused error) error {
 	newURL, sent := vars["ANTHROPIC_BASE_URL"]
 	oldURL := worker["ANTHROPIC_BASE_URL"]
 	if !sent || newURL == unquoted(oldURL) || worker["ANTHROPIC_API_KEY"] == "" {
 		return refused
 	}
-	err := errors.New("the API hides the old URL")
-	if oldURL == "" {
+	var err error
+	switch {
+	case oldURL == "":
 		var resp any
 		err = client.Delete(ctx(), "/workers/worker-1/env/ANTHROPIC_BASE_URL", &resp)
-	} else if !isMasked(oldURL) {
+	case isMasked(oldURL):
+		if err = removeWorkerKey(client); err == nil {
+			return refused
+		}
+	default:
 		err = putWorkerVar(client, "ANTHROPIC_BASE_URL", oldURL)
 	}
 	if err != nil {

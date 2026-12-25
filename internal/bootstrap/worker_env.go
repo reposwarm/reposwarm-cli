@@ -90,15 +90,14 @@ func gatewayOf(provider config.Provider, get func(string) string) []string {
 	if provider == config.ProviderBedrock {
 		keys = bedrockGateway
 	}
-	return slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return get(key) == "" || IsNoGateway(get(key)) })
+	return slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return get(key) == "" || isNoGateway(get(key)) })
 }
 
 // vendorHost is Anthropic itself, or Bedrock. Other names below amazonaws.com can
 // be anyone's gateway, such as a load balancer.
 var vendorHost = regexp.MustCompile(`^(api\.anthropic\.com|([a-z0-9-]+\.)?bedrock-runtime(-fips)?\.[a-z0-9-]+\.(vpce\.)?amazonaws\.com)$`)
 
-// IsNoGateway reports whether a base URL is the vendor's own address.
-func IsNoGateway(text string) bool {
+func isNoGateway(text string) bool {
 	u, err := url.Parse(text)
 	return err == nil && vendorHost.MatchString(u.Hostname())
 }
@@ -119,7 +118,7 @@ func keepApart(saved config.ProviderConfig, given map[string]string, direct bool
 
 	if either("CLAUDE_CODE_USE_BEDROCK") == "1" || either("CLAUDE_PROVIDER") == "bedrock" {
 		bearer := given["AWS_BEARER_TOKEN_BEDROCK"]
-		if gateway := os.Getenv("ANTHROPIC_BEDROCK_BASE_URL"); gateway != "" && !IsNoGateway(gateway) {
+		if gateway := os.Getenv("ANTHROPIC_BEDROCK_BASE_URL"); gateway != "" && !isNoGateway(gateway) {
 			if bearer != "" && bearer != os.Getenv("AWS_BEARER_TOKEN_BEDROCK") {
 				return nil, notTold("AWS_BEARER_TOKEN_BEDROCK", "ANTHROPIC_BEDROCK_BASE_URL", "set the key in the shell too")
 			}
@@ -139,7 +138,7 @@ func keepApart(saved config.ProviderConfig, given map[string]string, direct bool
 			return nil, errors.New("the worker would have no key for the gateway in worker/.env: the key in the shell is for another one, which ANTHROPIC_BASE_URL in the shell names. Put ANTHROPIC_API_KEY=<key> in worker/.env, or unset ANTHROPIC_BASE_URL, then run this again")
 		}
 		return set, nil
-	case shellURL == "" || saved.Provider != config.ProviderLiteLLM && IsNoGateway(shellURL):
+	case shellURL == "" || saved.Provider != config.ProviderLiteLLM && isNoGateway(shellURL):
 		if key == "" && others != "" && os.Getenv("ANTHROPIC_API_KEY") == others {
 			return []string{"ANTHROPIC_API_KEY"}, nil
 		}

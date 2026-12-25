@@ -108,7 +108,7 @@ func sayWhatASwitchLeaves(client *api.Client, oldProvider, provider string, vars
 		sayAnthropicKeyNeeded()
 	} else if needsKey && !hasKey {
 		sayAnthropicKeyNeeded()
-	} else if needsKey && isSwitch {
+	} else if needsKey && (isSwitch || writeErr != nil) {
 		say("warning", "ANTHROPIC_API_KEY in the worker env may be a LiteLLM proxy's key. If it is not your Anthropic key, set that first:")
 		say("note", "  "+setAnthropicKeyCommand)
 	}

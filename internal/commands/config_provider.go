@@ -666,7 +666,7 @@ func setupRetryCommand(cmd *cobra.Command) string {
 				parts = append(parts, "--"+name)
 			}
 			continue
-		case secret[name]:
+		case secret[name] && v != "":
 			v = "<" + name + ">"
 		case name == "api-url" || name == "proxy-url":
 			v = config.RedactURL(v) // a password in the URL is a secret too
@@ -867,8 +867,9 @@ switch removes the others from worker.env and names them:
 					worker, readErr = workerEnvBehindAPI(client)
 					held = holdBack(config.Provider(provider), workerVars, worker, readErr)
 				}
-				for _, err := range sendWorkerVars(client, workerVars, worker) {
+				for k, err := range sendWorkerVars(client, workerVars, worker) {
 					writeErr = err
+					say("warning", fmt.Sprintf("Could not set worker env %s: %v", k, err))
 				}
 			}
 			if isBedrock && dockerDir == "" {
