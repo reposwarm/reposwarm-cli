@@ -41,9 +41,14 @@ state="$HOME/../state/$service"
 case "$*" in
 ps*) echo "$OTHER_FOLDER" ;;
 compose*" ps --format json"*)
-	health=${HEALTH:-healthy}
+	health=healthy
+	if [ -f "$HOME/../health" ]; then # one line for each look, the last one stays
+		{ read -r health; rest=; while read -r line; do rest="$rest$line\\n"; done; } < "$HOME/../health"
+		[ -z "$rest" ] || printf "$rest" > "$HOME/../health"
+	fi
+	[ "$health" != error ] || exit 1
 	[ -z "$CRASHES" ] || health=
-	[ -f "$state" ] && read -r now < "$state" && echo "{\"Service\":\"$service\",\"State\":\"$now\",\"Health\":\"$health\"}"
+	[ -f "$state" ] && read -r now < "$state" && echo "{\"Service\":\"$service\",\"State\":\"$now\",\"Health\":\"$health\",\"Status\":\"${STATUS:-Up About a minute}\"}"
 	[ -z "$CRASHES" ] || echo exited > "$state" ;;
 compose*" ps "*) [ -f "$state" ] && read -r now < "$state" && [ "$now" != exited ] && echo "$now" ;;
 compose*" up "*)
@@ -52,6 +57,7 @@ compose*" up "*)
 	files=docker-compose.yml
 	[ ! -f docker-compose.override.yml ] || files=$files:docker-compose.override.yml
 	while read -r line; do case "$line" in COMPOSE_FILE=*) files=${line#*=} ;; esac; done < .env
+	[ -z "$COMPOSE_FILE" ] || files=$COMPOSE_FILE
 	case "$*" in *" -f "*) files=${*#* -f }; files=${files%% *} ;; esac
 	echo "$files" >> "$HOME/../files" ;;
 compose*" stop "*) for service; do [ -f "$HOME/../state/$service" ] && echo exited > "$HOME/../state/$service"; done ;;
@@ -177,30 +183,82 @@ func TestStartTakesTheComposeFilesOfARestart(t *testing.T) {
 	}
 }
 
+// COMPOSE_FILE in the shell is for a project of the user: its worker must not
+// take the place of ours.
+func TestStartDoesNotTakeTheComposeFileOfTheShell(t *testing.T) {
+	s := dockerInstall(t)
+	out := s.run("", []string{"COMPOSE_FILE=/mine.yml"}, "start", "worker")
+	data, _ := os.ReadFile(filepath.Join(s.home, "../files"))
+	if string(data) != "docker-compose.yml\n" || failedRun(out) || !strings.Contains(out, "COMPOSE_FILE") {
+		t.Errorf("files: %s; output:\n%s", data, out)
+	}
+}
+
+// The user's compose file can name another project. A restart uses that one; in
+// ours a start would add a second container.
+func TestStartAndStopWithAnotherProjectInTheOverride(t *testing.T) {
+	for _, command := range []string{"start", "stop"} {
+		for file, env := range map[string]string{"docker-compose.override.yml": "", "mine.yml": "COMPOSE_FILE=docker-compose.yml:mine.yml\n"} {
+			t.Run(command+" "+file, func(t *testing.T) {
+				s := dockerInstall(t)
+				s.write(".reposwarm", "temporal/.env", env)
+				s.write(".reposwarm", "temporal/"+file, "name: mine\nservices: {}\n")
+				out := s.run("", nil, command, "worker")
+				if !failedRun(out) || !strings.Contains(out, file) || strings.Contains(s.dockerLog(), " up ") {
+					t.Errorf("docker: %s\noutput:\n%s", s.dockerLog(), out)
+				}
+			})
+		}
+	}
+}
+
 // Our images look at their health only every 30 seconds.
-func TestStartOfAContainerWhoseHealthIsNotKnownYet(t *testing.T) {
-	for health, fails := range map[string]bool{"starting": false, "unhealthy": true} {
-		t.Run(health, func(t *testing.T) {
-			s := dockerInstall(t)
-			t.Setenv("HOME", s.home)
-			t.Setenv("PATH", s.path)
-			t.Setenv("HEALTH", health)
-			wait, longer := containerWait, containerStartingWait
-			containerWait, containerStartingWait = 1, 1
-			t.Cleanup(func() { containerWait, containerStartingWait = wait, longer })
+func TestStartWaitsForTheHealthOfAContainer(t *testing.T) {
+	const unknown = "does not know its health yet"
+	tests := []struct {
+		name, looks, status string
+		longer              int
+		fails               bool
+		says                string
+	}{
+		{"never known", "starting", "", 1, false, unknown},
+		{"healthy late", "starting\nstarting\nhealthy", "", 20, false, "worker started"},
+		{"one look fails", "starting\nerror\nhealthy", "", 20, false, "worker started"},
+		{"unhealthy", "starting\nunhealthy", "", 20, true, "timeout waiting"},
+		{"starts again and again", "starting", "Up 9 seconds", 1, true, "keeps restarting"},
+	}
+	for _, tt := range tests {
+		for _, flags := range [][]string{nil, {"--json"}} {
+			t.Run(tt.name+strings.Join(flags, ""), func(t *testing.T) {
+				s := dockerInstall(t)
+				s.write("..", "health", tt.looks+"\n")
+				t.Setenv("HOME", s.home)
+				t.Setenv("PATH", s.path)
+				t.Setenv("STATUS", tt.status)
+				wait, longer := containerWait, containerStartingWait
+				containerWait, containerStartingWait = 1, tt.longer
+				t.Cleanup(func() { containerWait, containerStartingWait = wait, longer })
 
-			out, err := runCmd(t, "start", "worker")
+				out, err := runCmd(t, append([]string{"start", "worker"}, flags...)...)
 
-			if (err != nil) != fails || strings.Contains(out, "worker started") == fails || strings.Contains(out, "does not know its health yet") == fails {
-				t.Errorf("err = %v; output:\n%s", err, out)
-			}
-		})
+				says := tt.says
+				if flags != nil && says == "worker started" {
+					says = `"started"`
+				}
+				if err != nil {
+					out += err.Error()
+				}
+				if (err != nil) != tt.fails || !strings.Contains(out, says) || (says != unknown && strings.Contains(out, unknown)) {
+					t.Errorf("err = %v; output:\n%s", err, out)
+				}
+			})
+		}
 	}
 }
 
 // "Not running" is said of this machine only.
 func TestStopNamesTheAPIOnAnotherMachine(t *testing.T) {
-	for url, named := range map[string]bool{"http://build.example:3000/v1": true, "http://localhost:3000/v1": false, "http://127.0.0.1:3000/v1": false, "http://[::1]:3000/v1": false} {
+	for url, named := range map[string]bool{"http://build.example:3000/v1": true, "http://localhost:3000/v1": false, "http://127.0.0.1:3000/v1": false, "http://[::1]:3000/v1": false, "http://0.0.0.0:3000/v1": false, "http://LOCALHOST:3000/v1": false} {
 		for _, flags := range [][]string{nil, {"--json"}} {
 			t.Run(fmt.Sprint(url, flags), func(t *testing.T) {
 				s := dockerInstall(t)
