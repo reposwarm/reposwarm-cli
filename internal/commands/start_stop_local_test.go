@@ -241,6 +241,9 @@ func TestStopLetsTheWorkerFinishItsWork(t *testing.T) {
 			s := sourceInstall(t)
 			cmd := s.program(".reposwarm/worker", "sh -c 'sleep 12; echo done > ../../finished' & work=$!\ntrap 'wait $work; exit' TERM; "+runs)
 			s.write(".reposwarm/worker", "worker.pid", fmt.Sprint(cmd.Process.Pid))
+			// Each waits 12 seconds. Not before the start: a program that was just
+			// written does not start while another test starts one.
+			t.Parallel()
 
 			out := s.run("", nil, args...)
 
