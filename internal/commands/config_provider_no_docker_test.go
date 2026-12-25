@@ -141,6 +141,7 @@ func TestNoAnthropicKeyNextToAProxyURL(t *testing.T) {
 		{"provider set", proxyThenAnthropic, setProvider("anthropic"), "", "sk-ant-saved"},
 		{"no Anthropic key, setup", noKey, setupProvider("anthropic"), "", "sk-ant-typed"},
 		{"no Anthropic key, provider set", noKey, setProvider("anthropic"), "", "sk-ant-typed"},
+		{"no Anthropic key and no switch", map[string]any{"provider": "anthropic"}, setupProvider("anthropic"), "", "sk-ant-typed"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

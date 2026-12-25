@@ -454,34 +454,27 @@ Examples:
 				isDocker := cfgErr2 == nil && isLocalInstall(cfg2) && getComposeDir(cfg2) != ""
 				var writeErr error
 				if !isDocker {
-					var proxyErr error // the proxy's key and URL go together or not at all
 					if removeKey {
-						if proxyErr = removeWorkerKey(client); proxyErr != nil {
+						if proxyErr := removeWorkerKey(client); proxyErr != nil {
 							writeErr = proxyErr
 							syncErrs = append(syncErrs, "ANTHROPIC_API_KEY: "+proxyErr.Error())
+							delete(workerVars, "ANTHROPIC_BASE_URL") // go together with the key or not at all
+							delete(workerVars, "ANTHROPIC_API_KEY")
+						} else {
+							delete(keys.worker, "ANTHROPIC_API_KEY")
 						}
 					}
-					for _, k := range sendOrder(workerVars) {
-						if proxyErr != nil && (k == "ANTHROPIC_BASE_URL" || k == "ANTHROPIC_API_KEY") {
-							continue
-						}
-						body := map[string]string{"value": workerVars[k]}
-						var resp any
-						if err := client.Put(ctx(), "/workers/worker-1/env/"+api.PathSegment(k), body, &resp); err != nil {
-							writeErr = err
-							if k == "ANTHROPIC_BASE_URL" {
-								proxyErr = err
-							}
-							syncErrs = append(syncErrs, fmt.Sprintf("%s: %v", k, err))
-							if !flagJSON {
-								output.F.Warning(fmt.Sprintf("Could not set worker env %s: %v", k, err))
-							}
+					for k, err := range sendWorkerVars(client, workerVars, keys.worker) {
+						writeErr = err
+						syncErrs = append(syncErrs, fmt.Sprintf("%s: %v", k, err))
+						if !flagJSON {
+							output.F.Warning(fmt.Sprintf("Could not set worker env %s: %v", k, err))
 						}
 					}
 					dropOldAuth(writeErr)
 				}
 				if !isDocker {
-					sayWhatASwitchLeaves(client, string(oldProvider), provider, workerVars, writeErr)
+					sayWhatASwitchLeaves(client, string(oldProvider), provider, workerVars, writeErr, keys.told)
 				}
 
 				// Run inference health check after worker has restarted
@@ -571,7 +564,7 @@ Examples:
 			}
 
 			if clientErr != nil && !(cfgErr == nil && isLocalInstall(cfgLocal) && getComposeDir(cfgLocal) != "") {
-				sayWhatASwitchLeaves(nil, string(oldProvider), provider, workerVars, clientErr)
+				sayWhatASwitchLeaves(nil, string(oldProvider), provider, workerVars, clientErr, false)
 			}
 
 			syncErr := error(nil)
@@ -866,13 +859,16 @@ switch removes the others from worker.env and names them:
 			var client *api.Client
 			client, clientErr = getClient()
 			writeErr := clientErr
+			held := false
 			if clientErr == nil {
-				for k, v := range workerVars {
-					body := map[string]string{"value": v}
-					var resp any
-					if err := client.Put(ctx(), "/workers/worker-1/env/"+api.PathSegment(k), body, &resp); err != nil {
-						writeErr = err
-					}
+				var worker map[string]string
+				if dockerDir == "" && !isBedrock {
+					var readErr error
+					worker, readErr = workerEnvBehindAPI(client)
+					held = holdBack(config.Provider(provider), workerVars, worker, readErr)
+				}
+				for _, err := range sendWorkerVars(client, workerVars, worker) {
+					writeErr = err
 				}
 			}
 			if isBedrock && dockerDir == "" {
@@ -881,7 +877,7 @@ switch removes the others from worker.env and names them:
 			if clientErr == nil {
 
 				if !bootstrap.IsDockerInstall(installDir) {
-					sayWhatASwitchLeaves(client, string(oldProvider), provider, workerVars, writeErr)
+					sayWhatASwitchLeaves(client, string(oldProvider), provider, workerVars, writeErr, held)
 				}
 				// Run inference check if requested (non-Docker only)
 				if checkFlag {
@@ -932,7 +928,7 @@ switch removes the others from worker.env and names them:
 			}
 
 			if clientErr != nil && !bootstrap.IsDockerInstall(installDir) {
-				sayWhatASwitchLeaves(nil, string(oldProvider), provider, workerVars, clientErr)
+				sayWhatASwitchLeaves(nil, string(oldProvider), provider, workerVars, clientErr, false)
 			}
 
 			if flagJSON && !checkFlag {

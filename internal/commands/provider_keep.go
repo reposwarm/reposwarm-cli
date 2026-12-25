@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/reposwarm/reposwarm-cli/internal/api"
+	"github.com/reposwarm/reposwarm-cli/internal/bootstrap"
 	"github.com/reposwarm/reposwarm-cli/internal/config"
 )
 
@@ -81,6 +82,9 @@ type keySetup struct {
 	fromShell  bool   // the key given is shellKey
 	shellKey   string // ANTHROPIC_API_KEY of the shell, "" when it is the proxy's
 	composeDir string // "" without Docker: the worker env is behind the API
+
+	worker map[string]string // what the worker has, set by fitWorker
+	told   bool              // the output says already what to do with its key and URL
 }
 
 // apply puts the key and URL in pc. What was not given stays as it is saved.
@@ -134,19 +138,64 @@ func (k *keySetup) fitWorker(pc *config.ProviderConfig, vars map[string]string, 
 	if !isAnthropic && !k.keyGiven && pc.ProxyURL == "" {
 		delete(vars, "ANTHROPIC_API_KEY") // without a URL it would go to Anthropic
 	}
-	if !k.sameAsOld {
-		return false, nil // the saved values take the place of the old provider's
+	if !k.sameAsOld && k.composeDir != "" {
+		return false, nil // writeWorkerEnvForProvider names what it replaces
 	}
 	worker, readErr := k.readWorker(client)
+	k.worker = worker
 	switch {
+	case readErr != nil:
 	case isAnthropic:
-		k.fitAnthropic(*pc, vars, worker, readErr)
-		return false, nil
+		k.fitAnthropic(*pc, vars, worker)
 	case !k.keyGiven && !k.urlGiven:
-		return k.fitSavedProxy(*pc, vars, worker, readErr), nil
+		removeKey = k.fitSavedProxy(*pc, vars, worker)
+	default:
+		removeKey, err = k.fitGivenProxy(pc, vars, worker)
 	}
-	return k.fitGivenProxy(pc, vars, worker, readErr)
+	if err != nil || k.composeDir != "" || client == nil {
+		return removeKey, err
+	}
+	if !removeKey && holdBack(k.provider, vars, worker, readErr) {
+		k.told = true
+	}
+	if _, sendsKey := vars["ANTHROPIC_API_KEY"]; !k.sameAsOld && sendsKey && worker["ANTHROPIC_API_KEY"] != "" {
+		say("note", "This replaces the ANTHROPIC_API_KEY that the worker has")
+	}
+	return removeKey, nil
 }
+
+// holdBack is the one rule for a worker behind the API: a key is sent only when
+// the URL next to it is known, and a proxy URL only when the key next to it is
+// known. Otherwise it takes both out of vars, the values to send, and says why
+// and how to go on.
+func holdBack(provider config.Provider, vars, worker map[string]string, readErr error) bool {
+	_, sendsKey := vars["ANTHROPIC_API_KEY"]
+	newURL, sendsURL := vars["ANTHROPIC_BASE_URL"]
+	url, key := unquoted(worker["ANTHROPIC_BASE_URL"]), unquoted(worker["ANTHROPIC_API_KEY"])
+	var why, remove string
+	switch {
+	case !sendsKey && !sendsURL:
+		return false
+	case readErr != nil:
+		why = fmt.Sprintf("Could not see which URL and key the worker has, so neither was sent: a key could go to the wrong place (%v). They are saved here. When the API works, send them, then restart the worker:", readErr)
+	case provider == config.ProviderAnthropic && isGateway(url):
+		why, remove = "The worker has a proxy URL in ANTHROPIC_BASE_URL, so the Anthropic key was saved but not sent: it would go there. To use Anthropic, remove the URL, send the key, then restart the worker:", "ANTHROPIC_BASE_URL"
+	case provider == config.ProviderLiteLLM && !sendsKey && key != "" && url != newURL:
+		why, remove = "The worker has an ANTHROPIC_API_KEY that is not known to be for this proxy, so the proxy URL was saved but not sent: that key would go there. To use the proxy, remove the key, send the URL, then restart the worker:", "ANTHROPIC_API_KEY"
+	default:
+		return false
+	}
+	delete(vars, "ANTHROPIC_API_KEY")
+	delete(vars, "ANTHROPIC_BASE_URL")
+	say("warning", why)
+	if remove != "" {
+		say("note", "  "+unsetCommand(remove))
+	}
+	say("note", "  reposwarm config provider set "+string(provider))
+	return true
+}
+
+func isGateway(url string) bool { return url != "" && !bootstrap.IsNoGateway(url) }
 
 func (k *keySetup) readWorker(client *api.Client) (map[string]string, error) {
 	switch {
@@ -159,26 +208,17 @@ func (k *keySetup) readWorker(client *api.Client) (map[string]string, error) {
 }
 
 // fitAnthropic: a key in the worker stays, unless it is the proxy's.
-func (k *keySetup) fitAnthropic(pc config.ProviderConfig, vars, worker map[string]string, readErr error) {
-	key, given := unquoted(worker["ANTHROPIC_API_KEY"]), k.keyGiven
-	hasURL := k.composeDir == "" && worker["ANTHROPIC_BASE_URL"] != "" // with Docker the URL goes when the key does
-	if !hasURL && (given || (readErr == nil && (key == "" || key == pc.ProxyKey))) {
+func (k *keySetup) fitAnthropic(pc config.ProviderConfig, vars, worker map[string]string) {
+	key := unquoted(worker["ANTHROPIC_API_KEY"])
+	if k.keyGiven || key == "" || key == pc.ProxyKey || (k.composeDir == "" && isGateway(unquoted(worker["ANTHROPIC_BASE_URL"]))) {
 		return
 	}
 	delete(vars, "ANTHROPIC_API_KEY")
-	switch {
-	case readErr != nil: // sayWhatASwitchLeaves tells
-	case hasURL && key != "" && !given:
-		sayUnknownKeyStays()
-	case hasURL && (given || k.savedAnthropicKey() != ""):
-		say("warning", "The worker has a proxy URL in ANTHROPIC_BASE_URL, so the Anthropic key was saved but not sent: it would go there. To use Anthropic, remove the URL, send the key, then restart the worker:")
-		say("note", "  "+unsetCommand("ANTHROPIC_BASE_URL"))
-		say("note", "  reposwarm config provider set anthropic")
-	case hasURL:
-		say("warning", "The worker has a proxy URL in ANTHROPIC_BASE_URL, and an Anthropic key would go there. Remove the URL first:")
-		say("note", "  "+unsetCommand("ANTHROPIC_BASE_URL"))
-	case worker["ANTHROPIC_BASE_URL"] != "": // writeWorkerEnvForProvider tells
-	case key != pc.APIKey && k.savedAnthropicKey() != "":
+	if k.composeDir != "" && worker["ANTHROPIC_BASE_URL"] != "" {
+		return // writeWorkerEnvForProvider tells
+	}
+	if key != pc.APIKey && k.savedAnthropicKey() != "" {
+		k.told = true
 		say("note", "The worker keeps its own ANTHROPIC_API_KEY, "+notTheSaved(isMasked(key))+". This sends the saved one:")
 		say("note", "  reposwarm config provider set anthropic")
 	}
@@ -186,24 +226,12 @@ func (k *keySetup) fitAnthropic(pc config.ProviderConfig, vars, worker map[strin
 
 // fitSavedProxy is for a set-up that names neither URL nor key: those of the
 // worker stay together, and one that has no URL gets the saved ones.
-func (k *keySetup) fitSavedProxy(pc config.ProviderConfig, vars, worker map[string]string, readErr error) (removeKey bool) {
+func (k *keySetup) fitSavedProxy(pc config.ProviderConfig, vars, worker map[string]string) (removeKey bool) {
 	const setSaved = "  reposwarm config provider set litellm"
 	url, key := unquoted(worker["ANTHROPIC_BASE_URL"]), unquoted(worker["ANTHROPIC_API_KEY"])
 	_, sendsKey := vars["ANTHROPIC_API_KEY"]
-	switch {
-	case readErr != nil:
-		delete(vars, "ANTHROPIC_API_KEY")
-		delete(vars, "ANTHROPIC_BASE_URL")
-		say("warning", fmt.Sprintf("Could not see which proxy URL and key the worker has, so none was sent: %v", readErr))
-		return false
-	case url == "" && key != "" && !sendsKey && pc.ProxyURL != "" && k.composeDir == "":
-		delete(vars, "ANTHROPIC_BASE_URL")
-		say("warning", "The worker has an ANTHROPIC_API_KEY and no proxy URL, so the saved URL was not sent: that key would go there. To use the proxy, remove the key, send the URL, then restart the worker:")
-		say("note", "  "+unsetCommand("ANTHROPIC_API_KEY"))
-		say("note", setSaved)
-		return false
-	case url == "":
-		return key != "" && sendsKey && k.composeDir == ""
+	if url == "" {
+		return k.sameAsOld && key != "" && sendsKey && k.composeDir == ""
 	}
 
 	if key != "" || url != pc.ProxyURL {
@@ -215,6 +243,7 @@ func (k *keySetup) fitSavedProxy(pc config.ProviderConfig, vars, worker map[stri
 	if pc.ProxyURL == "" || (url == pc.ProxyURL && (key == "" || key == pc.ProxyKey)) {
 		return false
 	}
+	k.told = true
 	say("note", "The worker keeps its own proxy URL and key, "+notTheSaved(isMasked(url) || (url == pc.ProxyURL && isMasked(key)))+". This sends the saved ones:")
 	if pc.ProxyKey == "" && k.composeDir == "" {
 		say("note", "  "+unsetCommand("ANTHROPIC_API_KEY")) // first: it must not go to the saved URL
@@ -224,15 +253,13 @@ func (k *keySetup) fitSavedProxy(pc config.ProviderConfig, vars, worker map[stri
 }
 
 // fitGivenProxy is for a set-up that names the URL, the key or both.
-func (k *keySetup) fitGivenProxy(pc *config.ProviderConfig, vars, worker map[string]string, readErr error) (removeKey bool, err error) {
+func (k *keySetup) fitGivenProxy(pc *config.ProviderConfig, vars, worker map[string]string) (removeKey bool, err error) {
 	url, key := unquoted(worker["ANTHROPIC_BASE_URL"]), unquoted(worker["ANTHROPIC_API_KEY"])
-	if !k.urlGiven && pc.ProxyURL != "" && url != "" && url != pc.ProxyURL && !isMasked(url) {
-		return false, fmt.Errorf("the worker uses the proxy URL %s, but the saved one is %s: say which one you mean with --proxy-url <url>. Nothing was changed",
+	if !k.urlGiven && pc.ProxyURL != "" && url != "" && url != pc.ProxyURL {
+		return false, fmt.Errorf("the worker uses the proxy URL %s, "+notTheSaved(isMasked(url))+", %s: say which one you mean with --proxy-url <url>. Nothing was changed",
 			config.RedactURL(url), config.RedactURL(pc.ProxyURL))
 	}
-	// The API hides a URL that holds a password.
-	hidden := isMasked(url) && strings.Contains(pc.ProxyURL, "@") && !k.changesURL(pc.ProxyURL)
-	sameURL := readErr == nil && (url == pc.ProxyURL || hidden)
+	sameURL := url == pc.ProxyURL
 	if !k.keyGiven && sameURL && key != "" {
 		delete(vars, "ANTHROPIC_API_KEY")
 		k.keepLine(vars, worker, "ANTHROPIC_API_KEY")
@@ -242,11 +269,17 @@ func (k *keySetup) fitGivenProxy(pc *config.ProviderConfig, vars, worker map[str
 		pc.ProxyKey = "" // the worker uses it with another URL
 		delete(vars, "ANTHROPIC_API_KEY")
 	}
-	if k.composeDir != "" {
-		return false, nil // a key that is not in vars leaves worker.env
+	if k.composeDir != "" || !k.sameAsOld {
+		return false, nil // with Docker a key that is not in vars leaves worker.env; a switch removes nothing
 	}
+	// The API hides a URL with a password. It can be the saved one, so a key
+	// next to it is not removed: holdBack asks.
 	_, replaced := vars["ANTHROPIC_API_KEY"]
-	return (key != "" || readErr != nil) && !(sameURL && replaced), nil
+	mayBeSame := isMasked(url) && strings.Contains(pc.ProxyURL, "@") && !k.changesURL(pc.ProxyURL)
+	if !replaced && !k.keyGiven && mayBeSame {
+		return false, nil
+	}
+	return key != "" && !(sameURL && replaced), nil
 }
 
 // keepLine is for Docker, where a key of LiteLLM that is not in vars leaves
@@ -297,6 +330,51 @@ func sendOrder(vars map[string]string) []string {
 		names = append([]string{"ANTHROPIC_BASE_URL"}, slices.Delete(names, i, i+1)...)
 	}
 	return names
+}
+
+// sendWorkerVars sends vars to the worker behind the API, which had the values
+// in worker. A key is not tried when its URL was refused, and a URL goes back
+// when its key was refused. It returns the errors by name.
+func sendWorkerVars(client *api.Client, vars, worker map[string]string) map[string]error {
+	refused := map[string]error{}
+	for _, name := range sendOrder(vars) {
+		if name == "ANTHROPIC_API_KEY" && refused["ANTHROPIC_BASE_URL"] != nil {
+			continue
+		}
+		err := putWorkerVar(client, name, vars[name])
+		if err != nil && name == "ANTHROPIC_API_KEY" {
+			err = putURLBack(client, vars, worker, err)
+		}
+		if err != nil {
+			refused[name] = err
+		}
+	}
+	return refused
+}
+
+func putWorkerVar(client *api.Client, name, value string) error {
+	var resp any
+	return client.Put(ctx(), "/workers/worker-1/env/"+api.PathSegment(name), map[string]string{"value": value}, &resp)
+}
+
+// putURLBack follows a refused key: the old key must not stay next to the new URL.
+func putURLBack(client *api.Client, vars, worker map[string]string, refused error) error {
+	newURL, sent := vars["ANTHROPIC_BASE_URL"]
+	oldURL := worker["ANTHROPIC_BASE_URL"]
+	if !sent || newURL == unquoted(oldURL) || worker["ANTHROPIC_API_KEY"] == "" {
+		return refused
+	}
+	err := errors.New("the API hides the old URL")
+	if oldURL == "" {
+		var resp any
+		err = client.Delete(ctx(), "/workers/worker-1/env/ANTHROPIC_BASE_URL", &resp)
+	} else if !isMasked(oldURL) {
+		err = putWorkerVar(client, "ANTHROPIC_BASE_URL", oldURL)
+	}
+	if err != nil {
+		return fmt.Errorf("%w; the old key is now next to the new URL (%v), so before a retry, run: %s", refused, err, unsetCommand("ANTHROPIC_API_KEY"))
+	}
+	return fmt.Errorf("%w; the URL is as it was, so the old key is not used with the new one", refused)
 }
 
 // removeWorkerKey removes the ANTHROPIC_API_KEY behind the API.

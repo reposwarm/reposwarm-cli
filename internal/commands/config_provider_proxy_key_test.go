@@ -243,8 +243,8 @@ func TestASwitchWithoutDockerDeletesNothing(t *testing.T) {
 		{"a proxy set by hand", map[string]any{"provider": "litellm"}, proxyEnv, setProvider("anthropic"), []string{setAnthropicKey, unset + "ANTHROPIC_BASE_URL"}},
 		{"litellm to bedrock", savedLiteLLM, proxyEnv, setProvider("bedrock"), []string{unset + "ANTHROPIC_API_KEY", unset + "ANTHROPIC_BASE_URL"}},
 		{"bedrock to anthropic", map[string]any{"provider": "bedrock", "apiKey": "sk-ant"}, aws, setProvider("anthropic"), []string{unset + "CLAUDE_CODE_USE_BEDROCK", unset + "AWS_ACCESS_KEY_ID"}},
-		{"no switch: the user's own gateway", map[string]any{"provider": "anthropic", "apiKey": "sk-ant-SAVEDKEY1234", "proxyUrl": "https://litellm.corp.com", "proxyKey": "sk-proxyPPPP9999"},
-			gateway, setProvider("anthropic", "--model", "opus"), nil},
+		{"no switch: a gateway in the worker", map[string]any{"provider": "anthropic", "apiKey": "sk-ant-SAVEDKEY1234", "proxyUrl": "https://litellm.corp.com", "proxyKey": "sk-proxyPPPP9999"},
+			gateway, setProvider("anthropic", "--model", "opus"), []string{unset + "ANTHROPIC_BASE_URL"}},
 		{"no switch: the Anthropic key is the saved proxy key too", map[string]any{"provider": "anthropic", "proxyKey": "sk-ant-REALKEY5678"},
 			map[string]string{"ANTHROPIC_API_KEY": "sk-ant-REALKEY5678"}, setProvider("anthropic", "--model", "opus"), nil},
 	}
@@ -299,17 +299,17 @@ func TestThePrintedCommandsFinishASwitchWithoutDocker(t *testing.T) {
 	}
 }
 
-// A key that did not arrive leaves the proxy's there: the URL must not go first.
-func TestASwitchWithARefusedKeyAsksForTheKeyFirst(t *testing.T) {
+// The saved key is not even tried while the worker has the proxy URL.
+func TestASwitchSendsTheKeyAfterTheURLIsGone(t *testing.T) {
 	saved := map[string]any{"provider": "litellm", "proxyUrl": "http://p", "proxyKey": "sk-proxy", "apiKey": "refused"}
 	fakeWorkerEnvAPI(t, saved, proxyEnv, false)
 	out, err := runCmd(t, setProvider("anthropic")...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, url := strings.Index(out, setAnthropicKey), strings.Index(out, "worker-env unset ANTHROPIC_BASE_URL")
-	if key < 0 || url < key {
-		t.Errorf("does not ask for the key before the URL goes:\n%s", out)
+	url, key := strings.Index(out, "worker-env unset ANTHROPIC_BASE_URL"), strings.Index(out, "config provider set anthropic")
+	if url < 0 || key < url {
+		t.Errorf("does not say to remove the URL before the key is sent:\n%s", out)
 	}
 }
 
