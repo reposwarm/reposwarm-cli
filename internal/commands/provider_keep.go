@@ -161,9 +161,7 @@ func (k *keySetup) fitWorker(pc *config.ProviderConfig, vars map[string]string, 
 	if !removeKey && holdBack(k.provider, vars, worker, readErr) {
 		k.told = true
 	}
-	if _, sendsKey := vars["ANTHROPIC_API_KEY"]; !k.sameAsOld && sendsKey && worker["ANTHROPIC_API_KEY"] != "" {
-		say("note", "This replaces the ANTHROPIC_API_KEY that the worker has")
-	}
+	sayReplaced(vars, k.worker)
 	return removeKey, nil
 }
 
@@ -196,6 +194,16 @@ func holdBack(provider config.Provider, vars, worker map[string]string, readErr 
 	}
 	say("note", "  reposwarm config provider set "+string(provider))
 	return true
+}
+
+// sayReplaced names the key and URL of the worker that vars, the values to send,
+// replace. Someone may have set them by hand.
+func sayReplaced(vars, worker map[string]string) {
+	for _, name := range []string{"ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY"} {
+		if value, sends := vars[name]; sends && worker[name] != "" && unquoted(worker[name]) != value {
+			say("note", "This replaces the "+name+" that the worker has")
+		}
+	}
 }
 
 // isGateway reports whether a base URL is somebody else's than Anthropic's.

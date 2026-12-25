@@ -866,6 +866,7 @@ switch removes the others from worker.env and names them:
 					var readErr error
 					worker, readErr = workerEnvBehindAPI(client)
 					held = holdBack(config.Provider(provider), workerVars, worker, readErr)
+					sayReplaced(workerVars, worker)
 				}
 				for k, err := range sendWorkerVars(client, workerVars, worker) {
 					writeErr = err
