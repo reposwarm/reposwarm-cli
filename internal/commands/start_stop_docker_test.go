@@ -34,19 +34,26 @@ case "$*" in
 *"$FAIL"*) [ -z "$FAIL" ] || { echo "docker says no" >&2; exit 1; } ;;
 esac
 case "$COMPOSE_PROJECT_NAME $*" in
-" "* | *" compose -p reposwarm -f docker-compose.yml "*) ;;
+" "* | *" compose -p reposwarm "*) ;;
 *" compose "*) exit 0 ;; # the project in the shell has no containers
 esac
 state="$HOME/../state/$service"
 case "$*" in
 ps*) echo "$OTHER_FOLDER" ;;
 compose*" ps --format json"*)
-	health=healthy
+	health=${HEALTH:-healthy}
 	[ -z "$CRASHES" ] || health=
 	[ -f "$state" ] && read -r now < "$state" && echo "{\"Service\":\"$service\",\"State\":\"$now\",\"Health\":\"$health\"}"
 	[ -z "$CRASHES" ] || echo exited > "$state" ;;
 compose*" ps "*) [ -f "$state" ] && read -r now < "$state" && [ "$now" != exited ] && echo "$now" ;;
-compose*" up "*) echo running > "$state" ;;
+compose*" up "*)
+	echo running > "$state"
+	# The files that compose takes: those of -f, else COMPOSE_FILE in .env, else the default two.
+	files=docker-compose.yml
+	[ ! -f docker-compose.override.yml ] || files=$files:docker-compose.override.yml
+	while read -r line; do case "$line" in COMPOSE_FILE=*) files=${line#*=} ;; esac; done < .env
+	case "$*" in *" -f "*) files=${*#* -f }; files=${files%% *} ;; esac
+	echo "$files" >> "$HOME/../files" ;;
 compose*" stop "*) for service; do [ -f "$HOME/../state/$service" ] && echo exited > "$HOME/../state/$service"; done ;;
 esac
 exit 0
@@ -141,6 +148,69 @@ func TestStartOfAContainerThatCrashesFails(t *testing.T) {
 	s := dockerInstall(t)
 	if out := s.run("", []string{"CRASHES=1"}, "start", "worker"); !failedRun(out) || !strings.Contains(out, "exited after starting") {
 		t.Errorf("output:\n%s", out)
+	}
+}
+
+// A start takes the same compose files as a restart: with others compose makes
+// the container, and those that it needs, again without the user's settings.
+func TestStartTakesTheComposeFilesOfARestart(t *testing.T) {
+	for want, write := range map[string]func(s *sandbox){
+		"docker-compose.yml:docker-compose.override.yml": func(s *sandbox) {
+			s.write(".reposwarm", "temporal/docker-compose.override.yml", "services: {}\n")
+		},
+		"docker-compose.yml:mine.yml": func(s *sandbox) {
+			s.write(".reposwarm", "temporal/.env", "API_PORT=3000\nCOMPOSE_FILE=docker-compose.yml:mine.yml\n")
+			s.write(".reposwarm", "temporal/mine.yml", "services: {}\n")
+		},
+	} {
+		for _, service := range []string{"api", "worker", "ui"} {
+			t.Run(service+" "+want, func(t *testing.T) {
+				s := dockerInstall(t)
+				write(s)
+				out := s.run("", nil, "start", service) + s.run("", nil, "restart", service, "--wait=false")
+				data, _ := os.ReadFile(filepath.Join(s.home, "../files"))
+				if got := string(data); got != want+"\n"+want+"\n" {
+					t.Errorf("start, then restart, took:\n%swant %s twice; output:\n%s", got, want, out)
+				}
+			})
+		}
+	}
+}
+
+// Our images look at their health only every 30 seconds.
+func TestStartOfAContainerWhoseHealthIsNotKnownYet(t *testing.T) {
+	for health, fails := range map[string]bool{"starting": false, "unhealthy": true} {
+		t.Run(health, func(t *testing.T) {
+			s := dockerInstall(t)
+			t.Setenv("HOME", s.home)
+			t.Setenv("PATH", s.path)
+			t.Setenv("HEALTH", health)
+			wait, longer := containerWait, containerStartingWait
+			containerWait, containerStartingWait = 1, 1
+			t.Cleanup(func() { containerWait, containerStartingWait = wait, longer })
+
+			out, err := runCmd(t, "start", "worker")
+
+			if (err != nil) != fails || strings.Contains(out, "worker started") == fails || strings.Contains(out, "does not know its health yet") == fails {
+				t.Errorf("err = %v; output:\n%s", err, out)
+			}
+		})
+	}
+}
+
+// "Not running" is said of this machine only.
+func TestStopNamesTheAPIOnAnotherMachine(t *testing.T) {
+	for url, named := range map[string]bool{"http://build.example:3000/v1": true, "http://localhost:3000/v1": false, "http://127.0.0.1:3000/v1": false, "http://[::1]:3000/v1": false} {
+		for _, flags := range [][]string{nil, {"--json"}} {
+			t.Run(fmt.Sprint(url, flags), func(t *testing.T) {
+				s := dockerInstall(t)
+				s.write(".reposwarm", "config.json", fmt.Sprintf(`{"apiUrl":%q,"apiToken":"x"}`, url))
+				out := s.run("", nil, append([]string{"stop", "worker"}, flags...)...)
+				if failedRun(out) || strings.Contains(out, "Only this machine was looked at, not build.example") != named {
+					t.Errorf("output:\n%s", out)
+				}
+			})
+		}
 	}
 }
 

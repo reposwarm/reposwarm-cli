@@ -521,6 +521,11 @@ Examples:
 	return cmd
 }
 
+// containerWait is how many seconds a started container gets to be healthy.
+// While docker does not know its health yet it gets containerStartingWait more:
+// our images look at it every 30 seconds. The tests shorten both.
+var containerWait, containerStartingWait = 30, 60
+
 // startLocal starts a service by spawning the process, or its container in a
 // Docker install. For the API it returns when the API answers.
 func startLocal(svc string, waitForContainer bool) error {
