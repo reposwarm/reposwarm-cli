@@ -31,3 +31,11 @@ func workerEnvBehindAPI(client *api.Client) (map[string]string, error) {
 func isMasked(value string) bool {
 	return value == "***" || (len(value) == 11 && value[4:7] == "...")
 }
+
+// hiddenForm is what the API shows instead of a key.
+func hiddenForm(value string) string {
+	if len(value) <= 8 {
+		return "***"
+	}
+	return value[:4] + "..." + value[len(value)-4:]
+}

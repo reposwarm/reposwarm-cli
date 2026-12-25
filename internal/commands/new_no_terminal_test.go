@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/reposwarm/reposwarm-cli/internal/bootstrap"
@@ -279,9 +280,9 @@ func TestNewLocalRestartsTheWorkerOnlyOnAYes(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Answers: ready, provider, restart, git. The wizard has its own
-			// reader, finds the input used up and takes its defaults.
-			_, out := freshNewLocal(t, "\ny\n"+tc.answer+"n\n", true, "")
+			// Answers: ready, provider, four times Enter in the wizard,
+			// restart, git.
+			_, out := freshNewLocal(t, "\ny\n"+"\n\n\n\n"+tc.answer+"n\n", true, "")
 			if !strings.Contains(out, "Restart worker to apply new settings?") {
 				t.Fatalf("the question was not asked:\n%s", out)
 			}
@@ -313,9 +314,11 @@ func freshNewLocal(t *testing.T, typed string, terminal bool, workerEnv string) 
 	for _, key := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE"} {
 		t.Setenv(key, "")
 	}
-	stdinFrom(t, typed)
 	if terminal {
 		atATerminal(t)
+		typeLineByLine(t, typed)
+	} else {
+		stdinFrom(t, typed)
 	}
 	dir = filepath.Join(t.TempDir(), "install")
 	if workerEnv != "" {
@@ -332,6 +335,29 @@ func freshNewLocal(t *testing.T, typed string, terminal bool, workerEnv string) 
 		t.Fatalf("new --local: %v\n%s", err, out)
 	}
 	return dir, out
+}
+
+// typeLineByLine makes each read of stdin give one line at most, as a terminal
+// does: the questions of one command do not share a reader, and one that reads
+// ahead takes the answers of the next.
+func typeLineByLine(t *testing.T, typed string) {
+	t.Helper()
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_DGRAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, w := os.NewFile(uintptr(fds[0]), "stdin"), os.NewFile(uintptr(fds[1]), "typed")
+	for _, line := range strings.SplitAfter(typed, "\n") {
+		if line == "" {
+			continue
+		}
+		if _, err := w.WriteString(line); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() { os.Stdin = old; r.Close(); w.Close() })
 }
 
 // stubDocker leaves a PATH with a docker that starts nothing and says all

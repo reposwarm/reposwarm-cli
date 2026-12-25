@@ -2,6 +2,7 @@ package commands
 
 import (
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
@@ -29,12 +30,18 @@ func holdsUnknownKey(env map[string]string) bool {
 func unquoted(value string) string { return strings.Trim(value, `"'`) }
 
 func sayUnknownKeyStays() {
-	say("warning", "The worker still uses the URL in ANTHROPIC_BASE_URL. The CLI cannot tell whether ANTHROPIC_API_KEY belongs to it or is your Anthropic key, so both stay. To use Anthropic, set your Anthropic key if it is not that one yet, remove the URL, then restart the worker:")
+	say("warning", "The worker still uses the URL in ANTHROPIC_BASE_URL. The CLI cannot tell whether ANTHROPIC_API_KEY belongs to it or is your Anthropic key, so both stay. To use Anthropic, remove the URL, set your Anthropic key if it is not that one yet, then restart the worker:")
+	say("note", "  "+unsetCommand("ANTHROPIC_BASE_URL"))
+	if os.Getenv("ANTHROPIC_API_KEY") != "" { // it would replace one that is not saved
+		say("note", "  "+giveAnthropicKeyCommand)
+		return
+	}
 	say("note", "  "+setAnthropicKeyCommand)
-	say("note", "  reposwarm config worker-env unset ANTHROPIC_BASE_URL")
 }
 
 const (
+	giveAnthropicKeyCommand = "reposwarm config provider setup --non-interactive --provider anthropic --api-key <your Anthropic key>"
+
 	setAnthropicKeyCommand = "reposwarm config worker-env set ANTHROPIC_API_KEY <your Anthropic key>"
 	clearProxyKeyCommand   = "reposwarm config set proxyKey ''"
 )
@@ -57,68 +64,66 @@ func sayAnthropicKeyNeeded() {
 // sayWhatASwitchLeaves follows a provider command without Docker, after vars were
 // sent. writeErr says that not all of them arrived; client is nil when there is
 // no API.
-// The API shows its values masked, so the CLI cannot tell whose a key is and
-// removes none: it names what the other providers left there, and the commands
-// that finish the switch.
-func sayWhatASwitchLeaves(client *api.Client, oldProvider, provider string, vars map[string]string, writeErr error) {
+// It names what the other providers left there, and the commands that finish the
+// switch. told says that the output did so already for the key and the URL, which
+// fitWorker decides on.
+func sayWhatASwitchLeaves(client *api.Client, oldProvider, provider string, vars map[string]string, writeErr error, told bool) {
 	isSwitch := oldProvider != provider
-	needsKey := provider == string(config.ProviderAnthropic) && (vars["ANTHROPIC_API_KEY"] == "" || writeErr != nil)
+	needsKey := !told && provider == string(config.ProviderAnthropic) && (vars["ANTHROPIC_API_KEY"] == "" || writeErr != nil)
 	if !isSwitch && !needsKey {
 		return
 	}
-	var env struct {
-		Entries []struct {
-			Key    string `json:"key"`
-			Source string `json:"source"`
-			Set    bool   `json:"set"`
-		} `json:"entries"`
-	}
+	var env map[string]string
 	err := writeErr
 	if client != nil {
-		err = client.Get(ctx(), "/workers/worker-1/env", &env)
+		env, err = workerEnvBehindAPI(client)
 	}
 	if err != nil {
 		if client != nil && isSwitch {
 			say("warning", fmt.Sprintf("Could not look for settings of %s that the worker still has: %v. When the API works, see what is there: reposwarm config worker-env list", oldProvider, err))
 		}
 		if needsKey {
-			say("warning", "The CLI cannot see whether the worker has an Anthropic key. If it has none, set one when the API works:")
+			say("warning", "The CLI cannot see whether the worker has an Anthropic key or a proxy URL. When the API works, remove such a URL, then set a key if there is none:")
+			say("note", "  "+unsetCommand("ANTHROPIC_BASE_URL"))
 			say("note", "  "+setAnthropicKeyCommand)
 		}
 		return
 	}
 	var left []string
-	hasKey, hasURL := false, false
-	for _, entry := range env.Entries {
-		if !entry.Set || entry.Source != ".env" { // the API cannot remove one of its own environment
-			continue
-		}
-		hasKey = hasKey || entry.Key == "ANTHROPIC_API_KEY"
-		hasURL = hasURL || entry.Key == "ANTHROPIC_BASE_URL"
-		if _, isNew := vars[entry.Key]; isNew {
+	hasKey, hasURL := env["ANTHROPIC_API_KEY"] != "", env["ANTHROPIC_BASE_URL"] != ""
+	urlFirst := needsKey && isGateway(unquoted(env["ANTHROPIC_BASE_URL"]))
+	for name := range env {
+		_, isNew := vars[name]
+		isPair := name == "ANTHROPIC_API_KEY" || name == "ANTHROPIC_BASE_URL"
+		if isNew || (told && isPair) || (urlFirst && name == "ANTHROPIC_BASE_URL") {
 			continue
 		}
 		for owner, keys := range providerExclusiveVars {
-			if owner != provider && slices.Contains(keys, entry.Key) {
-				left = append(left, entry.Key)
+			if owner != provider && slices.Contains(keys, name) {
+				left = append(left, name)
 			}
 		}
 	}
 	slices.Sort(left)
 
-	// The key first: the one that is there would go to Anthropic.
-	if needsKey && !hasKey {
+	if urlFirst && hasKey {
+		sayUnknownKeyStays()
+	} else if urlFirst {
+		say("warning", "The worker has a proxy URL in ANTHROPIC_BASE_URL, and an Anthropic key would go there. Remove the URL first:")
+		say("note", "  "+unsetCommand("ANTHROPIC_BASE_URL"))
 		sayAnthropicKeyNeeded()
-	} else if needsKey && isSwitch {
+	} else if needsKey && !hasKey {
+		sayAnthropicKeyNeeded()
+	} else if needsKey && (isSwitch || writeErr != nil) {
 		say("warning", "ANTHROPIC_API_KEY in the worker env may be a LiteLLM proxy's key. If it is not your Anthropic key, set that first:")
 		say("note", "  "+setAnthropicKeyCommand)
 	}
 	if !isSwitch {
 		return
 	}
-	if provider == string(config.ProviderLiteLLM) && !hasURL {
-		say("warning", "The CLI sees no LiteLLM URL in the worker env, and without one the proxy key can go to Anthropic. Set the URL first:")
-		say("note", "  reposwarm config worker-env set ANTHROPIC_BASE_URL <proxy URL>")
+	if !told && provider == string(config.ProviderLiteLLM) && !hasURL {
+		say("warning", "The CLI sees no LiteLLM URL in the worker env, and without one a key there can go to Anthropic. Give the URL first:")
+		say("note", "  reposwarm config provider setup --non-interactive --provider litellm --proxy-url <url> --proxy-key <key>")
 		if len(left) > 0 {
 			say("note", "Until then keep what the worker still has: "+strings.Join(left, ", ")+". After that, remove it with 'worker-env unset' and restart the worker")
 		}
