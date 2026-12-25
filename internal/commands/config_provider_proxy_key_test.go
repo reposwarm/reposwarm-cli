@@ -496,7 +496,7 @@ func TestALiteLLMWithoutAURLKeepsBedrock(t *testing.T) {
 		}
 		return out
 	}
-	const setURL = "reposwarm config worker-env set ANTHROPIC_BASE_URL"
+	const setURL = "--provider litellm --proxy-url <url>"
 	run(setProvider("bedrock")...)
 	run("config", "set", "proxyUrl", "") // a set-up would send the saved one
 	if out := run(setupProvider("litellm", "--proxy-key", newKey)...); !strings.Contains(out, setURL) {

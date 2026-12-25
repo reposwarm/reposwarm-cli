@@ -116,8 +116,8 @@ func sayWhatASwitchLeaves(client *api.Client, oldProvider, provider string, vars
 		return
 	}
 	if !told && provider == string(config.ProviderLiteLLM) && !hasURL {
-		say("warning", "The CLI sees no LiteLLM URL in the worker env, and without one the proxy key can go to Anthropic. Set the URL first:")
-		say("note", "  reposwarm config worker-env set ANTHROPIC_BASE_URL <proxy URL>")
+		say("warning", "The CLI sees no LiteLLM URL in the worker env, and without one a key there can go to Anthropic. Give the URL first:")
+		say("note", "  reposwarm config provider setup --non-interactive --provider litellm --proxy-url <url> --proxy-key <key>")
 		if len(left) > 0 {
 			say("note", "Until then keep what the worker still has: "+strings.Join(left, ", ")+". After that, remove it with 'worker-env unset' and restart the worker")
 		}

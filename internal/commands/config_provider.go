@@ -361,7 +361,6 @@ Examples:
 			inferenceOK := false
 			workerRestarted := false
 			var syncErrs []string // worker env values that were not written
-			keyRefused := false   // the worker may have the old key with the new URL
 
 			cfgLocal, cfgErr := config.Load()
 			dockerDir := "" // stays empty without Docker
@@ -377,8 +376,7 @@ Examples:
 			if clientErr != nil {
 				client = nil
 			}
-			removeKey, err := keys.fitWorker(&cfg.ProviderConfig, workerVars, client)
-			if err != nil {
+			if err := keys.fitWorker(&cfg.ProviderConfig, workerVars, client); err != nil {
 				return err
 			}
 			if !pin {
@@ -455,19 +453,8 @@ Examples:
 				isDocker := cfgErr2 == nil && isLocalInstall(cfg2) && getComposeDir(cfg2) != ""
 				var writeErr error
 				if !isDocker {
-					if removeKey {
-						if proxyErr := removeWorkerKey(client); proxyErr != nil {
-							writeErr = proxyErr
-							syncErrs = append(syncErrs, "ANTHROPIC_API_KEY: "+proxyErr.Error())
-							delete(workerVars, "ANTHROPIC_BASE_URL") // go together with the key or not at all
-							delete(workerVars, "ANTHROPIC_API_KEY")
-						} else {
-							delete(keys.worker, "ANTHROPIC_API_KEY")
-						}
-					}
-					for k, err := range sendWorkerVars(client, workerVars, keys.worker) {
+					for k, err := range keys.sendWorkerVars(client, workerVars) {
 						writeErr = err
-						keyRefused = keyRefused || k == "ANTHROPIC_API_KEY"
 						syncErrs = append(syncErrs, fmt.Sprintf("%s: %v", k, err))
 						if !flagJSON {
 							output.F.Warning(fmt.Sprintf("Could not set worker env %s: %v", k, err))
@@ -490,7 +477,7 @@ Examples:
 						fmt.Println()
 						output.F.Info("Inference check skipped (Docker install — use 'reposwarm preflight' to verify)")
 					}
-				} else if keyRefused || keys.held {
+				} else if keys.unchecked {
 					say("note", noInferenceCheck)
 				} else {
 				// Give the worker a moment to fully initialize with new env
@@ -652,7 +639,7 @@ Examples:
 	return cmd
 }
 
-const noInferenceCheck = "Inference check skipped: the worker did not get the new key and URL"
+const noInferenceCheck = "Inference check skipped: it could show a key to the wrong company or proxy"
 
 // setupRetryCommand repeats 'config provider setup' with the flags the user
 // passed. Secret values are replaced by a placeholder, never printed.
@@ -869,21 +856,22 @@ switch removes the others from worker.env and names them:
 			var client *api.Client
 			client, clientErr = getClient()
 			writeErr := clientErr
-			held, keyRefused := false, false
+			keys := keySetup{provider: config.Provider(provider), sameAsOld: config.Provider(provider) == oldProvider, saved: cfg.ProviderConfig, composeDir: dockerDir}
 			if clientErr == nil {
-				var worker map[string]string
-				if dockerDir == "" && !isBedrock {
-					var readErr error
-					worker, readErr = workerEnvBehindAPI(client)
-					held = holdBack(cfg.ProviderConfig, workerVars, worker, readErr)
-					sayReplaced(workerVars, worker)
+				if dockerDir == "" {
+					// This command gives what is saved
+					keys.urlGiven = workerVars["ANTHROPIC_BASE_URL"] != ""
+					keys.keyGiven = workerVars["ANTHROPIC_API_KEY"] != "" && (keys.urlGiven || keys.provider == config.ProviderAnthropic)
+					if err := keys.fitWorker(&cfg.ProviderConfig, workerVars, client); err != nil {
+						return err
+					}
+					keys.say(cfg.ProviderConfig)
 				}
-				for k, err := range sendWorkerVars(client, workerVars, worker) {
+				for k, err := range keys.sendWorkerVars(client, workerVars) {
 					writeErr = err
 					say("warning", fmt.Sprintf("Could not set worker env %s: %v", k, err))
-					keyRefused = keyRefused || k == "ANTHROPIC_API_KEY"
 				}
-				if (held || keyRefused) && checkFlag {
+				if keys.unchecked && checkFlag {
 					say("note", noInferenceCheck)
 					checkFlag = false
 				}
@@ -894,7 +882,7 @@ switch removes the others from worker.env and names them:
 			if clientErr == nil {
 
 				if !bootstrap.IsDockerInstall(installDir) {
-					sayWhatASwitchLeaves(client, string(oldProvider), provider, workerVars, writeErr, held)
+					sayWhatASwitchLeaves(client, string(oldProvider), provider, workerVars, writeErr, keys.told)
 				}
 				// Run inference check if requested (non-Docker only)
 				if checkFlag {

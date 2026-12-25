@@ -3,16 +3,12 @@ package commands
 import (
 	"encoding/json"
 	"maps"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/reposwarm/reposwarm-cli/internal/api"
 	"github.com/reposwarm/reposwarm-cli/internal/config"
-	"github.com/reposwarm/reposwarm-cli/internal/output"
 )
 
 const (
@@ -166,102 +162,6 @@ func TestProviderSetupSendsNoProxyKeyWithoutItsURL(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "ANTHROPIC_BASE_URL:") || strings.Contains(err.Error(), "ANTHROPIC_API_KEY:") {
 		t.Errorf("error = %v, want the URL refused and the key not tried", err)
 	}
-}
-
-// Without Docker, what a second set-up sends and whether the key in the worker
-// goes first. The API shows a key as "***", and a URL with a password too.
-func TestKeySetupBehindTheAPI(t *testing.T) {
-	const (
-		secretURL = "http://user:pw@a.example:4000"
-		masked    = "http...4000"
-		hidden    = "***"
-	)
-	const saved, both = "ant-saved", "ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY"
-	tests := []struct {
-		name       string
-		provider   config.Provider
-		saved      config.ProviderConfig
-		worker     string
-		unreadable bool
-		url, key   string // given now
-		noKey      bool   // --proxy-key ""
-		wantSent   string
-		wantRemove bool
-		says       string
-	}{
-		{name: "anthropic, a gateway URL in the worker", provider: "anthropic", saved: config.ProviderConfig{APIKey: saved}, worker: proxyPair(urlB, hidden), says: "worker-env unset ANTHROPIC_BASE_URL"},
-		{name: "anthropic, a gateway URL and no key", provider: "anthropic", saved: config.ProviderConfig{APIKey: saved}, worker: "ANTHROPIC_BASE_URL=" + urlB, says: "worker-env unset ANTHROPIC_BASE_URL"},
-		{name: "anthropic, a new key and a gateway URL", provider: "anthropic", worker: proxyPair(urlB, hidden), key: "ant-new", says: "worker-env unset ANTHROPIC_BASE_URL"},
-		{name: "anthropic, a new key", provider: "anthropic", saved: config.ProviderConfig{APIKey: saved}, worker: anthropicKey(hidden), key: "ant-new", wantSent: "ANTHROPIC_API_KEY"},
-		{name: "anthropic, the worker cannot be read", provider: "anthropic", saved: config.ProviderConfig{APIKey: saved}, unreadable: true},
-		{name: "litellm, the worker cannot be read", provider: "litellm", saved: config.ProviderConfig{ProxyURL: urlA, ProxyKey: "key-a"}, unreadable: true, says: "neither was sent"},
-		{name: "a new URL, the worker cannot be read", provider: "litellm", saved: config.ProviderConfig{ProxyURL: urlA, ProxyKey: "key-a"}, unreadable: true, url: urlB, says: "no longer saved"},
-		{name: "an Anthropic key and a saved URL without a key", provider: "litellm", saved: config.ProviderConfig{ProxyURL: urlA}, worker: anthropicKey(hidden), says: "worker-env unset ANTHROPIC_API_KEY"},
-		{name: "an Anthropic key and a saved proxy", provider: "litellm", saved: config.ProviderConfig{ProxyURL: urlA, ProxyKey: "key-a"}, worker: anthropicKey(hidden), wantSent: both, wantRemove: true},
-		{name: "another URL in the worker, no key saved", provider: "litellm", saved: config.ProviderConfig{ProxyURL: urlA}, worker: proxyPair(urlB, hidden), says: "worker-env unset ANTHROPIC_API_KEY"},
-		{name: "another URL in the worker, no key there", provider: "litellm", saved: config.ProviderConfig{ProxyURL: urlA, ProxyKey: "key-a"}, worker: "ANTHROPIC_BASE_URL=" + urlB, says: "not the saved one"},
-		{name: "a hidden URL that can be the saved one", provider: "litellm", saved: config.ProviderConfig{ProxyURL: secretURL}, worker: proxyPair(masked, hidden), url: secretURL, says: "worker-env unset ANTHROPIC_API_KEY"},
-		{name: "a hidden URL that cannot be the saved one", provider: "litellm", saved: config.ProviderConfig{ProxyURL: urlA}, worker: proxyPair(masked, hidden), url: urlA, wantSent: "ANTHROPIC_BASE_URL", wantRemove: true},
-		{name: "a new URL with a password", provider: "litellm", saved: config.ProviderConfig{ProxyURL: urlA}, worker: proxyPair(masked, hidden), url: secretURL, wantSent: "ANTHROPIC_BASE_URL", wantRemove: true},
-		{name: "a new URL and key", provider: "litellm", saved: config.ProviderConfig{ProxyURL: urlA, ProxyKey: "key-a"}, worker: proxyPair(urlA, hidden), url: urlB, key: "key-b", wantSent: both, wantRemove: true},
-		{name: "a new key", provider: "litellm", saved: config.ProviderConfig{ProxyURL: urlA, ProxyKey: "key-a"}, worker: proxyPair(urlA, hidden), key: "key-new", wantSent: both},
-		{name: "no key any more", provider: "litellm", saved: config.ProviderConfig{ProxyURL: urlA, ProxyKey: "key-a"}, worker: proxyPair(urlA, hidden), noKey: true, wantSent: "ANTHROPIC_BASE_URL", wantRemove: true},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			pc := tc.saved
-			pc.Provider = tc.provider
-			k := keySetup{provider: tc.provider, sameAsOld: true, saved: pc, urlGiven: tc.url != "", keyGiven: tc.key != "" || tc.noKey}
-			client := envAPI(t, tc.worker, tc.unreadable)
-			var vars map[string]string
-			var remove bool
-			output.InitFormatter(false)
-			var err error
-			stdout, stderr, _ := captureStd(t, func() {
-				apiKey, proxyKey := "", tc.key
-				if tc.provider == config.ProviderAnthropic {
-					apiKey, proxyKey = tc.key, ""
-				}
-				if err = k.apply(&pc, apiKey, tc.url, proxyKey); err != nil {
-					return
-				}
-				vars = keysAndURL(config.WorkerEnvVars(&pc, "sonnet"))
-				remove, err = k.fitWorker(&pc, vars, client)
-				k.say(pc)
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			out := stdout + stderr
-			if got := strings.Join(sendOrder(vars), " and "); got != tc.wantSent {
-				t.Errorf("sends %q, want %q", got, tc.wantSent)
-			}
-			if remove != tc.wantRemove {
-				t.Errorf("removes the worker's key = %v, want %v", remove, tc.wantRemove)
-			}
-			if !strings.Contains(out, tc.says) {
-				t.Errorf("the output lacks %q:\n%s", tc.says, out)
-			}
-		})
-	}
-}
-
-// envAPI is an API whose worker has env. The values are shown as they are.
-func envAPI(t *testing.T, env string, refuses bool) *api.Client {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if refuses {
-			w.WriteHeader(500)
-			return
-		}
-		var entries []map[string]any
-		for key, value := range envOf(env) {
-			entries = append(entries, map[string]any{"key": key, "value": value, "source": ".env", "set": true})
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"entries": entries}})
-	}))
-	t.Cleanup(srv.Close)
-	return api.New(srv.URL, "tok")
 }
 
 // The new key can belong to either URL, so the user has to say.

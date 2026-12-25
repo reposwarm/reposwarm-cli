@@ -377,26 +377,34 @@ func TestHandSetValuesBehindTheAPI(t *testing.T) {
 			t.Fatal(err)
 		}
 		a.want(t, out, proxyPair(urlA, "sk-proxy-a"))
-		if !strings.Contains(out, "replaces the ANTHROPIC_API_KEY") {
+		if !strings.Contains(out, "The old ANTHROPIC_API_KEY leaves the worker. It is not a saved one") {
 			t.Errorf("does not name the key:\n%s", out)
 		}
 	})
 }
 
 // A proxy URL with no key of its own would get the Anthropic key of the worker.
+// The saved one makes room; another one stays until the user removes it.
 func TestNoProxyURLNextToAnAnthropicKey(t *testing.T) {
-	a := startWorkerAPI(t, map[string]any{"provider": "anthropic", "apiKey": "sk-ant-saved"}, anthropicKey("sk-ant-saved"))
-	out, err := runCmd(t, setupProvider("litellm", "--proxy-url", urlA)...)
-	if err != nil {
-		t.Fatal(err)
+	for _, key := range []string{"sk-ant-saved", "sk-ant-hand"} {
+		a := startWorkerAPI(t, map[string]any{"provider": "anthropic", "apiKey": "sk-ant-saved"}, anthropicKey(key))
+		out, err := runCmd(t, setupProvider("litellm", "--proxy-url", urlA)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if key == "sk-ant-hand" {
+			a.want(t, out, anthropicKey(key))
+			runPrinted(t, out)
+		}
+		a.want(t, out, "ANTHROPIC_BASE_URL="+urlA+"\n")
+		if !strings.Contains(out, "ANTHROPIC_API_KEY") {
+			t.Errorf("does not name the key:\n%s", out)
+		}
 	}
-	a.want(t, out, anthropicKey("sk-ant-saved"))
-	runPrinted(t, out)
-	a.want(t, out, "ANTHROPIC_BASE_URL="+urlA+"\n")
 }
 
-// A key that is refused after its URL was taken: the URL goes back, so the old
-// key is not left next to it. The printed retry then makes the right pair.
+// The old key leaves before the URL changes, so a request that is refused leaves
+// no wrong pair. The printed retry then makes the right one.
 func TestARefusedProxyKeyLeavesNoWrongPair(t *testing.T) {
 	saved := map[string]any{"provider": "anthropic", "apiKey": "sk-ant-saved", "proxyUrl": urlA, "proxyKey": "sk-proxy-a"}
 	for _, before := range []string{anthropicKey("sk-ant-saved"), proxyPair(urlB, "sk-proxy-b")} {
@@ -415,9 +423,6 @@ func TestARefusedProxyKeyLeavesNoWrongPair(t *testing.T) {
 			if a.checkPair(); len(a.atWrong) > 0 {
 				t.Fatalf("keys at a wrong URL: %v\n%v", a.atWrong, err)
 			}
-			if retry == "" && !maps.Equal(keysAndURL(a.env), envOf(before)) {
-				t.Errorf("worker = %v, want it as it was", a.env)
-			}
 			_, retry, _ = strings.Cut(err.Error(), "Retry: reposwarm ")
 		}
 		a.refuse = nil
@@ -428,22 +433,29 @@ func TestARefusedProxyKeyLeavesNoWrongPair(t *testing.T) {
 		a.want(t, out, proxyPair(urlA, "sk-proxy-a"))
 	}
 
-	t.Run("the URL cannot go back", func(t *testing.T) {
+	t.Run("the old key cannot leave", func(t *testing.T) {
 		a := startWorkerAPI(t, saved, anthropicKey("sk-ant-saved"))
-		a.refuse = []string{"PUT ANTHROPIC_API_KEY", "DELETE"}
-		for _, args := range [][]string{setupProvider("litellm"), setProvider("litellm", "--check")} {
-			if _, _ = runCmd(t, args...); len(a.atWrong) > 0 {
-				t.Fatalf("%v: the inference check used %v", args, a.atWrong)
-			}
-			a.env = envOf(anthropicKey("sk-ant-saved"))
-		}
-		if _, err := runCmd(t, "config", "set", "provider", "anthropic"); err != nil {
-			t.Fatal(err)
-		}
+		a.refuse = []string{"DELETE"}
 		_, err := runCmd(t, setupProvider("litellm")...)
 		if err == nil || !strings.Contains(err.Error(), "before a retry, run: reposwarm config worker-env unset ANTHROPIC_API_KEY") {
 			t.Errorf("error = %v, want one that says how to remove the old key", err)
 		}
+		a.want(t, "", anthropicKey("sk-ant-saved"))
+	})
+	t.Run("the proxy URL cannot leave", func(t *testing.T) {
+		a := startWorkerAPI(t, map[string]any{"provider": "litellm", "apiKey": "sk-ant-saved", "proxyUrl": urlA, "proxyKey": "sk-proxy-a"}, proxyPair(urlA, "sk-proxy-a"))
+		a.refuse = []string{"DELETE ANTHROPIC_BASE_URL"}
+		_, err := runCmd(t, setupProvider("anthropic")...)
+		if err == nil || !strings.Contains(err.Error(), "no key was sent") || len(a.checked) > 0 {
+			t.Errorf("error = %v, checked %v; want one that says that no key was sent", err, a.checked)
+		}
+		a.want(t, "", "ANTHROPIC_BASE_URL="+urlA+"\n")
+		a.refuse = nil
+		_, retry, _ := strings.Cut(err.Error(), "Retry: reposwarm ")
+		if _, err := runCmd(t, strings.Fields(retry)...); err != nil {
+			t.Fatal(err)
+		}
+		a.want(t, "", anthropicKey("sk-ant-saved"))
 	})
 }
 
@@ -498,15 +510,15 @@ func TestTheRetryRepeatsThatThereIsNoKey(t *testing.T) {
 }
 
 // A key that only the shell has is not saved by 'provider set', so the printed
-// commands must not count on it.
+// commands must not count on it. The worker has a pair that is not saved.
 func TestProviderSetWithAKeyInTheShellCanBeFinishedElsewhere(t *testing.T) {
-	a := startWorkerAPI(t, map[string]any{"provider": "litellm", "proxyUrl": urlA, "proxyKey": "sk-proxy-a"}, proxyPair(urlA, "sk-proxy-a"))
+	a := startWorkerAPI(t, map[string]any{"provider": "litellm", "proxyUrl": urlA, "proxyKey": "sk-proxy-a"}, proxyPair(urlB, "sk-proxy-b"))
 	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-saved")
 	out, err := runCmd(t, setProvider("anthropic")...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.want(t, out, proxyPair(urlA, "sk-proxy-a"))
+	a.want(t, out, proxyPair(urlB, "sk-proxy-b"))
 	t.Setenv("ANTHROPIC_API_KEY", "")
 	runPrinted(t, out)
 	a.want(t, out, anthropicKey("sk-ant-typed"))
@@ -527,7 +539,7 @@ func TestProviderSetWithAKeyInTheShellCanBeFinishedElsewhere(t *testing.T) {
 func TestNoInferenceCheckWhenTheKeyWasHeldBack(t *testing.T) {
 	saved := map[string]any{"provider": "litellm", "apiKey": "sk-ant-saved", "proxyUrl": urlA, "proxyKey": "sk-proxy-a"}
 	for _, args := range [][]string{append(setupProvider("anthropic"), "--json"), setProvider("anthropic", "--check", "--json")} {
-		startWorkerAPI(t, saved, proxyPair(urlA, "sk-proxy-a"))
+		startWorkerAPI(t, saved, proxyPair(urlB, "sk-proxy-b"))
 		out, stderr, err := runCmdStderr(t, args...)
 		var result map[string]any
 		if err != nil || json.Unmarshal([]byte(out), &result) != nil {
