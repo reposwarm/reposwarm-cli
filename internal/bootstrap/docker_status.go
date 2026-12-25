@@ -212,6 +212,7 @@ func waitForHealth(installDir, service string, timeoutSec, startingSec int, comp
 		cmd := exec.Command("docker", ps...)
 		cmd.Dir = composeDir
 		out, err := cmd.Output()
+		status = ""
 		if err == nil { // a look that failed tells nothing new
 			starting = false
 		}
@@ -247,7 +248,7 @@ func waitForHealth(installDir, service string, timeoutSec, startingSec int, comp
 		time.Sleep(2 * time.Second)
 	}
 	if startingSec > 0 && starting && strings.Contains(status, "second") { // "Up 9 seconds": less than the wait
-		return false, fmt.Errorf("container %s keeps restarting (%s). See: reposwarm logs %s", service, status, service)
+		return false, fmt.Errorf("container %s restarted during the wait (%s). See: reposwarm logs %s", service, status, service)
 	}
 	return starting, fmt.Errorf("timeout waiting for %s to be healthy (%ds)", service, timeoutSec)
 }

@@ -235,7 +235,7 @@ func TestStartWaitsForTheHealthOfAContainer(t *testing.T) {
 		{"one look fails", "starting\nerror\nhealthy", "", 20, false, "worker started"},
 		{"unhealthy", "starting\nunhealthy", "", 20, true, "timeout waiting"},
 		{"starts again and again", "starting", "Up 9 seconds", 1, true, "restarted during the wait"},
-		{"an old look, then none", "starting\nerror", "Up 2 seconds", 1, false, unknown},
+		{"an old look, then none", "starting\nerror", "Up 2 seconds", 3, false, unknown},
 	}
 	for _, tt := range tests {
 		for _, flags := range [][]string{nil, {"--json"}} {

@@ -278,7 +278,7 @@ func LocalStop(installDir string, service string, cfg *Config) error {
 		if !isOurStack(installDir, cfg) {
 			return fmt.Errorf("no docker-compose.yml of RepoSwarm in %s; nothing was stopped", composeDir)
 		}
-		project, err := ownProject(composeDir)
+		project, err := containerProject(composeDir)
 		if err != nil {
 			return err
 		}
@@ -395,31 +395,22 @@ func containerState(composeDir, project, service string) (string, error) {
 	return "", nil
 }
 
-// containerProject is ownProject, and an error when a compose file of the user
-// names another project: restart and the install use that one.
+// containerProject is ownProject, and an error when a compose file of the user,
+// such as an override, names another project: restart and the install use that
+// one. What the shell names is for another project.
 func containerProject(composeDir string) (string, error) {
+	os.Unsetenv("COMPOSE_FILE")
+	os.Unsetenv("COMPOSE_PROJECT_NAME")
 	project, err := ownProject(composeDir)
 	if err != nil {
 		return "", err
 	}
-	files := []string{"docker-compose.override.yml", "docker-compose.override.yaml"}
-	if env, err := readEnvFile(filepath.Join(composeDir, ".env")); err == nil {
-		if env.get("COMPOSE_PROJECT_NAME") != "" {
-			return project, nil // it wins over the files
-		}
-		if named := env.get("COMPOSE_FILE"); named != "" {
-			files = strings.Split(named, ":")
-		}
+	config, err := DockerCombined(composeDir, "compose", "config") // asks no engine
+	if err != nil {
+		return project, nil // the next docker command says what is wrong
 	}
-	for _, name := range files {
-		path := name
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(composeDir, name)
-		}
-		data, _ := os.ReadFile(path)
-		if m := composeNameLine.FindSubmatch(data); m != nil && string(m[1]) != project {
-			return "", fmt.Errorf("%s names the Docker project %q, not %q, so nothing was started or stopped. Take the name out, or use docker compose in %s", name, m[1], project, composeDir)
-		}
+	if m := composeNameLine.FindSubmatch(config); m != nil && string(m[1]) != project {
+		return "", fmt.Errorf("the compose files in %s name the Docker project %q, not %q, so nothing was started or stopped. Take that name out of the added file, or use docker compose there", composeDir, m[1], project)
 	}
 	return project, nil
 }
@@ -428,6 +419,9 @@ func startContainer(installDir, service string, cfg *Config) error {
 	composeDir := filepath.Join(installDir, ComposeSubDir)
 	if _, _, err := ownServices(composeDir); err != nil {
 		return err
+	}
+	if os.Getenv("COMPOSE_FILE") != "" { // its services would take the place of ours
+		sayOnStderr("COMPOSE_FILE in the shell is not used. To use it for RepoSwarm, put it in " + filepath.Join(composeDir, ".env"))
 	}
 	project, err := containerProject(composeDir)
 	if err != nil {
@@ -456,12 +450,7 @@ func startContainer(installDir, service string, cfg *Config) error {
 	defer release()
 	// Without -f: compose must also take the user's docker-compose.override.yml, or
 	// COMPOSE_FILE in .env. With other files it makes the containers again that
-	// this one needs, without the user's settings. COMPOSE_FILE in the shell stays
-	// out: it is for another project, and its services would take the place of ours.
-	if os.Getenv("COMPOSE_FILE") != "" {
-		sayOnStderr("COMPOSE_FILE in the shell is not used. To use it for RepoSwarm, put it in " + filepath.Join(composeDir, ".env"))
-		os.Unsetenv("COMPOSE_FILE")
-	}
+	// this one needs, without the user's settings.
 	if out, err := DockerCombined(composeDir, "compose", "-p", project, "up", "-d", service); err != nil {
 		return fmt.Errorf("docker compose up failed: %w\n%s", err, string(out))
 	}
