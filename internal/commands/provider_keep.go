@@ -75,6 +75,7 @@ type keySetup struct {
 	saved      config.ProviderConfig // before this command
 	keyGiven   bool                  // the user gave a key now, or said that there is none
 	urlGiven   bool
+	onlySaved  bool   // the URL and key given are the saved ones: 'provider set'
 	fromShell  bool   // the key given is shellKey
 	shellKey   string // ANTHROPIC_API_KEY of the shell, "" when it is the proxy's
 	composeDir string // "" without Docker: the worker env is behind the API
@@ -124,7 +125,7 @@ func (k *keySetup) savedAnthropicKey() string {
 }
 
 func (k *keySetup) changesURL(proxyURL string) bool {
-	return k.urlGiven && proxyURL != k.saved.ProxyURL
+	return k.urlGiven && !sameAddress(proxyURL, k.saved.ProxyURL)
 }
 
 // say tells what the config has that this set-up did not use.

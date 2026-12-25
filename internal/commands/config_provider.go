@@ -639,7 +639,7 @@ Examples:
 	return cmd
 }
 
-const noInferenceCheck = "Inference check skipped: it could show a key to the wrong company or proxy"
+const noInferenceCheck = "Inference check skipped: the worker may not have the right key for its URL"
 
 // setupRetryCommand repeats 'config provider setup' with the flags the user
 // passed. Secret values are replaced by a placeholder, never printed.
@@ -831,6 +831,7 @@ switch removes the others from worker.env and names them:
 			// For Docker installs with --check, verify the written env file
 			// instead of hitting the (possibly crashed) worker container.
 			var clientErr error
+			checkSkipped := false
 			if checkFlag && bootstrap.IsDockerInstall(installDir) {
 				composeDir := filepath.Join(installDir, bootstrap.ComposeSubDir)
 				workerEnvPath := filepath.Join(composeDir, "worker.env")
@@ -856,7 +857,7 @@ switch removes the others from worker.env and names them:
 			var client *api.Client
 			client, clientErr = getClient()
 			writeErr := clientErr
-			keys := keySetup{provider: config.Provider(provider), sameAsOld: config.Provider(provider) == oldProvider, saved: cfg.ProviderConfig, composeDir: dockerDir}
+			keys := keySetup{provider: config.Provider(provider), sameAsOld: config.Provider(provider) == oldProvider, saved: cfg.ProviderConfig, onlySaved: true, composeDir: dockerDir}
 			if clientErr == nil {
 				if dockerDir == "" {
 					// This command gives what is saved
@@ -873,7 +874,7 @@ switch removes the others from worker.env and names them:
 				}
 				if keys.unchecked && checkFlag {
 					say("note", noInferenceCheck)
-					checkFlag = false
+					checkFlag, checkSkipped = false, true
 				}
 			}
 			if isBedrock && dockerDir == "" {
@@ -937,10 +938,14 @@ switch removes the others from worker.env and names them:
 			}
 
 			if flagJSON && !checkFlag {
-				return output.JSON(map[string]any{
+				result := map[string]any{
 					"provider": provider,
 					"model":    cfg.DefaultModel,
-				})
+				}
+				if checkSkipped {
+					result["inferenceCheck"] = false
+				}
+				return output.JSON(result)
 			}
 
 			if !flagJSON {

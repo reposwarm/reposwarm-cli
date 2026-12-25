@@ -378,7 +378,7 @@ func TestHandSetValuesBehindTheAPI(t *testing.T) {
 			t.Fatal(err)
 		}
 		a.want(t, out, proxyPair(urlA, "sk-proxy-a"))
-		if !strings.Contains(out, "The old ANTHROPIC_API_KEY leaves the worker. It is not a saved one") {
+		if !strings.Contains(out, "The old ANTHROPIC_API_KEY left the worker. It is not a saved one") {
 			t.Errorf("does not name the key:\n%s", out)
 		}
 	})
@@ -433,7 +433,7 @@ func TestASavedProxyKeyIsNotMovedToAnotherURL(t *testing.T) {
 			if got := loadTestConfig(t).ProviderConfig.ProxyKey; got != "sk-proxy-a" {
 				t.Errorf("saved proxy key = %q\n%s", got, out)
 			}
-			if !strings.Contains(out, "--proxy-url <url> --proxy-key <key>") || strings.Contains(out, "provider set") {
+			if !strings.Contains(out, "--proxy-url <url> --proxy-key <key>") || strings.Contains(out, "provider set litellm") {
 				t.Errorf("does not ask for the URL with its key:\n%s", out)
 			}
 		})

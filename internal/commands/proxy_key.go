@@ -57,10 +57,9 @@ func sayAnthropicKeyNeeded() {
 // sayWhatASwitchLeaves follows a provider command without Docker, after vars were
 // sent. writeErr says that not all of them arrived; client is nil when there is
 // no API.
-// The API shows its values masked, so the CLI cannot tell whose a key is and
-// removes none: it names what the other providers left there, and the commands
-// that finish the switch. told says that the output did so already for the key and
-// the URL.
+// It names what the other providers left there, and the commands that finish the
+// switch. told says that the output did so already for the key and the URL, which
+// fitWorker decides on.
 func sayWhatASwitchLeaves(client *api.Client, oldProvider, provider string, vars map[string]string, writeErr error, told bool) {
 	isSwitch := oldProvider != provider
 	needsKey := !told && provider == string(config.ProviderAnthropic) && (vars["ANTHROPIC_API_KEY"] == "" || writeErr != nil)
