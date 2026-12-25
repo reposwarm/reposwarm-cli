@@ -95,11 +95,17 @@ func LocalServiceStatus(installDir string, service string, cfg *Config) (*Servic
 	// A process in the service's folder can be ours although it looks younger
 	// than its .pid file (the clock was changed), and without a command ps
 	// failed. Nothing is stopped here: a start says that the service runs.
-	if p := FindService(installDir, service, cfg); p != nil && (p.Ours || p.args == "" || p.runsIn(installDir, service)) {
+	if p := FindService(installDir, service, cfg); p != nil && p.canBeOurs(installDir) {
 		status.Running = true
 		status.PID = p.pid
 	}
 	return status, nil
+}
+
+// canBeOurs tells whether the process in the .pid file can be the service,
+// although it is not sure. Without a command ps failed.
+func (p *ServiceProcess) canBeOurs(installDir string) bool {
+	return p.Ours || p.args == "" || p.runsIn(installDir, p.Service)
 }
 
 // DockerCombined runs one docker command in dir and returns its combined
@@ -242,16 +248,18 @@ func start(installDir string, service string, cfg *Config) error {
 	}
 }
 
-// noOtherWorker returns an error that names a worker on the host that is not in
-// the .pid file. The api and the ui have a port to tell.
-func noOtherWorker(installDir, service string, cfg *Config) error {
+// otherWorkers returns the workers on the host that are not in the .pid file.
+// The api and the ui have a port to tell.
+func otherWorkers(installDir, service string, cfg *Config) []process {
 	if service != "worker" {
 		return nil
 	}
-	for _, stray := range strays(installDir, service, cfg) {
-		if workerModule.MatchString(stray.args) {
-			return fmt.Errorf("the worker was not started, one runs already: %s. If it is yours to stop: kill %d", stray, stray.pid)
-		}
+	return slices.DeleteFunc(strays(installDir, service, cfg), func(p process) bool { return !workerModule.MatchString(p.args) })
+}
+
+func noOtherWorker(installDir, service string, cfg *Config) error {
+	for _, p := range otherWorkers(installDir, service, cfg) {
+		return fmt.Errorf("the worker was not started, one runs already: %s. If it is yours to stop: kill %d", p, p.pid)
 	}
 	return nil
 }
@@ -296,7 +304,10 @@ func LocalStop(installDir string, service string, cfg *Config) error {
 	if RunsInDocker(installDir, service, cfg) {
 		err := stopContainer(installDir, service)
 		// An earlier release could start the service on the host too.
-		left := Strays(installDir, service, cfg)
+		var left []string
+		for _, q := range otherWorkers(installDir, service, cfg) {
+			left = append(left, fmt.Sprintf("%s. If it is yours to stop: kill %d", q, q.pid))
+		}
 		if p != nil && p.Ours {
 			if stopErr := p.Stop(sayOnStderr); stopErr != nil {
 				left = append(left, stopErr.Error())
@@ -306,7 +317,7 @@ func LocalStop(installDir string, service string, cfg *Config) error {
 					err = nil // the one on the host did
 				}
 			}
-		} else if p != nil && p.runsIn(installDir, service) {
+		} else if p != nil && p.canBeOurs(installDir) {
 			left = append(left, p.LeftAlone())
 		}
 		if len(left) == 0 {
@@ -362,8 +373,9 @@ func RunsInDocker(installDir, service string, cfg *Config) bool {
 		return false
 	}
 	services, _, err := ownServices(filepath.Join(installDir, ComposeSubDir))
-	if err != nil { // start and stop report it, but a folder with the source can be all there is
-		return !isDir(filepath.Join(installDir, service))
+	if err != nil { // start and stop report it, unless the service surely runs from source
+		text, _ := os.ReadFile(filepath.Join(installDir, ComposeSubDir, "docker-compose.yml"))
+		return !isDir(filepath.Join(installDir, service)) || strings.Contains(string(text), "ghcr.io/reposwarm/"+service+":")
 	}
 	return slices.Contains(services, service)
 }
@@ -394,7 +406,7 @@ func startContainer(installDir, service string, cfg *Config) error {
 	}
 	if p := FindService(installDir, service, cfg); p != nil && p.Ours {
 		return fmt.Errorf("%s is already running (PID %d), not in Docker but from %s\n  Run: reposwarm stop %s, then reposwarm start %s", service, p.pid, filepath.Join(installDir, service), service, service)
-	} else if p != nil && p.runsIn(installDir, service) {
+	} else if p != nil && p.canBeOurs(installDir) {
 		return fmt.Errorf("%s was not started: %s", service, p.LeftAlone())
 	}
 	state, err := containerState(composeDir, project, service)
