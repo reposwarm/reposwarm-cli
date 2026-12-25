@@ -4,6 +4,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -293,6 +294,43 @@ func Save(cfg *Config) error {
 	}
 
 	path := filepath.Join(dir, "config.json")
+	return os.WriteFile(path, data, 0600)
+}
+
+// SaveConnection writes the API URL and token to the config file. Every other
+// value in the file stays as it is, also one this version does not know.
+func SaveConnection(apiURL, token string) error {
+	path, err := ConfigPath()
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		cfg := DefaultConfig()
+		cfg.APIUrl, cfg.APIToken = apiURL, token
+		return Save(cfg)
+	}
+	if err != nil {
+		return fmt.Errorf("reading config: %w", err)
+	}
+
+	values := map[string]json.RawMessage{}
+	if err := json.Unmarshal(data, &values); err != nil {
+		return fmt.Errorf("parsing config: %w", err)
+	}
+	if values == nil { // the file holds "null"
+		values = map[string]json.RawMessage{}
+	}
+	for key, value := range map[string]string{"apiUrl": apiURL, "apiToken": token} {
+		// LoadFile reads a key in any letter case.
+		maps.DeleteFunc(values, func(k string, _ json.RawMessage) bool { return strings.EqualFold(k, key) })
+		if values[key], err = json.Marshal(value); err != nil {
+			return fmt.Errorf("encoding config: %w", err)
+		}
+	}
+	if data, err = json.MarshalIndent(values, "", "  "); err != nil {
+		return fmt.Errorf("encoding config: %w", err)
+	}
 	return os.WriteFile(path, data, 0600)
 }
 
