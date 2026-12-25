@@ -452,6 +452,9 @@ func TestASetUpAgainBehindAnAPIThatHidesAll(t *testing.T) {
 	if got := loadTestConfig(t).ProviderConfig.ProxyKey; got != "sk-proxy-a" {
 		t.Errorf("saved proxy key = %q", got)
 	}
+	if strings.Contains(out, "nothing was sent") {
+		t.Errorf("takes the saved URL for another one:\n%s", out)
+	}
 }
 
 func TestASlashAtTheEndIsNoOtherURL(t *testing.T) {
@@ -488,6 +491,14 @@ func TestAKeyThatTheWorkerUsesWithTheProxyIsNoAnthropicKey(t *testing.T) {
 		if check(t, out, a.env); len(a.checked) > 0 {
 			t.Errorf("%v: checked %v", args, a.checked)
 		}
+		// The key is still in the shell, so only a saved one keeps it out.
+		runPrinted(t, out)
+		a.checked = nil
+		for _, again := range [][]string{args, setupProvider("anthropic", "--model", "opus")} {
+			if out, err := runCmd(t, again...); err != nil || a.env["ANTHROPIC_API_KEY"] != "sk-ant-typed" {
+				t.Errorf("%v after the printed commands: worker = %v (%v)\n%s", again, a.env, err, out)
+			}
+		}
 		if args[2] == "setup" {
 			path := dockerInstallWithEnv(t, saved, proxyPair(urlA, "sk-proxy-a2"))
 			t.Setenv("ANTHROPIC_API_KEY", "sk-proxy-a2")
@@ -496,6 +507,20 @@ func TestAKeyThatTheWorkerUsesWithTheProxyIsNoAnthropicKey(t *testing.T) {
 			}
 			check(t, out, readEnvLines(path))
 		}
+	}
+}
+
+// The same key with no URL is the Anthropic key.
+func TestAKeyInTheShellAndInTheWorkerIsSaved(t *testing.T) {
+	a := startWorkerAPI(t, map[string]any{"provider": "anthropic"}, anthropicKey("sk-ant-saved"))
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-saved")
+	out, err := runCmd(t, setupProvider("anthropic")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.want(t, out, anthropicKey("sk-ant-saved"))
+	if got := loadTestConfig(t).ProviderConfig.APIKey; got != "sk-ant-saved" || len(a.checked) != 1 {
+		t.Errorf("saved key %q, checked %v\n%s", got, a.checked, out)
 	}
 }
 
@@ -510,9 +535,15 @@ func TestTwoShortKeysAreNotTakenForOne(t *testing.T) {
 		t.Errorf("worker = %v, want no old key at the new URL", got)
 	}
 
+	a = startWorkerAPI(t, map[string]any{"provider": "litellm", "proxyUrl": urlA, "proxyKey": "sk-1234"}, proxyPair(urlA, "sk-1234"))
+	a.refuse = []string{"PUT ANTHROPIC_BASE_URL"}
+	if _, err := runCmd(t, setupProvider("litellm", "--proxy-url", urlA+"/")...); err == nil || a.env["ANTHROPIC_API_KEY"] != "sk-1234" {
+		t.Errorf("error = %v, worker = %v; want the key left at its URL", err, a.env)
+	}
+
 	a = startWorkerAPI(t, map[string]any{"provider": "litellm", "apiKey": "sk-ant-saved", "proxyUrl": urlA, "proxyKey": "sk-1234"}, proxyPair(urlA, "sk-9999"))
 	out, err := runCmd(t, setupProvider("litellm")...)
-	if err != nil || !strings.Contains(out, "ANTHROPIC_API_KEY") {
+	if err != nil || !strings.Contains(out, "cannot see whether it was the same") {
 		t.Errorf("does not name the key that it replaced (%v):\n%s", err, out)
 	}
 }
