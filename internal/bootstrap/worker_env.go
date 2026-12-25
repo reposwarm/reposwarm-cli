@@ -100,7 +100,8 @@ func notForShellsGateway(saved config.ProviderConfig, file map[string]string) []
 	case config.ProviderAnthropic:
 		elsewhere = saved.APIKey != "" && !isShellsKey(saved.APIKey)
 	case config.ProviderLiteLLM:
-		elsewhere = saved.ProxyURL != "" && saved.ProxyURL != shellURL
+		elsewhere = saved.ProxyURL != "" && saved.ProxyURL != shellURL ||
+			saved.ProxyURL == "" && saved.ProxyKey != "" && !isShellsKey(saved.ProxyKey)
 	case "": // an empty line with a key says: not a gateway
 		elsewhere = inFile && fileURL != shellURL && (fileURL != "" || file["ANTHROPIC_API_KEY"] != "")
 	}
@@ -250,16 +251,17 @@ func missingLogin(saved config.ProviderConfig, env []string) string {
 	case config.ProviderBedrock:
 		// Without a method, or with iam-role, the machine's role can give the login.
 		if saved.BedrockAuth != "" && saved.BedrockAuth != config.BedrockAuthIAMRole && !hasAWSLogin() {
-			what, command = "AWS login", "put the lines for "+string(saved.BedrockAuth)+" in worker/.env, or for the role of this machine: reposwarm config provider setup --non-interactive --provider bedrock --auth-method iam-role"
+			what, command = "AWS login", "put the lines for "+string(saved.BedrockAuth)+" in worker/.env. Or, for the role of this machine, run the next command: it deletes the AWS keys and the profile name saved for the worker, and the CLI keeps no copy. reposwarm config provider setup --non-interactive --provider bedrock --auth-method iam-role"
 		}
 	}
 	if what == "" {
 		return ""
 	}
-	if len(gatewayOf(saved.Provider, get)) > 0 {
-		command += ". A key in worker/.env is not used while the shell or the config names a gateway"
+	blocked := ""
+	if gateway := gatewayOf(saved.Provider, get); len(gateway) > 0 {
+		blocked = " A key in worker/.env is not used while the shell or the config names a gateway: " + showNames(gateway) + "."
 	}
-	return fmt.Sprintf("the worker would have no %s for %s, the provider in 'reposwarm config'. To set it: %s", what, saved.Provider, command)
+	return fmt.Sprintf("the worker would have no %s for %s, the provider in 'reposwarm config'.%s To set it: %s", what, saved.Provider, blocked, command)
 }
 
 // workerSettings are what the config gives the worker.

@@ -650,6 +650,34 @@ func TestStartGivesTheWorkerItsEnvFile(t *testing.T) {
 	}
 }
 
+// A Claude gateway in the shell is not for Bedrock: the worker still gets the
+// Bedrock login of worker/.env.
+func TestAClaudeGatewayInTheShellLeavesTheBedrockLoginAlone(t *testing.T) {
+	for _, command := range []string{"start", "restart"} {
+		t.Run(command, func(t *testing.T) {
+			s := sourceInstall(t)
+			s.write(".reposwarm", "config.json", `{"providerConfig":{"provider":"bedrock","bedrockAuth":"access-keys","awsRegion":"us-west-2"}}`)
+			s.write(".reposwarm/worker", "src/worker.py", "")
+			python := s.write(".reposwarm/worker", ".venv/bin/python", "#!/bin/sh\necho \"$AWS_ACCESS_KEY_ID $AWS_SECRET_ACCESS_KEY.\" > ../../got\n")
+			if err := os.Chmod(python, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			s.write(".reposwarm/worker", ".env", "AWS_ACCESS_KEY_ID=v-id\nAWS_SECRET_ACCESS_KEY=v-secret\nAWS_SESSION_TOKEN=\n")
+
+			out := s.run("", []string{"ANTHROPIC_BASE_URL=http://gateway.invalid", "ANTHROPIC_AUTH_TOKEN=v-token"}, command, "worker", "--local")
+
+			got := ""
+			for end := time.Now().Add(5 * time.Second); !strings.HasSuffix(got, ".\n") && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+				data, _ := os.ReadFile(filepath.Join(s.home, "got"))
+				got = string(data)
+			}
+			if got != "v-id v-secret.\n" || strings.Contains(out, "v-") {
+				t.Errorf("the worker got %q; output:\n%s", got, out)
+			}
+		})
+	}
+}
+
 // "Nothing was stopped" must be true for a restart of all, too.
 func TestRestartOfAllAtATakenPortStopsNothing(t *testing.T) {
 	for _, taken := range []string{"api", "ui", "the same port for both"} {

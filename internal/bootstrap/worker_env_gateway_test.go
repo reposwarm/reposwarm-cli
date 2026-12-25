@@ -61,6 +61,8 @@ func TestWhereEachKeyGoes(t *testing.T) {
 			[8]string{"config>proxy", "config>proxy", "config>proxy", "config>proxy", "config>proxy", "config>proxy", "config>proxy", "config>proxy"}},
 		{"litellm, only a URL", config.ProviderConfig{Provider: config.ProviderLiteLLM, ProxyURL: "v-proxy"}, anthropicKey, "shell",
 			[8]string{"shell>proxy", "shell>proxy", "shell>proxy", refused, "shell>proxy", refused, refused, "shell>proxy"}},
+		{"litellm, only a key", config.ProviderConfig{Provider: config.ProviderLiteLLM, ProxyKey: "v-config"}, anthropicKey, "config",
+			[8]string{refused, refused, refused, refused, refused, refused, refused, refused}},
 		{"litellm", litellm, anthropicKey, "file",
 			[8]string{refused, "file>filegw", refused, refused, refused, refused, refused, refused}},
 		{"litellm", litellm, anthropicKey, "shell",
@@ -136,6 +138,25 @@ func TestWhereEachKeyGoes(t *testing.T) {
 	}
 }
 
+// A key that the shell has too is for the gateway of the shell.
+func TestTheKeyOfTheShellsGatewayGoesThere(t *testing.T) {
+	for _, name := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
+		shell := map[string]string{"ANTHROPIC_BASE_URL": "v-shgw", name: "v-same"}
+		for place, saved := range map[string]config.ProviderConfig{
+			"config": {Provider: config.ProviderAnthropic, APIKey: "v-same"},
+			"file":   {},
+		} {
+			t.Run(name+" / "+place, func(t *testing.T) {
+				file := map[string]string{"file": "ANTHROPIC_API_KEY=v-same\n"}[place]
+				env, said, err := startEnv(t, saved, file, shell)
+				if err != nil || sent(env) != "same>shgw" {
+					t.Errorf("got %s, err = %v; said:\n%s", sent(env), err, said)
+				}
+			})
+		}
+	}
+}
+
 // sent shows which key the worker's Claude client sends, and where. The client
 // for Bedrock does not read ANTHROPIC_BASE_URL.
 func sent(env map[string]string) string {
@@ -147,4 +168,14 @@ func sent(env map[string]string) string {
 		to = direct
 	}
 	return strings.ReplaceAll(key+">"+to, "v-", "")
+}
+
+// The command for the role of the machine deletes the keys that the user has.
+func TestTheCommandThatDeletesKeysSaysSo(t *testing.T) {
+	saved := config.ProviderConfig{Provider: config.ProviderBedrock, BedrockAuth: config.BedrockAuthAccessKeys}
+	_, said, err := startEnv(t, saved, fileLogin, map[string]string{"ANTHROPIC_BEDROCK_BASE_URL": "v-gw"})
+	blocked, deletes, command := strings.Index(said, "ANTHROPIC_BEDROCK_BASE_URL"), strings.Index(said, "deletes the AWS keys"), strings.Index(said, "--auth-method iam-role")
+	if err == nil || blocked < 0 || deletes < blocked || command < deletes {
+		t.Errorf("err = %v; said:\n%s", err, said)
+	}
 }
