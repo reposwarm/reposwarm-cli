@@ -175,6 +175,13 @@ func TestAnAnthropicKeyGoesToAnthropicsOwnURL(t *testing.T) {
 			t.Errorf("%v: worker = %v (%v)\n%s", args, a.env, err, out)
 		}
 	}
+	const amazon = "ANTHROPIC_BASE_URL=https://bedrock-runtime.us-east-1.amazonaws.com\n"
+	a := startWorkerAPI(t, map[string]any{"provider": "bedrock"}, amazon)
+	out, err := runCmd(t, setupProvider("anthropic", "--api-key", "sk-ant-typed")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.want(t, out, amazon)
 }
 
 // The URL of a worker that cannot be read is unknown, so nothing goes next to it.
@@ -294,4 +301,54 @@ func TestARefusedProxyKeyLeavesNoWrongPair(t *testing.T) {
 			t.Errorf("error = %v, want one that says how to remove the old key", err)
 		}
 	})
+}
+
+// A refused key is told, also by the command that the output prints as the cure,
+// and neither the old proxy key nor the new URL is left where it does harm.
+func TestProviderSetTellsARefusedKey(t *testing.T) {
+	saved := map[string]any{"provider": "litellm", "apiKey": "sk-ant-saved", "proxyUrl": urlA, "proxyKey": "sk-proxy-a"}
+	t.Run("the API hides the old URL", func(t *testing.T) {
+		a := startWorkerAPI(t, saved, proxyPair(secretURL, "sk-proxy-c"))
+		a.refuse = []string{"PUT ANTHROPIC_API_KEY"}
+		out, err := runCmd(t, setProvider("litellm", "--check")...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.want(t, out, "ANTHROPIC_BASE_URL="+urlA+"\n")
+		if !strings.Contains(out, "Could not set worker env ANTHROPIC_API_KEY") {
+			t.Errorf("does not say that the key was refused:\n%s", out)
+		}
+	})
+	t.Run("anthropic, after the URL is gone", func(t *testing.T) {
+		saved := maps.Clone(saved)
+		saved["provider"] = "anthropic"
+		a := startWorkerAPI(t, saved, anthropicKey("sk-proxy-a"))
+		a.refuse = []string{"PUT ANTHROPIC_API_KEY"}
+		out, err := runCmd(t, setProvider("anthropic")...)
+		if err != nil || !strings.Contains(out, "may be a LiteLLM proxy's key") {
+			t.Errorf("does not say whose key is left (%v):\n%s", err, out)
+		}
+	})
+}
+
+// Anthropic's own address in the worker is no proxy that a switch has to keep.
+func TestASwitchToLiteLLMReplacesAnthropicsOwnURL(t *testing.T) {
+	saved := map[string]any{"provider": "anthropic", "apiKey": "sk-ant-saved", "proxyUrl": urlA, "proxyKey": "sk-proxy-a"}
+	for _, args := range [][]string{setupProvider("litellm"), setupProvider("litellm", "--proxy-key", "sk-proxy-a")} {
+		a := startWorkerAPI(t, saved, proxyPair("https://api.anthropic.com", "sk-ant-saved"))
+		out, err := runCmd(t, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.want(t, out, proxyPair(urlA, "sk-proxy-a"))
+	}
+}
+
+func TestTheRetryRepeatsThatThereIsNoKey(t *testing.T) {
+	a := startWorkerAPI(t, map[string]any{"provider": "litellm", "proxyUrl": urlA}, "")
+	a.refuse = []string{"PUT"}
+	_, err := runCmd(t, setupProvider("litellm", "--proxy-key", "")...)
+	if err == nil || !strings.Contains(err.Error(), "--proxy-key ''") {
+		t.Errorf("error = %v, want a retry with --proxy-key ''", err)
+	}
 }
