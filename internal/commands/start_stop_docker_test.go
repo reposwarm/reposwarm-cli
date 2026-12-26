@@ -222,7 +222,7 @@ func TestStartAndStopWithAnotherProjectInTheOverride(t *testing.T) {
 }
 
 // Our images look at their health only every 30 seconds.
-func TestStartWaitsForTheHealthOfAContainer(t *testing.T) {
+func TestStartAndRestartWaitForTheHealthOfAContainer(t *testing.T) {
 	const unknown = "does not know its health yet"
 	tests := []struct {
 		name, looks, status string
@@ -231,15 +231,15 @@ func TestStartWaitsForTheHealthOfAContainer(t *testing.T) {
 		says                string
 	}{
 		{"never known", "starting", "", 1, false, unknown},
-		{"healthy late", "starting\nstarting\nhealthy", "", 20, false, "worker started"},
-		{"one look fails", "starting\nerror\nhealthy", "", 20, false, "worker started"},
+		{"healthy late", "starting\nstarting\nhealthy", "", 20, false, ""},
+		{"one look fails", "starting\nerror\nhealthy", "", 20, false, ""},
 		{"unhealthy", "starting\nunhealthy", "", 20, true, "timeout waiting"},
 		{"starts again and again", "starting", "Up 9 seconds", 1, true, "restarted during the wait"},
 		{"an old look, then none", "starting\nerror", "Up 2 seconds", 3, false, unknown},
 	}
 	for _, tt := range tests {
-		for _, flags := range [][]string{nil, {"--json"}} {
-			t.Run(tt.name+strings.Join(flags, ""), func(t *testing.T) {
+		for _, args := range [][]string{{"start", "worker"}, {"start", "worker", "--json"}, {"restart", "worker", "--timeout", "1"}, {"restart", "worker", "--timeout", "1", "--json"}} {
+			t.Run(tt.name+" "+strings.Join(args, " "), func(t *testing.T) {
 				s := dockerInstall(t)
 				s.write("..", "health", tt.looks+"\n")
 				t.Setenv("HOME", s.home)
@@ -249,11 +249,11 @@ func TestStartWaitsForTheHealthOfAContainer(t *testing.T) {
 				containerWait, containerStartingWait = 1, tt.longer
 				t.Cleanup(func() { containerWait, containerStartingWait = wait, longer })
 
-				out, err := runCmd(t, append([]string{"start", "worker"}, flags...)...)
+				out, err := runCmd(t, args...)
 
 				says := tt.says
-				if flags != nil && says == "worker started" {
-					says = `"started"`
+				if says == "" {
+					says = args[0] + "ed"
 				}
 				if err != nil {
 					out += err.Error()
