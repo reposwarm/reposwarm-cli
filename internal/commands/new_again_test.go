@@ -257,6 +257,120 @@ func TestNewLocalAgainKeepsTheUsersOwnMount(t *testing.T) {
 	}
 }
 
+// composeWith puts another entry for the hub in docker-compose.yml.
+func composeWith(t *testing.T, dir, entry string) {
+	t.Helper()
+	path := filepath.Join(dir, "temporal", "docker-compose.yml")
+	compose, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine := regexp.MustCompile(`- .*:/data/arch-hub`).ReplaceAllLiteralString(string(compose), entry)
+	if err := os.WriteFile(path, []byte(mine), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// docker takes the last of two entries: "config arch-hub local" adds one next
+// to an entry that the user wrote another way.
+func TestNewLocalAgainTakesTheMountInUse(t *testing.T) {
+	dir, up := installedOnce(t)
+	composeWith(t, dir, "- /srv/old:/data/arch-hub:z")
+	if _, err := runCmd(t, "config", "arch-hub", "local", filepath.Join(filepath.Dir(dir), "hub")); err != nil {
+		t.Fatal(err)
+	}
+	up(false)
+	out, err := runCmd(t, "new", "--local", "--for-agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if compose := hubAndRegion(t, dir)["temporal/docker-compose.yml"]; strings.Contains(compose, "/srv/old") || !strings.Contains(compose, filepath.Dir(dir)+"/hub:/data/arch-hub") {
+		t.Errorf("docker-compose.yml:\n%s", compose)
+	}
+	if !strings.Contains(out, "results go to "+filepath.Join(filepath.Dir(dir), "hub")) {
+		t.Errorf("the output names another folder:\n%s", out)
+	}
+}
+
+// The set-up drops the user's lines in .env, so the folder is written out.
+func TestNewLocalAgainFillsInAVariableOfTheMount(t *testing.T) {
+	for _, entry := range []string{
+		"- ${HUBDIR}/x$$y:/data/arch-hub",
+		"- type: bind\n        source: ${HUBDIR}/x$$y\n        target: /data/arch-hub",
+	} {
+		t.Run(entry, func(t *testing.T) {
+			dir, up := installedOnce(t)
+			composeWith(t, dir, entry)
+			writeTree(t, dir, map[string]string{"temporal/.env": "API_BEARER_TOKEN=x\nHUBDIR=/srv/hub\n"})
+			up(false)
+			if _, err := runCmd(t, "new", "--local", "--for-agent"); err != nil {
+				t.Fatal(err)
+			}
+			if compose := hubAndRegion(t, dir)["temporal/docker-compose.yml"]; !strings.Contains(compose, "/srv/hub/x$$y") || strings.Contains(compose, "HUBDIR") {
+				t.Errorf("docker-compose.yml:\n%s", compose)
+			}
+		})
+	}
+}
+
+// Where the results are cannot be read, so nothing is written over.
+func TestNewLocalAgainStopsAtAMountItCannotRead(t *testing.T) {
+	for _, entry := range []string{"- ${NOT_SET}:/data/arch-hub", "- ${HUBDIR:?}:/data/arch-hub", "- [broken:/data/arch-hub"} {
+		t.Run(entry, func(t *testing.T) {
+			dir, up := installedOnce(t)
+			composeWith(t, dir, entry)
+			before := hubAndRegion(t, dir)
+			up(false)
+			_, err := runCmd(t, "new", "--local", "--for-agent")
+			if err == nil || !strings.Contains(err.Error(), "nothing was changed") {
+				t.Errorf("error = %v", err)
+			}
+			if after := hubAndRegion(t, dir); after["temporal/docker-compose.yml"] != before["temporal/docker-compose.yml"] {
+				t.Error("docker-compose.yml changed")
+			}
+		})
+	}
+}
+
+// The folder can be in the user's override, which docker merges.
+func TestNewLocalAgainSeesTheMountInAnOverride(t *testing.T) {
+	dir, up := installedOnce(t)
+	loseTheMount(t, dir)
+	writeTree(t, dir, map[string]string{"temporal/docker-compose.override.yml": "services:\n  worker:\n    volumes:\n      - /srv/hub:/data/arch-hub\n"})
+	before := hubAndRegion(t, dir)
+	up(false)
+	out, warnings, err := runCmdStderr(t, "new", "--local", "--for-agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out += warnings; strings.Contains(out, "config-data") || !strings.Contains(out, "results go to /srv/hub") {
+		t.Errorf("output:\n%s", out)
+	}
+	if after := hubAndRegion(t, dir); after["temporal/docker-compose.yml"] != before["temporal/docker-compose.yml"] {
+		t.Errorf("docker-compose.yml:\n%s", after["temporal/docker-compose.yml"])
+	}
+}
+
+// The set-up writes DYNAMODB_TABLE itself, so it is no line of the user.
+func TestNewLocalAgainMakesNoBackupForTheTable(t *testing.T) {
+	dir, up := installedOnce(t, []string{"config", "worker-env", "set", "DYNAMODB_TABLE", "mine"})
+	up(false)
+	if _, err := runCmd(t, "new", "--local", "--for-agent"); err != nil {
+		t.Fatal(err)
+	}
+	if backups, _ := filepath.Glob(filepath.Join(dir, "temporal", ".env.bak.*")); len(backups) > 0 {
+		t.Errorf("backups: %v", backups)
+	}
+}
+
+func TestNewLocalAgainHidesALoginInTheHubURL(t *testing.T) {
+	_, up := installedOnce(t, []string{"config", "arch-hub", "github", "--url", "https://u:s3cret@git.corp/o"})
+	up(false)
+	if out, err := runCmd(t, "new", "--local", "--for-agent"); err != nil || strings.Contains(out, "s3cret") || !strings.Contains(out, "git.corp/o/architecture-hub") {
+		t.Errorf("err = %v; output:\n%s", err, out)
+	}
+}
+
 // A volume of the user's own needs lines that the set-up does not write.
 func TestNewLocalAgainStopsAtAVolumeForTheHub(t *testing.T) {
 	dir, up := installedOnce(t)
