@@ -101,6 +101,7 @@ func stopOwnStack(composeDir string, printer Printer) (startAgain func() error) 
 	services, _ := compose("ps", "--services", "--status", "running", "--status", "restarting")
 	running := strings.Fields(services)
 	printer.Info("Stopping existing containers...")
+	defer SayWhySlow()()
 	if _, err := compose("stop"); err != nil {
 		printer.Warning("Existing containers did not stop") // their ports show up as taken
 	} else {
