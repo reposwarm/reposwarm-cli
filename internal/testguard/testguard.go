@@ -25,11 +25,10 @@ const refusal = "#!/bin/sh\necho \"tests do not run the real ${0##*/}\" >&2\nexi
 // Run is the TestMain of a package. The tests get an empty HOME, a PATH where
 // the refused programs fail, and a network that ends at this machine.
 func Run(m *testing.M) {
-	for _, arg := range os.Args {
-		if strings.HasPrefix(arg, "-test.run=^TestHelper") {
-			m.Run() // a program of another test, which set its environment
-			return
-		}
+	if os.Getenv("HELPER_SERVES") != "" || os.Getenv("RS_HELPER_ARGS") != "" {
+		StayLocal()
+		m.Run() // a program of another test, which set its environment
+		return
 	}
 	root, err := os.MkdirTemp("", "reposwarm-tests-")
 	if err != nil {
@@ -54,6 +53,11 @@ func isolate(root string) error {
 			return err
 		}
 	}
+	for _, line := range os.Environ() {
+		if name, _, _ := strings.Cut(line, "="); ofTheShell(name) {
+			os.Unsetenv(name)
+		}
+	}
 	// Some tests build the CLI. Go keeps its cache and modules under HOME.
 	for _, name := range []string{"GOCACHE", "GOMODCACHE", "GOPATH"} {
 		if out, err := exec.Command("go", "env", name).Output(); err == nil {
@@ -75,6 +79,16 @@ func isolate(root string) error {
 	os.Setenv("DOCKER_HOST", "unix://"+filepath.Join(root, "no-docker.sock"))
 	StayLocal()
 	return nil
+}
+
+// ofTheShell tells whether a setting can lead a test to a real API, repository,
+// account or Docker project. A test sets those that it needs.
+func ofTheShell(name string) bool {
+	if name == "REPOSWARM_TEST_BOTO3_PYTHON" {
+		return false
+	}
+	family, _, _ := strings.Cut(name, "_")
+	return name == "GITHUB_TOKEN" || slices.Contains([]string{"REPOSWARM", "ASKBOX", "GIT", "GH", "GITLAB", "AWS", "ANTHROPIC", "CLAUDE", "COMPOSE", "DOCKER"}, family)
 }
 
 // ourPorts are those of a RepoSwarm. One can run on this machine.
