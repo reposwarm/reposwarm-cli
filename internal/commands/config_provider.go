@@ -1335,6 +1335,7 @@ var providerExclusiveVars = map[string][]string{
 func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvider, oldProvider string, droppedPins map[string]string) error {
 	existing := readEnvLines(path)
 	removed := map[string]string{}
+	saved := savedProviderConfig() // before this command
 	changed := activeProvider != oldProvider || activeProvider != providerInFile(existing)
 	toAnthropic := activeProvider == string(config.ProviderAnthropic)
 	hadKey := unquoted(existing["ANTHROPIC_API_KEY"]) != ""
@@ -1354,8 +1355,9 @@ func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvid
 			for _, key := range exclusiveKeys {
 				value, ok := existing[key]
 				if newValue, inNew := vars[key]; inNew {
-					// A switch can replace a value the user set by hand
-					if changed && ok && value != newValue {
+					// This can replace a value the user set by hand
+					isPair := key == "ANTHROPIC_API_KEY" || key == "ANTHROPIC_BASE_URL"
+					if ok && value != newValue && (changed || (isPair && !isSavedPairValue(saved, value))) {
 						removed[key] = value
 					}
 				} else if ok && prov != activeProvider {
@@ -1388,7 +1390,7 @@ func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvid
 		}
 		return err
 	}
-	sayRemovedKeys(removed, activeProvider)
+	sayRemovedKeys(removed, activeProvider, activeProvider != oldProvider)
 	if toAnthropic && unquoted(existing["ANTHROPIC_API_KEY"]) == "" && !config.IsGateway(unquoted(existing["ANTHROPIC_BASE_URL"])) {
 		sayAnthropicKeyNeeded()
 	}
