@@ -320,7 +320,10 @@ func writeLocalStackFiles(temporalDir, bind string, cfg *Config, token string, g
 		awsDir = ""
 	}
 
-	hub, lost := localHub(temporalDir, workerEnv)
+	hub, lost, err := localHub(temporalDir, workerEnv)
+	if err != nil {
+		return err
+	}
 	if lost {
 		if err := os.MkdirAll(hub.source, 0755); err != nil {
 			return fmt.Errorf("creating the folder for the results: %w", err)

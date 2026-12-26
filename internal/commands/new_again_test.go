@@ -328,6 +328,18 @@ func TestNewLocalAgainStopsAtAMountItCannotRead(t *testing.T) {
 			if after := hubAndRegion(t, dir); after["temporal/docker-compose.yml"] != before["temporal/docker-compose.yml"] {
 				t.Error("docker-compose.yml changed")
 			}
+			if strings.Contains(entry, "[") {
+				return
+			}
+
+			// The way out that the error names.
+			if _, err := runCmd(t, "config", "arch-hub", "local", filepath.Join(t.TempDir(), "hub")); err != nil {
+				t.Fatal(err)
+			}
+			up(false)
+			if _, err := runCmd(t, "new", "--local", "--for-agent"); err != nil {
+				t.Errorf("after the way out: %v", err)
+			}
 		})
 	}
 }

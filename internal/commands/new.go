@@ -139,7 +139,7 @@ Examples:
 						} else if hasArchHub(dir) {
 							fmt.Println()
 							fmt.Println("## Arch-Hub Configuration")
-							fmt.Printf("OK: kept: %s\n", describeArchHub(dir))
+							fmt.Printf("OK: results go to %s\n", bootstrap.DescribeArchHub(dir))
 						} else {
 							localPath := setupDefaultLocalArchHub(dir)
 							fmt.Println()
@@ -237,7 +237,7 @@ Examples:
 				output.F.Section("Git & Architecture Hub")
 				fmt.Println()
 				if hasArchHub(dir) {
-					output.F.Info("Kept: results go to " + describeArchHub(dir))
+					output.F.Info("Results go to " + bootstrap.DescribeArchHub(dir))
 				} else {
 					output.F.Info("RepoSwarm saves investigation results to an architecture hub repo.")
 					output.F.Info("You'll need a GitHub token and a target repo.")
@@ -785,29 +785,13 @@ func sayBedrockRegion(cfg *config.Config, installDir string) {
 
 // hasArchHub tells whether the worker has a hub from an earlier set-up.
 func hasArchHub(installDir string) bool {
-	env, _ := bootstrap.ReadWorkerEnvFile(installDir)
-	return env["ARCH_HUB_MODE"] != "" || env["ARCH_HUB_BASE_URL"] != ""
-}
-
-// describeArchHub names the place of the results for a person.
-func describeArchHub(installDir string) string {
-	if folder := bootstrap.LocalHubFolder(installDir); folder != "" {
-		return folder
-	}
-	env, _ := bootstrap.ReadWorkerEnvFile(installDir)
-	if env["ARCH_HUB_MODE"] == "local" {
-		return env["ARCH_HUB_LOCAL_PATH"] + " in the worker"
-	}
-	if env["ARCH_HUB_BASE_URL"] == "" {
-		return "no place yet: ARCH_HUB_BASE_URL is not set"
-	}
-	return strings.TrimSuffix(env["ARCH_HUB_BASE_URL"], "/") + "/" + orDefault(env["ARCH_HUB_REPO_NAME"], "architecture-hub")
+	return bootstrap.DescribeArchHub(installDir) != ""
 }
 
 // useGitHub ends the local mode of an earlier set-up when the user names a git
 // hub: with it the worker would not look at the URL.
 func useGitHub(installDir string, env map[string]string) {
-	if env["ARCH_HUB_MODE"] == "local" {
+	if strings.Trim(env["ARCH_HUB_MODE"], `"'`) == "local" {
 		env["ARCH_HUB_MODE"] = "git"
 		_ = bootstrap.RemoveComposeWorkerMount(installDir, "/data/arch-hub")
 	}

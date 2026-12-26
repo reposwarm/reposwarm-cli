@@ -57,7 +57,7 @@ func isOurEnv(data []byte) bool {
 	for _, line := range strings.Split(string(data), "\n") {
 		key, _, _ := strings.Cut(strings.TrimSpace(line), "=")
 		switch key {
-		case "", "API_BEARER_TOKEN", "API_PORT", "UI_PORT", "AWS_REGION":
+		case "", "API_BEARER_TOKEN", "API_PORT", "UI_PORT", "AWS_REGION", "DYNAMODB_TABLE":
 		default:
 			return false
 		}
