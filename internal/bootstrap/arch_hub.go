@@ -24,7 +24,7 @@ var hubSetting = regexp.MustCompile(`^(ARCH_HUB|GITHUB|GITLAB|BITBUCKET|AZURE_DE
 
 // cutComment drops a comment after the value of a line in an env file.
 func cutComment(value string) string {
-	if openQuote(value) || strings.HasPrefix(value, `"`) || strings.HasPrefix(value, "'") {
+	if strings.HasPrefix(value, `"`) || strings.HasPrefix(value, "'") {
 		if end := strings.Index(value[1:], value[:1]); end >= 0 {
 			return value[:end+2]
 		}
@@ -83,6 +83,8 @@ var (
 	brokenMount = regexp.MustCompile(`(?m)^      - (/.+):` + archHubDir + `$`)
 )
 
+const otherPlace = "Name another place first: reposwarm config arch-hub local <path>, or reposwarm config arch-hub github --url <url>"
+
 // readHubMount finds the entry for target in a compose file. Its variables are
 // filled in: the set-up does not keep every line of .env.
 func readHubMount(compose []byte, target string, vars func(string) (string, bool)) (found hubMount, err error) {
@@ -90,6 +92,9 @@ func readHubMount(compose []byte, target string, vars func(string) (string, bool
 	if parseErr != nil {
 		for _, m := range brokenMount.FindAllStringSubmatch(string(compose), -1) {
 			found = hubMount{m[1], m[0] + "\n"}
+		}
+		if found.source == "" && strings.Contains(string(compose), target) {
+			return found, fmt.Errorf("the folder of your results is not known: %w. Repair that file first", parseErr)
 		}
 		return found, nil
 	}
@@ -108,7 +113,7 @@ func readHubMount(compose []byte, target string, vars func(string) (string, bool
 			source = from.Value
 		}
 		if notFilled != nil && strings.Contains(string(written), target) || path.Clean(to) == target && source == "" {
-			err = errors.New("the folder of your results in docker-compose.yml cannot be read")
+			err = errors.New("the folder of your results in docker-compose.yml cannot be read. " + otherPlace)
 			continue
 		}
 		if path.Clean(to) != target {
@@ -141,9 +146,8 @@ func fillIn(node *yaml.Node, vars func(string) (string, bool)) error {
 }
 
 // localHub returns where the worker of an install writes its results. workerEnv
-// comes from readPlainEnv. lost
-// means that they went to a volume of Docker: the settings name a local hub, but
-// docker-compose.yml has no folder for it.
+// comes from readPlainEnv. lost means that they went to a volume of Docker: the
+// settings name a local hub, but docker-compose.yml has no folder for it.
 func localHub(composeDir string, workerEnv *envFile) (mount hubMount, lost bool, err error) {
 	if workerEnv.get("ARCH_HUB_MODE") != "local" {
 		return hubMount{}, false, nil
@@ -153,7 +157,14 @@ func localHub(composeDir string, workerEnv *envFile) (mount hubMount, lost bool,
 	if err != nil {
 		return hubMount{}, false, err
 	}
-	vars := composeVars(dotEnv)
+	plain := composeVars(dotEnv)
+	vars := func(key string) (string, bool) {
+		value, set := plain(key)
+		if full, err := interpolate(value, plain); err == nil { // a value can hold a variable too
+			value = full
+		}
+		return value, set
+	}
 	for _, name := range []string{"docker-compose.override.yml", "docker-compose.override.yaml", "compose.override.yml", "compose.override.yaml"} {
 		if data, err := os.ReadFile(filepath.Join(composeDir, name)); err == nil {
 			// The set-up leaves this file, and docker merges it.
@@ -166,7 +177,7 @@ func localHub(composeDir string, workerEnv *envFile) (mount hubMount, lost bool,
 	if noFile == nil {
 		mount, err = readHubMount(compose, target, vars)
 		if err == nil && mount.isVolume() {
-			err = fmt.Errorf("docker-compose.yml keeps your results in the Docker volume %s, and the set-up does not write such a line", mount.source)
+			err = fmt.Errorf("docker-compose.yml keeps your results in the Docker volume %s, and the set-up does not write such a line. Copy what you need from it. %s", mount.source, otherPlace)
 		}
 	}
 	if err != nil || mount.source != "" || target != archHubDir { // a path of the user's own is not ours to mount
@@ -224,10 +235,10 @@ func checkArchHub(installDir string, replace bool) error {
 	}
 	mount, lost, err := localHub(composeDir, workerEnv)
 	if err == nil && replace && mount.isVolume() {
-		err = fmt.Errorf("your results are in the Docker volume %s, which a replace deletes", mount.source)
+		err = fmt.Errorf("your results are in the Docker volume %s, which a replace deletes. Copy what you need from it, then take its line out of the override file next to docker-compose.yml", mount.source)
 	}
 	if err != nil {
-		return fmt.Errorf("%w; nothing was changed. Name another place first: reposwarm config arch-hub local <path>, or reposwarm config arch-hub github --url <url>", err)
+		return fmt.Errorf("nothing was changed: %w", err)
 	}
 	if lost && replace {
 		return errors.New(`the worker has no folder for its results, so they can be in the Docker volume ` + lostHubVolume + `, which a replace deletes; nothing was changed.

@@ -778,7 +778,7 @@ func editWorkerMount(installDir, containerPath, line string) error {
 		return fmt.Errorf("reading docker-compose.yml: %w", err)
 	}
 	at := regexp.QuoteMeta(containerPath) + `/?`
-	isMount := regexp.MustCompile(`(?m)^ *- .+:` + at + `(:[^:/]*)?["']? *$|^ *(- )?target: *["']?` + at + `["']? *$`)
+	isMount := regexp.MustCompile(`(?m)^ *- .+:` + at + `(:[^:/]*)?["']? *\r?$|^ *(- )?target: *["']?` + at + `["']? *\r?$`)
 
 	lines := strings.Split(string(data), "\n")
 	var out []string
@@ -813,8 +813,12 @@ func editWorkerMount(installDir, containerPath, line string) error {
 			}
 			inVolumes = text == "volumes:"
 		case inVolumes && strings.HasPrefix(lines[i], "      - "):
-			for next < len(lines) && strings.HasPrefix(lines[next], "       ") { // the rest of the entry
-				next++
+			for j := next; j < len(lines); j++ { // the rest of the entry
+				if more := strings.TrimSpace(lines[j]); strings.HasPrefix(lines[j], "       ") && more != "" {
+					next = j + 1
+				} else if more != "" && more[0] != '#' {
+					break
+				}
 			}
 			if isMount.MatchString(strings.Join(lines[i:next], "\n")) {
 				place()
