@@ -308,6 +308,7 @@ func (s *sandbox) oldUI(port string) *exec.Cmd {
 		s.t.Fatal(err)
 	}
 	go func() { _ = cmd.Wait() }()
+	s.t.Cleanup(func() { _ = cmd.Process.Kill() }) // the .pid file can be gone by then
 	s.write(".reposwarm/ui", "ui.pid", fmt.Sprint(cmd.Process.Pid))
 	s.wantServes(port, "ui")
 	return cmd
