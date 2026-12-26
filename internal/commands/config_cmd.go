@@ -272,6 +272,7 @@ func newConfigSetCmd() *cobra.Command {
 				return err
 			}
 
+			oldProxyURL := cfg.ProviderConfig.ProxyURL
 			if err := config.Set(cfg, args[0], args[1]); err != nil {
 				return err
 			}
@@ -285,6 +286,9 @@ func newConfigSetCmd() *cobra.Command {
 				shown = config.RedactURL(shown) // the URL may hold a password
 			}
 			output.F.Success(fmt.Sprintf("Set %s = %s", args[0], shown))
+			if args[0] == "proxyUrl" && args[1] != "" && !sameAddress(args[1], oldProxyURL) && cfg.ProviderConfig.ProxyKey != "" {
+				say("warning", "The saved proxy key stays and can be sent to this URL. If it is another proxy's key, set the new one: reposwarm config set proxyKey <key>")
+			}
 			if args[0] == "bindAddress" || args[0] == "mountAwsDir" {
 				if !config.BindAddressIsLocalOnly(cfg.EffectiveBindAddress()) {
 					output.F.Warning(config.OpenBindWarning(cfg.EffectiveBindAddress()))
