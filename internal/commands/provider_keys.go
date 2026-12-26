@@ -47,8 +47,8 @@ import (
 // so there it also sends where the table holds back because of another key (to
 // LiteLLM), and a change of provider replaces another key and another URL. To
 // Anthropic it does not when there is no key to send, or when it is the key that
-// the worker uses with that URL. To LiteLLM with no URL of ours only a saved key
-// leaves.
+// the worker uses with that URL. To LiteLLM with no URL of ours the pair stays,
+// but a change of provider and 'provider set' take the Anthropic key away.
 type keyMove int
 
 const (
@@ -93,7 +93,7 @@ func (k *keySetup) decide(workerURL, workerKey owner, sendsURL, sendsKey bool) k
 	switch {
 	case !sendsURL && workerURL == nobody && !docker:
 		return holdBack
-	case !sendsURL && workerURL == another && !k.keyGiven && !(isSwitch && workerKey == ours):
+	case !sendsURL && workerURL == another && !k.keyGiven:
 		return keepWorkers
 	case !sendsURL:
 		return sendOurs
@@ -162,6 +162,10 @@ func (k *keySetup) fitWorker(pc *config.ProviderConfig, vars map[string]string, 
 	usedElsewhere := isLiteLLM && sendsKey && workerURL == another && isSameKey(shownKey, pc.ProxyKey) && !isSameKey(shownURL, pc.ProxyURL)
 	if usedElsewhere && (!k.keyGiven || k.onlySaved) {
 		k.move = holdBack
+	}
+	isAnthropics := isSameKey(shownKey, k.saved.APIKey) && k.saved.APIKey != k.saved.ProxyKey
+	if isLiteLLM && k.composeDir != "" && pc.ProxyURL == "" && k.move == keepWorkers && isAnthropics && (!k.sameAsOld || k.onlySaved) {
+		k.move = sendOurs // nothing to send, but that key leaves the proxy
 	}
 	switch k.move {
 	case sendOurs:
