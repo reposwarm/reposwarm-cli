@@ -254,6 +254,45 @@ func TestProviderSetupAndAKeyInTheShell(t *testing.T) {
 	}
 }
 
+// Next to a gateway's URL, the shell's key is the gateway's: it is no Anthropic key.
+func TestAKeyThatTheShellUsesWithAGateway(t *testing.T) {
+	const useIt = `--api-key "$ANTHROPIC_API_KEY"`
+	savedA := map[string]any{"provider": "litellm", "proxyUrl": urlA, "proxyKey": "key-a"}
+	keptA := map[string]any{"proxyUrl": urlA, "proxyKey": "key-a"}
+	for _, tc := range []keepCase{
+		{"setup, nothing saved", map[string]any{}, "", setupProvider("anthropic"), map[string]any{}, "", useIt},
+		{"provider set, nothing saved", map[string]any{}, "", setProvider("anthropic"), map[string]any{}, "", useIt},
+		{"setup, back from litellm", savedA, proxyPair(urlA, "key-a"), setupProvider("anthropic"), keptA, "", useIt},
+		{"provider set, back from litellm", savedA, proxyPair(urlA, "key-a"), setProvider("anthropic"), keptA, "", useIt},
+		{"a saved key is used", gatewayUser, "", setupProvider("anthropic"), map[string]any{"apiKey": "ant-saved"}, anthropicKey("ant-saved"), ""},
+		{"it is given", map[string]any{}, "", setupProvider("anthropic", "--api-key", "ant-new"), map[string]any{"apiKey": "ant-new"}, anthropicKey("ant-new"), ""},
+	} {
+		inShell := func(t *testing.T, url string) {
+			t.Setenv("ANTHROPIC_API_KEY", "ant-shell")
+			t.Setenv("ANTHROPIC_BASE_URL", url)
+		}
+		t.Run(tc.name+", Docker", func(t *testing.T) {
+			path := dockerInstallWithEnv(t, tc.saved, tc.env)
+			inShell(t, urlB)
+			checkKept(t, tc, func() map[string]string { return readEnvLines(path) })
+		})
+		t.Run(tc.name+", no Docker", func(t *testing.T) {
+			a := startWorkerAPI(t, tc.saved, tc.env)
+			inShell(t, urlB)
+			checkKept(t, tc, func() map[string]string { return maps.Clone(a.env) })
+		})
+		if tc.says == useIt {
+			t.Run(tc.name+", Anthropic's own URL", func(t *testing.T) {
+				path := dockerInstallWithEnv(t, tc.saved, tc.env)
+				inShell(t, "https://api.anthropic.com")
+				if out, err := runCmd(t, tc.args...); err != nil || readEnvLines(path)["ANTHROPIC_API_KEY"] != "ant-shell" {
+					t.Errorf("the key was not used (%v):\n%s", err, out)
+				}
+			})
+		}
+	}
+}
+
 func TestProviderSetupKeepsTheModel(t *testing.T) {
 	const sonnet, opus = "us.anthropic.claude-sonnet-5-5", "us.anthropic.claude-opus-5-5"
 	tests := []struct {
