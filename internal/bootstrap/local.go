@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"go.yaml.in/yaml/v3"
+
 	"github.com/reposwarm/reposwarm-cli/internal/config"
 )
 
@@ -370,7 +372,14 @@ func writeLocalStackFiles(temporalDir, bind string, cfg *Config, token string, g
 	if err != nil {
 		return err
 	}
-	region, inShell := oldEnv.get("AWS_REGION"), getenv("AWS_REGION")
+	saved := func(key string) string { // the set-up drops the variables that a value can use
+		value := oldEnv.get(key)
+		if full, err := interpolate(value, nestedVars(oldEnv)); err == nil {
+			return full
+		}
+		return value
+	}
+	region, inShell := saved("AWS_REGION"), getenv("AWS_REGION")
 	if region != "" && inShell != "" && region != inShell {
 		msg := fmt.Sprintf("The saved region stays %s. This shell has AWS_REGION=%s, which wins for containers started from it. To change the saved one: reposwarm config worker-env set AWS_REGION %s", region, inShell, inShell)
 		printer.Warning(msg)
@@ -380,7 +389,7 @@ func writeLocalStackFiles(temporalDir, bind string, cfg *Config, token string, g
 	if region = cmp.Or(region, inShell); region != "" && !strings.ContainsAny(region, "\r\n") {
 		envVars = append(envVars, "AWS_REGION="+region)
 	}
-	if table := oldEnv.get("DYNAMODB_TABLE"); table != "" {
+	if table := saved("DYNAMODB_TABLE"); table != "" {
 		envVars = append(envVars, "DYNAMODB_TABLE="+table)
 	}
 	if old, err := os.ReadFile(envPath); err != nil || !isOurEnv(old) {
@@ -756,10 +765,15 @@ func randomHex(n int) (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
+// mountLine is an entry of the worker's volumes. A "$" in a folder name is no variable.
+func mountLine(hostPath, containerPath string) string {
+	return fmt.Sprintf("      - %s:%s", strings.ReplaceAll(hostPath, "$", "$$"), containerPath)
+}
+
 // UpdateComposeWorkerMount adds or updates a bind mount for the worker service
 // in docker-compose.yml. Entries with the same containerPath make room for it.
 func UpdateComposeWorkerMount(installDir, hostPath, containerPath string) error {
-	return editWorkerMount(installDir, containerPath, fmt.Sprintf("      - %s:%s", hostPath, containerPath))
+	return editWorkerMount(installDir, containerPath, mountLine(hostPath, containerPath))
 }
 
 // RemoveComposeWorkerMount removes the mounts at the given containerPath from the
@@ -830,5 +844,13 @@ func editWorkerMount(installDir, containerPath, line string) error {
 		i = next
 	}
 	endWorker()
-	return os.WriteFile(composePath, []byte(strings.Join(out, "\n")), 0644)
+	edited := []byte(strings.Join(out, "\n"))
+	if line != "" {
+		var file map[string]any // also refuses a second "volumes:"
+		readable := yaml.Unmarshal(data, &file) == nil
+		if !placed || readable && yaml.Unmarshal(edited, &file) != nil {
+			return fmt.Errorf("docker-compose.yml has a layout that this command cannot edit; it was not changed. Add this to the volumes of the worker: %s", strings.TrimSpace(line))
+		}
+	}
+	return os.WriteFile(composePath, edited, 0644)
 }

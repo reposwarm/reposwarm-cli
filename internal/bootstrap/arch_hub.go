@@ -68,6 +68,7 @@ func hubSettings(workerEnv *envFile) *envFile {
 // local hub in a folder of this machine.
 type hubMount struct {
 	source string
+	at     string // the folder in the worker
 	lines  string // for docker-compose.yml, "" without a mount
 }
 
@@ -85,13 +86,14 @@ var (
 
 const otherPlace = "Name another place first: reposwarm config arch-hub local <path>, or reposwarm config arch-hub github --url <url>"
 
-// readHubMount finds the entry for target in a compose file. Its variables are
+// readHubMount finds the entry for target, or for the nearest folder above it, in
+// a compose file. Its variables are
 // filled in: the set-up does not keep every line of .env.
 func readHubMount(compose []byte, target string, vars func(string) (string, bool)) (found hubMount, err error) {
 	doc, parseErr := parseCompose(compose)
 	if parseErr != nil {
 		for _, m := range brokenMount.FindAllStringSubmatch(string(compose), -1) {
-			found = hubMount{m[1], m[0] + "\n"}
+			found = hubMount{m[1], archHubDir, m[0] + "\n"}
 		}
 		if found.source == "" && strings.Contains(string(compose), target) {
 			return found, fmt.Errorf("the folder of your results is not known: %w. Repair that file first", parseErr)
@@ -102,7 +104,7 @@ func readHubMount(compose []byte, target string, vars func(string) (string, bool
 	if volumes == nil {
 		return hubMount{}, nil
 	}
-	for _, item := range volumes.Content { // docker takes the last one
+	for _, item := range volumes.Content { // docker takes the last one of two
 		item = deref(item)
 		written, _ := yaml.Marshal(item)
 		notFilled := fillIn(item, vars)
@@ -112,35 +114,46 @@ func readHubMount(compose []byte, target string, vars func(string) (string, bool
 		} else if from := mapGet(item, "source"); from != nil {
 			source = from.Value
 		}
-		if notFilled != nil && strings.Contains(string(written), target) || path.Clean(to) == target && source == "" {
+		to = path.Clean(to)
+		above := to == target || strings.HasPrefix(target, to+"/")
+		if notFilled != nil && (above || strings.Contains(string(written), target)) || above && source == "" {
 			err = errors.New("the folder of your results in docker-compose.yml cannot be read. " + otherPlace)
 			continue
 		}
-		if path.Clean(to) != target {
+		if !above || len(to) < len(found.at) {
 			continue
 		}
 		text, marshalErr := yaml.Marshal([]*yaml.Node{item})
 		if err = marshalErr; err == nil {
 			lines := strings.Split(strings.TrimSuffix(string(text), "\n"), "\n")
-			found = hubMount{strings.ReplaceAll(source, "$$", "$"), "      " + strings.Join(lines, "\n      ") + "\n"}
+			found = hubMount{strings.ReplaceAll(source, "$$", "$"), to, "      " + strings.Join(lines, "\n      ") + "\n"}
 		}
 	}
 	return found, err
 }
 
-// fillIn writes the values of variables into an entry of the volumes.
+// fillIn writes the values of variables into an entry of the volumes. One that is
+// not set, such as a variable of another shell, is an error.
 func fillIn(node *yaml.Node, vars func(string) (string, bool)) error {
 	if node.Kind == yaml.ScalarNode && strings.Contains(node.Value, "$") {
+		for _, m := range varRE.FindAllStringSubmatch(strings.ReplaceAll(node.Value, "$$", ""), -1) {
+			if _, set := vars(m[1] + m[4]); !set && m[2] == "" {
+				return fmt.Errorf("%s is not set", m[1]+m[4])
+			}
+		}
 		value, err := interpolate(node.Value, vars)
 		if err != nil {
 			return err
 		}
 		node.Value, node.Tag = strings.ReplaceAll(value, "$", "$$"), "" // "true" is not text
 	}
-	for _, child := range node.Content {
+	for i, child := range node.Content {
+		child = deref(child) // an alias has no anchor in the new file
 		if err := fillIn(child, vars); err != nil {
 			return err
 		}
+		child.Anchor = ""
+		node.Content[i] = child
 	}
 	return nil
 }
@@ -157,36 +170,44 @@ func localHub(composeDir string, workerEnv *envFile) (mount hubMount, lost bool,
 	if err != nil {
 		return hubMount{}, false, err
 	}
-	plain := composeVars(dotEnv)
-	vars := func(key string) (string, bool) {
-		value, set := plain(key)
-		if full, err := interpolate(value, plain); err == nil { // a value can hold a variable too
-			value = full
-		}
-		return value, set
-	}
+	vars := nestedVars(dotEnv)
 	for _, name := range []string{"docker-compose.override.yml", "docker-compose.override.yaml", "compose.override.yml", "compose.override.yaml"} {
 		if data, err := os.ReadFile(filepath.Join(composeDir, name)); err == nil {
 			// The set-up leaves this file, and docker merges it.
 			if mount, err := readHubMount(data, target, vars); err == nil && mount.source != "" {
-				return hubMount{source: mount.source}, false, nil
+				return hubMount{source: mount.source, at: mount.at}, false, nil
 			}
 		}
 	}
 	compose, noFile := os.ReadFile(filepath.Join(composeDir, "docker-compose.yml"))
 	if noFile == nil {
 		mount, err = readHubMount(compose, target, vars)
-		if err == nil && mount.isVolume() {
+		if err == nil && mount.isVolume() && mount.source != dataVolume {
 			err = fmt.Errorf("docker-compose.yml keeps your results in the Docker volume %s, and the set-up does not write such a line. Copy what you need from it. %s", mount.source, otherPlace)
 		}
 	}
-	if err != nil || mount.source != "" || target != archHubDir { // a path of the user's own is not ours to mount
+	if err != nil || mount.source != "" && mount.source != dataVolume {
 		return mount, false, err
 	}
+	if target != archHubDir && !strings.HasPrefix(target, archHubDir+"/") { // a path of the user's own is not ours to mount
+		return hubMount{source: mount.source, at: mount.at}, false, nil
+	}
 	home, _ := os.UserHomeDir()
-	mount.source = filepath.Join(home, ".reposwarm", "arch-hub")
-	mount.lines = fmt.Sprintf("      - %s:%s\n", mount.source, archHubDir)
+	mount.source, mount.at = filepath.Join(home, ".reposwarm", "arch-hub"), archHubDir
+	mount.lines = mountLine(mount.source, archHubDir) + "\n"
 	return mount, noFile == nil, nil
+}
+
+// nestedVars is composeVars for values that hold a variable too.
+func nestedVars(dotEnv *envFile) func(string) (string, bool) {
+	plain := composeVars(dotEnv)
+	return func(key string) (string, bool) {
+		value, set := plain(key)
+		if full, err := interpolate(value, plain); err == nil {
+			value = full
+		}
+		return value, set
+	}
 }
 
 // DescribeArchHub names the place of the results for a person, "" when the
@@ -199,13 +220,14 @@ func DescribeArchHub(installDir string) string {
 	}
 	mode, url := workerEnv.get("ARCH_HUB_MODE"), workerEnv.get("ARCH_HUB_BASE_URL")
 	mount, _, _ := localHub(composeDir, workerEnv)
+	hubPath := path.Clean(cmp.Or(workerEnv.get("ARCH_HUB_LOCAL_PATH"), archHubDir))
 	switch {
 	case mode == "" && url == "":
 		return ""
-	case mount.source != "":
-		return mount.source
+	case mount.source != "" && !mount.isVolume():
+		return mount.source + strings.TrimPrefix(hubPath, mount.at)
 	case mode == "local":
-		return workerEnv.get("ARCH_HUB_LOCAL_PATH") + " in the worker"
+		return hubPath + " in the worker"
 	case url == "":
 		return "no place yet: ARCH_HUB_BASE_URL is not set"
 	}
@@ -220,7 +242,11 @@ func withoutLogin(url string) string {
 	return config.RedactURL(url)
 }
 
-const lostHubVolume = "reposwarm_config-data"
+// dataVolume is the volume of the worker's /data, and lostHubVolume its name in docker.
+const (
+	dataVolume    = "config-data"
+	lostHubVolume = "reposwarm_" + dataVolume
+)
 
 // lostHubLook lists the results in the volume. The folder that is mounted over
 // them hides them from the worker.
@@ -234,7 +260,11 @@ func checkArchHub(installDir string, replace bool) error {
 		return err
 	}
 	mount, lost, err := localHub(composeDir, workerEnv)
-	if err == nil && replace && mount.isVolume() {
+	if err == nil && replace && mount.source == dataVolume {
+		hubPath := path.Clean(workerEnv.get("ARCH_HUB_LOCAL_PATH"))
+		err = fmt.Errorf("your results are in the Docker volume %s, which a replace deletes. See them, and copy what you need: %s. Then name a folder: reposwarm config arch-hub local <path>",
+			lostHubVolume, strings.Replace(lostHubLook, "/old/arch-hub", "/old"+strings.TrimPrefix(hubPath, mount.at), 1))
+	} else if err == nil && replace && mount.isVolume() {
 		err = fmt.Errorf("your results are in the Docker volume %s, which a replace deletes. Copy what you need from it, then take its line out of the override file next to docker-compose.yml", mount.source)
 	}
 	if err != nil {
