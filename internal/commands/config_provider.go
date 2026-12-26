@@ -1120,7 +1120,7 @@ func newProviderShowCmd() *cobra.Command {
 				F.Println()
 				F.Warning(fmt.Sprintf("⚠ Config drift: CLI says '%s' but worker is running '%s'", provider, workerProvider))
 				if dockerWorkerEnvPath(cfg) != "" { // a restart reads the same file again
-					F.Info("Run: reposwarm config provider set " + string(provider) + ", then: reposwarm restart worker")
+					F.Info("Run: reposwarm config provider set " + string(provider) + ", do what it asks, then: reposwarm restart worker")
 				} else {
 					F.Info("Run: reposwarm restart worker")
 				}

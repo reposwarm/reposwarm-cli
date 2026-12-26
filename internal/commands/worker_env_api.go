@@ -1,7 +1,10 @@
 package commands
 
 import (
+	"path/filepath"
+
 	"github.com/reposwarm/reposwarm-cli/internal/api"
+	"github.com/reposwarm/reposwarm-cli/internal/bootstrap"
 	"github.com/reposwarm/reposwarm-cli/internal/config"
 )
 
@@ -38,6 +41,10 @@ func workerSettings(cfg *config.Config) (map[string]string, error) {
 		for name, value := range readEnvLines(envPath) {
 			settings[name] = unquoted(value)
 		}
+		// docker-compose.yml takes the region from .env, whatever worker.env says
+		if region, err := bootstrap.ReadComposeEnv(filepath.Dir(envPath), "AWS_REGION"); err == nil {
+			settings["AWS_REGION"] = orDefault(region, "us-east-1")
+		}
 		return settings, nil
 	}
 	client, err := getClient()
@@ -63,10 +70,13 @@ func workerSettings(cfg *config.Config) (map[string]string, error) {
 }
 
 // providerOfWorker returns the provider that the worker's settings are for. A URL
-// that is not the saved proxy's is the user's own gateway under anthropic.
+// is the user's own gateway under anthropic, unless it or its key is the saved
+// proxy's.
 func providerOfWorker(settings map[string]string, pc *config.ProviderConfig) string {
 	provider := providerInFile(settings)
-	if provider == string(config.ProviderLiteLLM) && pc.Provider != config.ProviderLiteLLM && ownerOfURL(settings["ANTHROPIC_BASE_URL"], pc.ProxyURL) != ours {
+	isProxys := ownerOfURL(settings["ANTHROPIC_BASE_URL"], pc.ProxyURL) == ours ||
+		(pc.ProxyKey != pc.APIKey && isSameKey(settings["ANTHROPIC_API_KEY"], pc.ProxyKey))
+	if provider == string(config.ProviderLiteLLM) && pc.Provider != config.ProviderLiteLLM && !isProxys {
 		return string(config.ProviderAnthropic)
 	}
 	return provider

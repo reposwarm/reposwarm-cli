@@ -671,7 +671,7 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 | `reposwarm config model set <alias\|id>` | Set model (resolves aliases per provider, `--sync` to worker, then `restart worker`) |
 | `reposwarm config model show` | Show model across CLI, server, and worker |
 | `reposwarm config model list` | List aliases with resolved IDs per provider |
-| `reposwarm config model pin` | Pin all model aliases to current versions, in the config and for the worker (then `restart worker`). A model you chose goes to the worker too |
+| `reposwarm config model pin` | Pin all model aliases to current versions, in the config and, for Bedrock, in the worker (then `restart worker`). In a Docker install a model you chose goes to the worker too |
 | `reposwarm config git setup` | Interactive git provider setup |
 | `reposwarm config git set <provider>` | Set git provider (`github`, `codecommit`, `gitlab`, `azure`, `bitbucket`) |
 | `reposwarm config git show` | Show git provider config |

@@ -98,7 +98,7 @@ Examples:
 func syncWorkerModel(cfg *config.Config, model string) error {
 	envPath := dockerWorkerEnvPath(cfg)
 	if envPath != "" {
-		if err := writeWorkerEnv(envPath, map[string]string{"ANTHROPIC_MODEL": model}); err != nil {
+		if err := writeModelLines(cfg, envPath, map[string]string{"ANTHROPIC_MODEL": model}); err != nil {
 			return err
 		}
 	}
@@ -121,6 +121,26 @@ func pinDockerWorker(cfg *config.Config, envPath string) error {
 		if !isPin && (name != "ANTHROPIC_MODEL" || value == "") {
 			delete(vars, name)
 		}
+	}
+	before, model := unquoted(readEnvLines(envPath)["ANTHROPIC_MODEL"]), vars["ANTHROPIC_MODEL"]
+	if err := writeModelLines(cfg, envPath, vars); err != nil {
+		return err
+	}
+	if before != "" && model != "" && before != model {
+		say("note", fmt.Sprintf("The worker's model was %s and is now %s, the one you chose", before, model))
+	}
+	return nil
+}
+
+// writeModelLines writes model names to worker.env, unless the worker still runs
+// a provider that names its models in another way: 'config set provider' does not
+// change the worker.
+func writeModelLines(cfg *config.Config, envPath string, vars map[string]string) error {
+	env, provider := readEnvLines(envPath), cfg.EffectiveProvider()
+	inFile := providerInFile(env)
+	hasProvider := inFile != string(config.ProviderAnthropic) || unquoted(env["ANTHROPIC_API_KEY"]) != ""
+	if hasProvider && (inFile == string(config.ProviderBedrock)) != (provider == config.ProviderBedrock) {
+		return fmt.Errorf("the worker still runs %s; this gives it %s and the model: reposwarm config provider set %s", inFile, provider, provider)
 	}
 	return writeWorkerEnv(envPath, vars)
 }
