@@ -9,11 +9,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
-
-	"go.yaml.in/yaml/v3"
 
 	"github.com/reposwarm/reposwarm-cli/internal/config"
 )
@@ -417,6 +414,18 @@ func writeLocalStackFiles(temporalDir, bind string, cfg *Config, token string, g
 	return nil
 }
 
+// nestedVars is composeVars for values that hold a variable too.
+func nestedVars(dotEnv *envFile) func(string) (string, bool) {
+	plain := composeVars(dotEnv)
+	return func(key string) (string, bool) {
+		value, set := plain(key)
+		if full, err := interpolate(value, plain); err == nil {
+			value = full
+		}
+		return value, set
+	}
+}
+
 // AWSMountNotice is printed whenever ~/.aws is mounted into the worker.
 const AWSMountNotice = "~/.aws is mounted read-only into the worker, so it can read every profile and cached SSO token there. Turn this off with: reposwarm config set mountAwsDir off"
 
@@ -711,8 +720,8 @@ services:
       - -c
 ` + script + `    volumes:
       - config-data:/data
-` + awsMount + `
-` + opts.hubMount + `  ui:
+` + awsMount + opts.hubMount + `
+  ui:
     container_name: reposwarm-ui
     image: ghcr.io/reposwarm/ui:latest
     ports:
@@ -763,94 +772,4 @@ func randomHex(n int) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b), nil
-}
-
-// mountLine is an entry of the worker's volumes. A "$" in a folder name is no variable.
-func mountLine(hostPath, containerPath string) string {
-	return fmt.Sprintf("      - %s:%s", strings.ReplaceAll(hostPath, "$", "$$"), containerPath)
-}
-
-// UpdateComposeWorkerMount adds or updates a bind mount for the worker service
-// in docker-compose.yml. Entries with the same containerPath make room for it.
-func UpdateComposeWorkerMount(installDir, hostPath, containerPath string) error {
-	return editWorkerMount(installDir, containerPath, mountLine(hostPath, containerPath))
-}
-
-// RemoveComposeWorkerMount removes the mounts at the given containerPath from the
-// worker service in docker-compose.yml.
-func RemoveComposeWorkerMount(installDir, containerPath string) error {
-	return editWorkerMount(installDir, containerPath, "")
-}
-
-// editWorkerMount puts line in the place of the worker's mounts at containerPath,
-// at the end of the volumes when there is none, or only removes them when line
-// is empty.
-func editWorkerMount(installDir, containerPath, line string) error {
-	composePath := filepath.Join(installDir, ComposeSubDir, "docker-compose.yml")
-	data, err := os.ReadFile(composePath)
-	if err != nil {
-		return fmt.Errorf("reading docker-compose.yml: %w", err)
-	}
-	at := regexp.QuoteMeta(containerPath) + `/?`
-	isMount := regexp.MustCompile(`(?m)^ *- .+:` + at + `(:[^:/]*)?["']? *\r?$|^ *(- )?target: *["']?` + at + `["']? *\r?$`)
-
-	lines := strings.Split(string(data), "\n")
-	var out []string
-	inWorker, inVolumes, placed := false, false, line == ""
-	place := func() {
-		if !placed {
-			out = append(out, line)
-			placed = true
-		}
-	}
-	endWorker := func() {
-		if inWorker && !inVolumes && !placed {
-			out = append(out, "    volumes:")
-		}
-		if inWorker {
-			place()
-		}
-		inWorker, inVolumes = false, false
-	}
-	for i := 0; i < len(lines); {
-		text := strings.TrimSpace(lines[i])
-		indent := len(lines[i]) - len(strings.TrimLeft(lines[i], " "))
-		next := i + 1
-		switch {
-		case text == "" || text[0] == '#':
-		case indent <= 2:
-			endWorker()
-			inWorker = indent == 2 && text == "worker:"
-		case inWorker && indent == 4:
-			if inVolumes {
-				place()
-			}
-			inVolumes = text == "volumes:"
-		case inVolumes && strings.HasPrefix(lines[i], "      - "):
-			for j := next; j < len(lines); j++ { // the rest of the entry
-				if more := strings.TrimSpace(lines[j]); strings.HasPrefix(lines[j], "       ") && more != "" {
-					next = j + 1
-				} else if more != "" && more[0] != '#' {
-					break
-				}
-			}
-			if isMount.MatchString(strings.Join(lines[i:next], "\n")) {
-				place()
-				i = next
-				continue
-			}
-		}
-		out = append(out, lines[i:next]...)
-		i = next
-	}
-	endWorker()
-	edited := []byte(strings.Join(out, "\n"))
-	if line != "" {
-		var file map[string]any // also refuses a second "volumes:"
-		readable := yaml.Unmarshal(data, &file) == nil
-		if !placed || readable && yaml.Unmarshal(edited, &file) != nil {
-			return fmt.Errorf("docker-compose.yml has a layout that this command cannot edit; it was not changed. Add this to the volumes of the worker: %s", strings.TrimSpace(line))
-		}
-	}
-	return os.WriteFile(composePath, edited, 0644)
 }

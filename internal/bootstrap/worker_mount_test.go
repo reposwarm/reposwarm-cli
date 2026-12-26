@@ -17,7 +17,7 @@ func composeWithVolumes(worker string) string {
 	return "services:\n  api:\n    image: a\n    volumes:\n      - config-data:/data\n\n  worker:\n    image: w\n" + worker + "\n  ui:\n    image: u\nvolumes:\n  config-data:\n"
 }
 
-// Releases up to v1.3.235 wrote the hub line into the middle of the AWS mount.
+// Earlier releases wrote the hub line into the middle of the AWS mount.
 // Such a file is mended, whatever the user asks for.
 func TestHubMountMendsTheFileOfAnEarlierRelease(t *testing.T) {
 	whole := TemporalComposeLocalWith(ComposeOptions{AWSDir: "/home/u/cloud"})
@@ -97,6 +97,8 @@ func TestHubMountLeavesAFormItCannotEditAlone(t *testing.T) {
 		"a list of two services":   {strings.Replace(composeWithVolumes("    volumes: *v\n"), "volumes:\n      - config", "volumes: &v\n"+hubLine+"      - config", 1), update | remove},
 		"volumes from a merge":     {"x-b: &b\n  volumes:\n    - config-data:/data\n" + composeWithVolumes("    <<: *b\n"), update},
 		"an anchor in use":         {composeWithVolumes("    volumes:\n      - &h /srv/hub:/data/arch-hub\n    labels:\n      - *h\n"), update | remove},
+		"an empty worker":          {"services:\n  worker: {}\n", update},
+		"line ends of an old Mac":  {strings.ReplaceAll(composeWithVolumes("    volumes:\n"+hubLine), "\n", "\r"), update | remove},
 		"no worker":                {"services:\n  api:\n    image: a\n", update},
 		"no YAML":                  {composeWithVolumes("    volumes:\n" + hubLine + "  : bad: [\n"), update | remove},
 		"an entry over many lines": {composeWithVolumes("    volumes:\n      - >-\n        /srv/hub:/data/arch-hub\n"), update | remove},
