@@ -98,11 +98,12 @@ Examples:
 					cliCfg.APIUrl = fmt.Sprintf("http://localhost:%s/v1", bsCfg.APIPort)
 					cliCfg.APIToken = result.Token
 					_ = config.Save(cliCfg)
+					sayBedrockRegion(cliCfg, dir)
 
 					// Write arch-hub config if provided via flags
-					if archHubURL != "" || gitToken != "" {
+					if archHubURL != "" || gitToken != "" || archHubRepo != "" && hasArchHub(dir) {
 						writeArchHubEnv(dir, archHubURL, archHubRepo, gitToken)
-					} else {
+					} else if !hasArchHub(dir) {
 						setupDefaultLocalArchHub(dir)
 					}
 
@@ -117,14 +118,15 @@ Examples:
 						cliCfg.APIUrl = fmt.Sprintf("http://localhost:%s/v1", bsCfg.APIPort)
 						cliCfg.APIToken = result.Token
 						_ = config.Save(cliCfg)
+						sayBedrockRegion(cliCfg, dir)
 
 						// Write arch-hub config if provided via flags
-						if archHubURL != "" || gitToken != "" {
+						if archHubURL != "" || gitToken != "" || archHubRepo != "" && hasArchHub(dir) {
 							writeArchHubEnv(dir, archHubURL, archHubRepo, gitToken)
 							fmt.Println()
 							fmt.Println("## Arch-Hub Configuration")
 							if archHubURL != "" {
-								fmt.Printf("OK: ARCH_HUB_BASE_URL=%s\n", archHubURL)
+								fmt.Printf("OK: ARCH_HUB_BASE_URL=%s\n", config.RedactURL(archHubURL))
 							}
 							if archHubRepo != "" {
 								fmt.Printf("OK: ARCH_HUB_REPO_NAME=%s\n", archHubRepo)
@@ -134,6 +136,10 @@ Examples:
 							if gitToken != "" {
 								fmt.Println("OK: GITHUB_TOKEN=***set***")
 							}
+						} else if hasArchHub(dir) {
+							fmt.Println()
+							fmt.Println("## Arch-Hub Configuration")
+							output.F.Info("Results go to " + bootstrap.DescribeArchHub(dir))
 						} else {
 							localPath := setupDefaultLocalArchHub(dir)
 							fmt.Println()
@@ -178,6 +184,7 @@ Examples:
 				cliCfg.APIUrl = fmt.Sprintf("http://localhost:%s/v1", bsCfg.APIPort)
 				cliCfg.APIToken = result.Token
 				_ = config.Save(cliCfg)
+				sayBedrockRegion(cliCfg, dir)
 
 				if err := ensureWorkerEnv(dir); err != nil {
 					output.F.Warning(fmt.Sprintf("Could not create worker.env: %v", err))
@@ -229,12 +236,18 @@ Examples:
 				fmt.Println()
 				output.F.Section("Git & Architecture Hub")
 				fmt.Println()
-				output.F.Info("RepoSwarm saves investigation results to an architecture hub repo.")
-				output.F.Info("You'll need a GitHub token and a target repo.")
+				if hasArchHub(dir) {
+					output.F.Info("Results go to " + bootstrap.DescribeArchHub(dir))
+				} else {
+					output.F.Info("RepoSwarm saves investigation results to an architecture hub repo.")
+					output.F.Info("You'll need a GitHub token and a target repo.")
+				}
 				fmt.Println()
 
 				if saidYes(reader, "Configure git provider + arch-hub now?") {
 					setupArchHub(reader, cliCfg)
+				} else if hasArchHub(dir) {
+					output.F.Info("Skipped. To change it: reposwarm config arch-hub")
 				} else {
 					output.F.Info("Skipped. Configure later:")
 					output.F.Info("  reposwarm config worker-env set GITHUB_TOKEN <token>")
@@ -762,6 +775,33 @@ func printProviderWithoutTerminal(saved config.Provider) {
 	output.F.Info("  reposwarm config provider setup --provider litellm --proxy-url <url>")
 }
 
+// sayBedrockRegion speaks up when the containers do not use the saved region of
+// Bedrock: an earlier release dropped it at a second set-up.
+func sayBedrockRegion(cfg *config.Config, installDir string) {
+	if saved := cfg.ProviderConfig; saved.Provider == config.ProviderBedrock && saved.AWSRegion != "" {
+		sayOtherRegion(filepath.Join(installDir, bootstrap.ComposeSubDir), saved.AWSRegion)
+	}
+}
+
+// hasArchHub tells whether the worker has a hub from an earlier set-up.
+func hasArchHub(installDir string) bool {
+	return bootstrap.DescribeArchHub(installDir) != ""
+}
+
+// useGitHub ends the local mode of an earlier set-up when the user names a git
+// hub: with it the worker would not look at the URL.
+func useGitHub(installDir string, env map[string]string) {
+	for _, key := range []string{"ARCH_HUB_MODE", "export ARCH_HUB_MODE"} {
+		if env[key] != "" {
+			delete(env, key)
+			env["ARCH_HUB_MODE"] = "git"
+			if err := bootstrap.RemoveComposeWorkerMount(installDir, "/data/arch-hub"); err != nil {
+				say("warning", fmt.Sprintf("The results go to git, but the old folder stays mounted: %v", err))
+			}
+		}
+	}
+}
+
 // setupDefaultLocalArchHub sets up a default local arch-hub directory at
 // ~/.reposwarm/arch-hub/ for --local installs that don't specify --arch-hub-url.
 // Returns the absolute host path of the arch-hub directory.
@@ -794,7 +834,9 @@ func setupDefaultLocalArchHub(installDir string) string {
 	_ = os.WriteFile(envPath, []byte(strings.Join(lines, "\n")+"\n"), 0600)
 
 	// Add bind mount to docker-compose.yml
-	_ = bootstrap.UpdateComposeWorkerMount(installDir, archHubDir, "/data/arch-hub")
+	if err := bootstrap.UpdateComposeWorkerMount(installDir, archHubDir, "/data/arch-hub"); err != nil {
+		say("warning", fmt.Sprintf("The worker has no folder for its results: %v", err))
+	}
 
 	// Restart worker to pick up new env + mount
 	restartCmd := exec.Command("docker", "compose", "up", "-d", "--force-recreate", "worker")
@@ -819,6 +861,7 @@ func writeArchHubEnv(installDir, archHubURL, archHubRepo, gitToken string) {
 	changed := false
 	if archHubURL != "" {
 		existingEnv["ARCH_HUB_BASE_URL"] = archHubURL
+		useGitHub(installDir, existingEnv)
 		changed = true
 	}
 	if archHubRepo != "" {
@@ -846,8 +889,8 @@ func writeArchHubEnv(installDir, archHubURL, archHubRepo, gitToken string) {
 	}
 	_ = os.WriteFile(envPath, []byte(strings.Join(lines, "\n")+"\n"), 0600)
 
-	// Restart worker to pick up new env
-	restartCmd := exec.Command("docker", "compose", "restart", "worker")
+	// A restart would keep the container's old env and mounts
+	restartCmd := exec.Command("docker", "compose", "up", "-d", "--force-recreate", "worker")
 	restartCmd.Dir = composeDir
 	_ = restartCmd.Run()
 }
@@ -903,6 +946,7 @@ func setupArchHub(reader *bufio.Reader, cfg *config.Config) {
 		baseURL = strings.TrimSpace(baseURL)
 		if baseURL != "" {
 			existingEnv["ARCH_HUB_BASE_URL"] = baseURL
+			useGitHub(cfg.EffectiveInstallDir(), existingEnv)
 			existingBase = baseURL
 		}
 	}

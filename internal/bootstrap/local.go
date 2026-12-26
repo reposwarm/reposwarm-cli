@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -71,6 +72,11 @@ func SetupLocal(env *Environment, installDir string, cfg *Config, printer Printe
 	// Before anything is written, stopped or removed.
 	if err := checkInstallFolder(installDir); err != nil {
 		result.Steps = append(result.Steps, LocalStepResult{"install-folder", "fail", err.Error()})
+		return result, err
+	}
+
+	if err := checkArchHub(installDir, cfg.ReplaceInstall); err != nil {
+		result.Steps = append(result.Steps, LocalStepResult{"arch-hub", "fail", err.Error()})
 		return result, err
 	}
 
@@ -314,8 +320,26 @@ func writeLocalStackFiles(temporalDir, bind string, cfg *Config, token string, g
 		awsDir = ""
 	}
 
+	hubEnv, err := readPlainEnv(workerEnvPath)
+	if err != nil {
+		return err
+	}
+	hub, lost, err := localHub(temporalDir, hubEnv)
+	if err != nil {
+		return err
+	}
+	if lost {
+		if err := os.MkdirAll(hub.source, 0755); err != nil {
+			return fmt.Errorf("creating the folder for the results: %w", err)
+		}
+		msg := lostHubMessage(hub.source)
+		printer.Warning(msg)
+		log.Warning(msg)
+		result.Steps = append(result.Steps, LocalStepResult{"arch-hub", "ok", msg})
+	}
+
 	composePath := filepath.Join(temporalDir, "docker-compose.yml")
-	compose := []byte(TemporalComposeLocalWith(ComposeOptions{BindAddress: bind, AWSDir: awsDir}))
+	compose := []byte(TemporalComposeLocalWith(ComposeOptions{BindAddress: bind, AWSDir: awsDir, hubMount: hub.lines}))
 	portVars := func(k string) (string, bool) {
 		if v, ok := os.LookupEnv(k); ok {
 			return v, true
@@ -340,10 +364,31 @@ func writeLocalStackFiles(temporalDir, bind string, cfg *Config, token string, g
 		fmt.Sprintf("API_PORT=%s", cfg.APIPort),
 		fmt.Sprintf("UI_PORT=%s", cfg.UIPort),
 	}
-	if v := getenv("AWS_REGION"); v != "" && !strings.ContainsAny(v, "\r\n") {
-		envVars = append(envVars, "AWS_REGION="+v)
-	}
 	envPath := filepath.Join(temporalDir, ".env")
+	oldEnv, err := readPlainEnv(envPath)
+	if err != nil {
+		return err
+	}
+	saved := func(key string) string { // the set-up drops the variables that a value can use
+		value := oldEnv.get(key)
+		if full, err := interpolate(value, nestedVars(oldEnv)); err == nil {
+			return full
+		}
+		return value
+	}
+	region, inShell := saved("AWS_REGION"), getenv("AWS_REGION")
+	if region != "" && inShell != "" && region != inShell {
+		msg := fmt.Sprintf("The saved region stays %s. This shell has AWS_REGION=%s, which wins for containers started from it. To change the saved one: reposwarm config worker-env set AWS_REGION %s", region, inShell, inShell)
+		printer.Warning(msg)
+		log.Warning(msg)
+		result.Steps = append(result.Steps, LocalStepResult{"region", "ok", msg})
+	}
+	if region = cmp.Or(region, inShell); region != "" && !strings.ContainsAny(region, "\r\n") {
+		envVars = append(envVars, "AWS_REGION="+region)
+	}
+	if table := saved("DYNAMODB_TABLE"); table != "" {
+		envVars = append(envVars, "DYNAMODB_TABLE="+table)
+	}
 	if old, err := os.ReadFile(envPath); err != nil || !isOurEnv(old) {
 		backup, err := setAside(envPath)
 		if err != nil {
@@ -367,6 +412,18 @@ func writeLocalStackFiles(temporalDir, bind string, cfg *Config, token string, g
 		log.Warning("no AWS credentials in the shell or ~/.aws")
 	}
 	return nil
+}
+
+// nestedVars is composeVars for values that hold a variable too.
+func nestedVars(dotEnv *envFile) func(string) (string, bool) {
+	plain := composeVars(dotEnv)
+	return func(key string) (string, bool) {
+		value, set := plain(key)
+		if full, err := interpolate(value, plain); err == nil {
+			value = full
+		}
+		return value, set
+	}
 }
 
 // AWSMountNotice is printed whenever ~/.aws is mounted into the worker.
@@ -441,6 +498,9 @@ type ComposeOptions struct {
 	// worker so profile and SSO credentials work. "" means no mount. It
 	// must pass checkMountPath.
 	AWSDir string
+	// hubMount is the entry for the folder of a local hub, whole lines. ""
+	// means no mount.
+	hubMount string
 }
 
 // internalBind is where Postgres, Temporal, Temporal UI and DynamoDB Local are
@@ -661,7 +721,7 @@ services:
       - -c
 ` + script + `    volumes:
       - config-data:/data
-` + awsMount + `
+` + awsMount + opts.hubMount + `
   ui:
     container_name: reposwarm-ui
     image: ghcr.io/reposwarm/ui:latest
@@ -713,148 +773,4 @@ func randomHex(n int) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b), nil
-}
-
-// UpdateComposeWorkerMount adds or updates a bind mount for the worker service
-// in docker-compose.yml. If a mount with the same containerPath already exists,
-// it is replaced; otherwise it is appended.
-func UpdateComposeWorkerMount(installDir, hostPath, containerPath string) error {
-	composePath := filepath.Join(installDir, ComposeSubDir, "docker-compose.yml")
-	data, err := os.ReadFile(composePath)
-	if err != nil {
-		return fmt.Errorf("reading docker-compose.yml: %w", err)
-	}
-
-	mountLine := fmt.Sprintf("      - %s:%s", hostPath, containerPath)
-	lines := strings.Split(string(data), "\n")
-	var result []string
-
-	inWorker := false
-	inWorkerVolumes := false
-	replaced := false
-
-	for i := 0; i < len(lines); i++ {
-		line := lines[i]
-		trimmed := strings.TrimSpace(line)
-
-		// Detect top-level service keys (2-space indent under services)
-		if strings.HasPrefix(line, "  ") && !strings.HasPrefix(line, "    ") && strings.HasSuffix(trimmed, ":") {
-			if inWorkerVolumes && !replaced {
-				// Insert mount before leaving worker section
-				result = append(result, mountLine)
-				replaced = true
-			}
-			inWorker = trimmed == "worker:"
-			inWorkerVolumes = false
-		}
-
-		// Detect volumes: key inside worker
-		if inWorker && trimmed == "volumes:" {
-			inWorkerVolumes = true
-			result = append(result, line)
-			continue
-		}
-
-		// Inside worker volumes section
-		if inWorkerVolumes {
-			// Check if line is a volume entry (starts with "      - ")
-			if strings.HasPrefix(line, "      - ") {
-				// Check if this mount targets the same container path
-				entry := strings.TrimPrefix(trimmed, "- ")
-				parts := strings.SplitN(entry, ":", 2)
-				if len(parts) == 2 && parts[1] == containerPath {
-					// Replace this line
-					result = append(result, mountLine)
-					replaced = true
-					continue
-				}
-			} else if trimmed != "" {
-				// Exiting volumes section (non-volume line)
-				if !replaced {
-					result = append(result, mountLine)
-					replaced = true
-				}
-				inWorkerVolumes = false
-			}
-		}
-
-		result = append(result, line)
-	}
-
-	// If we never found a volumes section in worker, we need to add one
-	if !replaced {
-		// Find the worker service and add volumes section
-		var finalResult []string
-		inWorker = false
-		inserted := false
-		for i := 0; i < len(result); i++ {
-			line := result[i]
-			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(line, "  ") && !strings.HasPrefix(line, "    ") && strings.HasSuffix(trimmed, ":") {
-				if inWorker && !inserted {
-					finalResult = append(finalResult, "    volumes:")
-					finalResult = append(finalResult, mountLine)
-					inserted = true
-				}
-				inWorker = trimmed == "worker:"
-			}
-			finalResult = append(finalResult, line)
-		}
-		if inWorker && !inserted {
-			finalResult = append(finalResult, "    volumes:")
-			finalResult = append(finalResult, mountLine)
-		}
-		result = finalResult
-	}
-
-	return os.WriteFile(composePath, []byte(strings.Join(result, "\n")), 0644)
-}
-
-// RemoveComposeWorkerMount removes a bind mount targeting the given containerPath
-// from the worker service in docker-compose.yml.
-func RemoveComposeWorkerMount(installDir, containerPath string) error {
-	composePath := filepath.Join(installDir, ComposeSubDir, "docker-compose.yml")
-	data, err := os.ReadFile(composePath)
-	if err != nil {
-		return fmt.Errorf("reading docker-compose.yml: %w", err)
-	}
-
-	lines := strings.Split(string(data), "\n")
-	var result []string
-
-	inWorker := false
-	inWorkerVolumes := false
-
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-
-		// Detect top-level service keys
-		if strings.HasPrefix(line, "  ") && !strings.HasPrefix(line, "    ") && strings.HasSuffix(trimmed, ":") {
-			inWorker = trimmed == "worker:"
-			inWorkerVolumes = false
-		}
-
-		if inWorker && trimmed == "volumes:" {
-			inWorkerVolumes = true
-			result = append(result, line)
-			continue
-		}
-
-		if inWorkerVolumes {
-			if strings.HasPrefix(line, "      - ") {
-				entry := strings.TrimPrefix(trimmed, "- ")
-				parts := strings.SplitN(entry, ":", 2)
-				if len(parts) == 2 && parts[1] == containerPath {
-					// Skip this line (remove the mount)
-					continue
-				}
-			} else if trimmed != "" {
-				inWorkerVolumes = false
-			}
-		}
-
-		result = append(result, line)
-	}
-
-	return os.WriteFile(composePath, []byte(strings.Join(result, "\n")), 0644)
 }

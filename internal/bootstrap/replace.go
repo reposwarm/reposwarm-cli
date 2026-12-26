@@ -57,7 +57,7 @@ func isOurEnv(data []byte) bool {
 	for _, line := range strings.Split(string(data), "\n") {
 		key, _, _ := strings.Cut(strings.TrimSpace(line), "=")
 		switch key {
-		case "", "API_BEARER_TOKEN", "API_PORT", "UI_PORT", "AWS_REGION":
+		case "", "API_BEARER_TOKEN", "API_PORT", "UI_PORT", "AWS_REGION", "DYNAMODB_TABLE":
 		default:
 			return false
 		}
@@ -116,12 +116,23 @@ func removeOldStack(installDir string, log *InstallLog) (string, error) {
 		}
 	}
 	// worker.env can hold tokens that exist nowhere else.
-	backup, err := setAside(filepath.Join(composeDir, "worker.env"))
+	path := filepath.Join(composeDir, "worker.env")
+	workerEnv, err := readEnvFile(path)
+	if err != nil {
+		return "", err
+	}
+	backup, err := setAside(path)
 	if err != nil {
 		return "", err
 	}
 	if backup != "" {
 		kept = append(kept, "the old worker.env as "+backup)
+	}
+	if hub := hubSettings(workerEnv); len(hub.lines) > 0 {
+		if err := writeFileAtomic(path, hub.bytes(), 0600); err != nil {
+			return "", fmt.Errorf("keeping the hub settings: %w", err)
+		}
+		kept = append(kept, "the hub and git settings in the new worker.env")
 	}
 	msg := "Old containers and their data removed. Kept: " + strings.Join(kept, ", ")
 	return msg + processesLeft(installDir), nil
