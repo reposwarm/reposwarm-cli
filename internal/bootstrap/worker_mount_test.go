@@ -97,6 +97,7 @@ func TestHubMountLeavesAFormItCannotEditAlone(t *testing.T) {
 		"a list of two services":   {strings.Replace(composeWithVolumes("    volumes: *v\n"), "volumes:\n      - config", "volumes: &v\n"+hubLine+"      - config", 1), update | remove},
 		"volumes from a merge":     {"x-b: &b\n  volumes:\n    - config-data:/data\n" + composeWithVolumes("    <<: *b\n"), update},
 		"an anchor in use":         {composeWithVolumes("    volumes:\n      - &h /srv/hub:/data/arch-hub\n    labels:\n      - *h\n"), update | remove},
+		"a file on one line":       {`{"services":{"worker":{"image":"w","volumes":["/srv/hub:/data/arch-hub"]}}}`, update | remove},
 		"an empty worker":          {"services:\n  worker: {}\n", update},
 		"line ends of an old Mac":  {strings.ReplaceAll(composeWithVolumes("    volumes:\n"+hubLine), "\n", "\r"), update | remove},
 		"no worker":                {"services:\n  api:\n    image: a\n", update},

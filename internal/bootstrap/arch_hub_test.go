@@ -206,3 +206,22 @@ func TestLocalHubRefusesVolumesFromAnotherPlace(t *testing.T) {
 		}
 	}
 }
+
+// docker merges an override by target, so the nearest mount of both files counts.
+func TestLocalHubTakesTheNearestMountOfBothFiles(t *testing.T) {
+	for _, tc := range []struct{ name, entry, override, folder, lines string }{
+		{"above the hub", "- /srv/hub:/data/arch-hub", "- /mnt/big:/data", "/srv/hub", "      - /srv/hub:/data/arch-hub\n"},
+		{"the hub itself", "- /srv/hub:/data/arch-hub", "- /mnt/hub:/data/arch-hub", "/mnt/hub", ""},
+		{"all data, no hub", "- config-data:/data", "- /mnt/big:/data", "/mnt/big", ""},
+	} {
+		dir := install(t, TemporalComposeLocalWith(ComposeOptions{hubMount: "      " + tc.entry + "\n"}), false, map[string]string{
+			"worker.env":                  "ARCH_HUB_MODE=local\n",
+			"docker-compose.override.yml": "services:\n  worker:\n    volumes:\n      " + tc.override + "\n",
+		})
+		workerEnv, _ := readPlainEnv(filepath.Join(dir, ComposeSubDir, "worker.env"))
+		mount, lost, err := localHub(filepath.Join(dir, ComposeSubDir), workerEnv)
+		if err != nil || lost || mount.source != tc.folder || mount.lines != tc.lines {
+			t.Errorf("%s: mount = %+v, lost = %v, err = %v", tc.name, mount, lost, err)
+		}
+	}
+}
