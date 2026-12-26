@@ -124,15 +124,31 @@ func TestNewLocalAgainNamesTheOtherRegionOfTheShell(t *testing.T) {
 	dir, up := installedOnce(t, []string{"config", "worker-env", "set", "AWS_REGION", "eu-west-1"})
 	t.Setenv("AWS_REGION", "us-west-2")
 	up(false)
-	out, err := runCmd(t, "new", "--local", "--for-agent")
+	out, warnings, err := runCmdStderr(t, "new", "--local", "--for-agent")
 	if err != nil {
 		t.Fatal(err)
 	}
+	out += warnings
 	if env := hubAndRegion(t, dir)["temporal/.env"]; !strings.Contains(env, "AWS_REGION=eu-west-1\n") {
 		t.Errorf(".env:\n%s", env)
 	}
 	if !strings.Contains(out, "config worker-env set AWS_REGION us-west-2") {
 		t.Errorf("the output does not say how to change the region:\n%s", out)
+	}
+}
+
+// An earlier release dropped the region. Which one is right cannot be told, so
+// the output says it.
+func TestNewLocalAgainNamesALostBedrockRegion(t *testing.T) {
+	dir, up := installedOnce(t, []string{"config", "provider", "setup", "--non-interactive", "--provider", "bedrock", "--auth-method", "iam-role", "--region", "eu-west-1"})
+	writeTree(t, dir, map[string]string{"temporal/.env": "API_BEARER_TOKEN=x\nAPI_PORT=3000\nUI_PORT=3001\n"})
+	up(false)
+	out, warnings, err := runCmdStderr(t, "new", "--local", "--for-agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "config provider set bedrock --region eu-west-1"; !strings.Contains(out+warnings, want) {
+		t.Errorf("the output lacks %q:\n%s%s", want, out, warnings)
 	}
 }
 
@@ -170,10 +186,11 @@ func TestNewLocalGivesALostHubFolderBack(t *testing.T) {
 			up(false)
 			log := logDocker(t)
 
-			out, err := runCmd(t, append([]string{"new", "--local"}, flags...)...)
+			out, warnings, err := runCmdStderr(t, append([]string{"new", "--local"}, flags...)...)
 			if err != nil {
 				t.Fatal(err)
 			}
+			out += warnings
 
 			if after := hubAndRegion(t, dir); after["temporal/docker-compose.yml"] != before["temporal/docker-compose.yml"] {
 				t.Errorf("docker-compose.yml:\n%s", after["temporal/docker-compose.yml"])
