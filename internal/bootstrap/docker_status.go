@@ -202,6 +202,12 @@ func WaitForStartedContainer(installDir, service string, timeoutSec, startingSec
 	return waitForHealth(installDir, service, timeoutSec, startingSec, "compose", "-p", project, "-f", "docker-compose.yml")
 }
 
+// WaitForRestartedContainer is WaitForStartedContainer for the project that
+// LocalRestart uses.
+func WaitForRestartedContainer(installDir, service string, timeoutSec, startingSec int) (starting bool, err error) {
+	return waitForHealth(installDir, service, timeoutSec, startingSec, "compose")
+}
+
 func waitForHealth(installDir, service string, timeoutSec, startingSec int, compose ...string) (starting bool, err error) {
 	ps := slices.Concat(compose, []string{"ps", "--format", "json", service})
 	composeDir := filepath.Join(installDir, ComposeSubDir)
