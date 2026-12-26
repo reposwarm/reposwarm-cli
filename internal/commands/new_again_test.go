@@ -315,7 +315,7 @@ func TestNewLocalAgainFillsInAVariableOfTheMount(t *testing.T) {
 
 // Where the results are cannot be read, so nothing is written over.
 func TestNewLocalAgainStopsAtAMountItCannotRead(t *testing.T) {
-	for _, entry := range []string{"- ${NOT_SET}:/data/arch-hub", "- ${HUBDIR:?}:/data/arch-hub", "- [broken:/data/arch-hub"} {
+	for _, entry := range []string{"- ${NOT_SET}:/data/arch-hub", "- ${HUBDIR:?}:/data/arch-hub", "- type: volume\n        source: myhub\n        target: /data/arch-hub"} {
 		t.Run(entry, func(t *testing.T) {
 			dir, up := installedOnce(t)
 			composeWith(t, dir, entry)
@@ -328,10 +328,6 @@ func TestNewLocalAgainStopsAtAMountItCannotRead(t *testing.T) {
 			if after := hubAndRegion(t, dir); after["temporal/docker-compose.yml"] != before["temporal/docker-compose.yml"] {
 				t.Error("docker-compose.yml changed")
 			}
-			if strings.Contains(entry, "[") {
-				return
-			}
-
 			// The way out that the error names.
 			if _, err := runCmd(t, "config", "arch-hub", "local", filepath.Join(t.TempDir(), "hub")); err != nil {
 				t.Fatal(err)
