@@ -119,6 +119,23 @@ func TestNewLocalAgainKeepsHubAndRegion(t *testing.T) {
 	}
 }
 
+// The folder of a local hub stays mounted while the results go to git: "worker-env
+// set ARCH_HUB_MODE local" is a way back that writes no mount.
+func TestNewLocalAgainKeepsAFolderThatIsNotInUse(t *testing.T) {
+	dir, up := installedOnce(t,
+		[]string{"config", "worker-env", "set", "ARCH_HUB_MODE", "git"},
+		[]string{"config", "worker-env", "set", "ARCH_HUB_BASE_URL", "https://gitlab.com/my-org"})
+	before := hubAndRegion(t, dir)
+	up(false)
+	out, err := runCmd(t, "new", "--local", "--for-agent")
+	if err != nil || !strings.Contains(out, "Results go to https://gitlab.com/my-org/architecture-hub") {
+		t.Errorf("err = %v, output:\n%s", err, out)
+	}
+	if after := hubAndRegion(t, dir); after["temporal/docker-compose.yml"] != before["temporal/docker-compose.yml"] {
+		t.Errorf("docker-compose.yml:\n%s", after["temporal/docker-compose.yml"])
+	}
+}
+
 // A region in the shell is no order to change the saved one.
 func TestNewLocalAgainNamesTheOtherRegionOfTheShell(t *testing.T) {
 	dir, up := installedOnce(t, []string{"config", "worker-env", "set", "AWS_REGION", "eu-west-1"})
