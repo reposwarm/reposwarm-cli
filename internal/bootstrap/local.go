@@ -704,6 +704,7 @@ services:
     image: ghcr.io/reposwarm/worker:latest
     restart: on-failure
     network_mode: host
+` + strings.Join(workerStopLines("    "), "\n") + `
     env_file:
       - path: ./worker.env
         required: false

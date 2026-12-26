@@ -49,6 +49,7 @@ const MountAWSDirOff = "off"
 //   - the fake AWS key lines are removed;
 //   - the worker gets the start command that sets a dummy key only when it
 //     has no usable AWS credentials;
+//   - the worker gets the time it needs to stop, unless the file says one;
 //   - ~/.aws is mounted read-only into the worker only when its identity
 //     needs it (see workerNeedsAWSDir), unless mountAWSDir is "off"; a mount
 //     that is no longer needed is removed;
@@ -435,6 +436,7 @@ func (d *composeDoc) plan(p *patcher, bind string, wantMount bool, awsDir string
 	if err := p.planWorkerCommand(worker); err != nil {
 		return err
 	}
+	p.planWorkerStopTime(worker, rep)
 	return p.planAWSMount(worker, wantMount, awsDir, rep)
 }
 
@@ -1002,8 +1004,8 @@ func portEntries(v any) []portEntry {
 }
 
 // changedSettings lists services whose settings changed in ways the patch
-// must never make: anything but ports, the worker's command and ~/.aws
-// mount, and the fake-key environment entries. Top-level keys other than
+// must never make: anything but ports, the worker's command, added stop time
+// and ~/.aws mount, and the fake-key environment entries. Top-level keys other than
 // services must not change at all.
 func changedSettings(orig, updated []byte, before, after map[string]map[string]any) []string {
 	var out []string
@@ -1029,8 +1031,12 @@ func changedSettings(orig, updated []byte, before, after map[string]map[string]a
 			out = append(out, name+": service lost")
 			continue
 		}
-		if !reflect.DeepEqual(managedOut(name, svc), managedOut(name, got)) {
-			out = append(out, name+": settings other than ports, the worker command, the ~/.aws mount and the fake keys changed")
+		kept := managedOut(name, got)
+		if name == "worker" {
+			kept = withoutAddedStopTime(svc, kept)
+		}
+		if !reflect.DeepEqual(managedOut(name, svc), kept) {
+			out = append(out, name+": settings other than ports, the worker command and stop time, the ~/.aws mount and the fake keys changed")
 		}
 	}
 	if len(after) != len(before) {

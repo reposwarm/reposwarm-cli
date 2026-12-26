@@ -127,7 +127,9 @@ Examples:
 			fmt.Print("  Tearing down... ")
 			downCmd := exec.Command("docker", downArgs...)
 			downCmd.Dir = composeDir
+			done := bootstrap.SayWhySlow()
 			downOut, err := downCmd.CombinedOutput()
+			done()
 			if err != nil {
 				fmt.Println(output.Red("failed"))
 				fmt.Printf("\n%s\n", string(downOut))

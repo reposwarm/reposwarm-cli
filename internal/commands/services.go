@@ -311,14 +311,18 @@ Examples:
 				services = restartOrder(cfg)
 			}
 			for _, svc := range services {
-				if err := restartLocalWithWait(svc, wait, timeout); err != nil {
+				if note, err := restartLocalWithWait(svc, wait, timeout); err != nil {
 					failed = append(failed, svc)
 					results = append(results, map[string]any{"service": svc, "status": "error", "error": err.Error(), "mode": "local"})
 					if !flagJSON {
 						output.F.Printf("  %s %s: %v\n", output.Red("✗"), svc, err)
 					}
 				} else {
-					results = append(results, map[string]any{"service": svc, "status": "restarted", "mode": "local"})
+					result := map[string]any{"service": svc, "status": "restarted", "mode": "local"}
+					if note != "" {
+						result["note"] = note
+					}
+					results = append(results, result)
 				}
 			}
 			if flagJSON {
@@ -334,7 +338,7 @@ Examples:
 	}
 
 	cmd.Flags().BoolVar(&wait, "wait", true, "Wait for service to be healthy after restart")
-	cmd.Flags().IntVar(&timeout, "timeout", 30, "Max seconds to wait for healthy")
+	cmd.Flags().IntVar(&timeout, "timeout", 30, "Max seconds to wait for healthy; a container gets up to 60 more while docker does not know its health yet")
 	cmd.Flags().BoolVar(&local, "local", false, "Force local restart (skip API)")
 	return cmd
 }
@@ -529,10 +533,21 @@ Examples:
 	return cmd
 }
 
-// containerWait is how many seconds a started container gets to be healthy.
+// containerWait is how many seconds a started container gets to be healthy; a
+// restart has --timeout for it.
 // While docker does not know its health yet it gets containerStartingWait more:
 // our images look at it every 30 seconds. The tests shorten both.
 var containerWait, containerStartingWait = 30, 60
+
+// waitUntilHealthy waits until the container is healthy. When docker still does
+// not know its health at the end that is no failure, and the note says so.
+func waitUntilHealthy(look func(installDir, svc string, seconds, startingSeconds int) (bool, error), installDir, svc string, seconds int) (note string, err error) {
+	starting, err := look(installDir, svc, seconds, containerStartingWait)
+	if starting {
+		return fmt.Sprintf("%s runs, but docker does not know its health yet, so it can still fail. To see it: reposwarm services", svc), nil
+	}
+	return "", err
+}
 
 // startLocal starts a service by spawning the process, or its container in a
 // Docker install. For the API it returns when the API answers.
@@ -555,12 +570,7 @@ func startLocal(svc string, waitForContainer bool) error {
 	err = bootstrap.LocalStart(installDir, svc, bsCfg)
 	note := ""
 	if err == nil && waitForContainer {
-		starting, waitErr := bootstrap.WaitForStartedContainer(installDir, svc, containerWait, containerStartingWait)
-		if starting {
-			note = fmt.Sprintf("%s runs, but docker does not know its health yet, so it can still fail. To see it: reposwarm services", svc)
-		} else {
-			err = waitErr
-		}
+		note, err = waitUntilHealthy(bootstrap.WaitForStartedContainer, installDir, svc, containerWait)
 	}
 	if err != nil {
 		if flagJSON {
@@ -701,22 +711,25 @@ func restartOrder(cfg *config.Config) []string {
 
 // restartLocal restarts a service locally.
 func restartLocal(svc string) error {
-	return restartLocalWithWait(svc, false, 0)
+	_, err := restartLocalWithWait(svc, false, 0)
+	return err
 }
 
-func restartLocalWithWait(svc string, wait bool, timeout int) error {
+// restartLocalWithWait returns a note when the container runs, but docker does
+// not know its health yet.
+func restartLocalWithWait(svc string, wait bool, timeout int) (note string, err error) {
 	cfg, err := config.Load()
 	if err != nil {
-		return fmt.Errorf("loading config: %w", err)
+		return "", fmt.Errorf("loading config: %w", err)
 	}
 	installDir, err := resolveInstallDir(cfg)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	bsCfg := toBsConfig(cfg)
 	if err := bootstrap.LocalRestart(installDir, svc, bsCfg); err != nil {
-		return err
+		return "", err
 	}
 
 	if !flagJSON {
@@ -728,10 +741,13 @@ func restartLocalWithWait(svc string, wait bool, timeout int) error {
 		if !flagJSON {
 			output.F.Info(fmt.Sprintf("Waiting for %s to be healthy...", svc))
 		}
-		if err := bootstrap.WaitForDockerHealth(installDir, svc, timeout); err != nil {
-			return err
+		note, err = waitUntilHealthy(bootstrap.WaitForRestartedContainer, installDir, svc, timeout)
+		if err != nil {
+			return "", err
 		}
-		if !flagJSON {
+		if !flagJSON && note != "" {
+			output.F.Info(note)
+		} else if !flagJSON {
 			output.Successf("%s is healthy", svc)
 		}
 
@@ -759,7 +775,7 @@ func restartLocalWithWait(svc string, wait bool, timeout int) error {
 		}
 	}
 
-	return nil
+	return note, nil
 }
 
 func toBsConfig(cfg *config.Config) *bootstrap.Config {
