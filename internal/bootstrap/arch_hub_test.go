@@ -48,6 +48,8 @@ func TestHubMountTakesThePlaceOfEveryForm(t *testing.T) {
 		"- /srv/old:/data/arch-hub:z",
 		`- "/srv/my old:/data/arch-hub/"`,
 		"- type: bind\n        source: /srv/old\n        target: /data/arch-hub",
+		"- type: bind\n        source: /srv/old\n        target: /data/arch-hub\n\n      # mine\n        read_only: false",
+		"- /srv/old:/data/arch-hub\r",
 	} {
 		dir := install(t, TemporalComposeLocalWith(ComposeOptions{hubMount: "      " + entry + "\n"}), false, nil)
 		if err := UpdateComposeWorkerMount(dir, "/srv/new", archHubDir); err != nil {
@@ -70,13 +72,14 @@ func TestLocalHubReadsAsDockerDoes(t *testing.T) {
 		{"a variable with a comment", env, "- ${DIR}:/data/arch-hub", "/srv/x"},
 		{"variables all over", env, "- ${DIR}/a:${AT}:${HOW}", "/srv/x/a"},
 		{"variables in long syntax", env, "- type: bind\n        source: ${DIR}\n        target: ${AT}\n        read_only: ${RO}", "/srv/x"},
+		{"a variable in a variable", env, "- ${NEST}:/data/arch-hub", "/srv/x/n"},
 		{"a double slash", env, "- /srv/hub:/data//arch-hub", "/srv/hub"},
 		{"broken by an earlier release", env, "- type: bind\n      - /srv/hub:/data/arch-hub\n        source: \"/srv/cloud\"\n        target: /x", "/srv/hub"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := install(t, TemporalComposeLocalWith(ComposeOptions{hubMount: "      " + tc.entry + "\n"}), false, map[string]string{
 				"worker.env": tc.env,
-				".env":       "DIR=/srv/x # note\nAT=\"/data/arch-hub\"\nHOW=rw\nRO=false\n",
+				".env":       "DIR=/srv/x # note\nAT=\"/data/arch-hub\"\nHOW=rw\nRO=false\nNEST=${DIR}/n\n",
 			})
 			if err := checkArchHub(dir, true); err != nil {
 				t.Fatal(err)
@@ -120,7 +123,17 @@ func TestAReplaceStopsAtAHubVolumeInAnOverride(t *testing.T) {
 	if err := checkArchHub(dir, false); err != nil {
 		t.Errorf("a set-up that keeps the data: %v", err)
 	}
-	if err := checkArchHub(dir, true); err == nil || !strings.Contains(err.Error(), "mine") {
-		t.Errorf("err = %v, want one that names the volume", err)
+	if err := checkArchHub(dir, true); err == nil || !strings.Contains(err.Error(), "mine") || !strings.Contains(err.Error(), "Copy what you need") {
+		t.Errorf("err = %v, want one that names the volume and says to copy", err)
+	}
+}
+
+// A file that cannot be read can name a folder. Nothing is written over it.
+func TestLocalHubStopsAtABrokenComposeFile(t *testing.T) {
+	for _, entry := range []string{"- ~/hub:/data/arch-hub", "- /srv/hub:/data/arch-hub:z"} {
+		dir := install(t, TemporalComposeLocalWith(ComposeOptions{hubMount: "      " + entry + "\n"})+"  : bad: [\n", false, map[string]string{"worker.env": "ARCH_HUB_MODE=local\n"})
+		if err := checkArchHub(dir, false); err == nil || !strings.Contains(err.Error(), "Repair") {
+			t.Errorf("%s: err = %v, want one that says to repair the file", entry, err)
+		}
 	}
 }
