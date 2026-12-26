@@ -39,7 +39,7 @@ var proxyKeyCases = []proxyKeyCase{
 	{"a gateway URL and key set by hand", map[string]any{"provider": "anthropic"},
 		map[string]string{"ANTHROPIC_API_KEY": "sk-ant-hand", "ANTHROPIC_BASE_URL": "http://gateway"}, [][]string{setProvider("anthropic")}, "sk-ant-hand", true},
 	{"a gateway set by hand, and a saved key", map[string]any{"provider": "anthropic", "apiKey": "sk-ant-saved"},
-		map[string]string{"ANTHROPIC_API_KEY": "sk-ant-hand", "ANTHROPIC_BASE_URL": "http://gateway"}, [][]string{setProvider("anthropic")}, "sk-ant-saved", false},
+		map[string]string{"ANTHROPIC_API_KEY": "sk-ant-hand", "ANTHROPIC_BASE_URL": "http://gateway"}, [][]string{setProvider("anthropic")}, "sk-ant-hand", true},
 	{"the saved URL with a key set by hand, only the config changed", map[string]any{"provider": "litellm", "proxyUrl": "http://proxy.example:4000", "proxyKey": "other"},
 		map[string]string{"ANTHROPIC_API_KEY": `"other"`, "ANTHROPIC_BASE_URL": "http://proxy.example:4000"},
 		[][]string{{"config", "set", "provider", "anthropic"}, setupProvider("anthropic", "--api-key", "sk-ant-new")}, "sk-ant-new", false},
