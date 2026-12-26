@@ -793,6 +793,17 @@ switch removes the others from worker.env and names them:
 				authChange.readBefore(dockerDir, apiClient, apiErr)
 				authChange.keepProfile(&cfg.ProviderConfig, workerVars)
 			}
+			keys := keySetup{provider: config.Provider(provider), sameAsOld: config.Provider(provider) == oldProvider, saved: cfg.ProviderConfig, onlySaved: true, composeDir: dockerDir}
+			// This command gives what is saved
+			keys.urlGiven = workerVars["ANTHROPIC_BASE_URL"] != ""
+			keys.keyGiven = workerVars["ANTHROPIC_API_KEY"] != "" && (keys.urlGiven || keys.provider == config.ProviderAnthropic)
+			if dockerDir != "" {
+				if err := keys.fitWorker(&cfg.ProviderConfig, workerVars, nil); err != nil {
+					return err
+				}
+				keys.say(cfg.ProviderConfig)
+				keys.worker = nil // that is worker.env, not what the API has
+			}
 			if err := config.Save(cfg); err != nil {
 				return err
 			}
@@ -857,12 +868,8 @@ switch removes the others from worker.env and names them:
 			var client *api.Client
 			client, clientErr = getClient()
 			writeErr := clientErr
-			keys := keySetup{provider: config.Provider(provider), sameAsOld: config.Provider(provider) == oldProvider, saved: cfg.ProviderConfig, onlySaved: true, composeDir: dockerDir}
 			if clientErr == nil {
 				if dockerDir == "" {
-					// This command gives what is saved
-					keys.urlGiven = workerVars["ANTHROPIC_BASE_URL"] != ""
-					keys.keyGiven = workerVars["ANTHROPIC_API_KEY"] != "" && (keys.urlGiven || keys.provider == config.ProviderAnthropic)
 					if err := keys.fitWorker(&cfg.ProviderConfig, workerVars, client); err != nil {
 						return err
 					}
@@ -1332,7 +1339,6 @@ func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvid
 	toAnthropic := activeProvider == string(config.ProviderAnthropic)
 	hadKey := unquoted(existing["ANTHROPIC_API_KEY"]) != ""
 	hadProxyKey := toAnthropic && holdsProxyKey(existing)
-	keepsURL := toAnthropic && vars["ANTHROPIC_API_KEY"] == "" && holdsUnknownKey(existing)
 	if hadProxyKey {
 		if existing["ANTHROPIC_API_KEY"] != vars["ANTHROPIC_API_KEY"] {
 			removed["ANTHROPIC_API_KEY"] = existing["ANTHROPIC_API_KEY"]
@@ -1352,7 +1358,7 @@ func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvid
 					if changed && ok && value != newValue {
 						removed[key] = value
 					}
-				} else if ok && prov != activeProvider && !(keepsURL && key == "ANTHROPIC_BASE_URL") {
+				} else if ok && prov != activeProvider {
 					removed[key] = value
 					delete(existing, key)
 				}
@@ -1383,11 +1389,8 @@ func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvid
 		return err
 	}
 	sayRemovedKeys(removed, activeProvider)
-	if toAnthropic && unquoted(existing["ANTHROPIC_API_KEY"]) == "" {
+	if toAnthropic && unquoted(existing["ANTHROPIC_API_KEY"]) == "" && !isGateway(unquoted(existing["ANTHROPIC_BASE_URL"])) {
 		sayAnthropicKeyNeeded()
-	}
-	if keepsURL {
-		sayUnknownKeyStays()
 	}
 	return nil
 }

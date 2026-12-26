@@ -21,18 +21,14 @@ func holdsProxyKey(env map[string]string) bool {
 	return key != "" && key == savedProviderConfig().ProxyKey
 }
 
-// holdsUnknownKey reports whether another key sits next to a base URL. It can
-// be a newer key of that proxy, or the user's Anthropic key.
-func holdsUnknownKey(env map[string]string) bool {
-	return unquoted(env["ANTHROPIC_API_KEY"]) != "" && unquoted(env["ANTHROPIC_BASE_URL"]) != "" && !holdsProxyKey(env)
-}
-
 func unquoted(value string) string { return strings.Trim(value, `"'`) }
 
+// sayUnknownKeyStays is for a key next to a base URL that is not known to be the
+// proxy's: it can be a newer key of that proxy, or the user's Anthropic key.
 func sayUnknownKeyStays() {
 	say("warning", "The worker still uses the URL in ANTHROPIC_BASE_URL. The CLI cannot tell whether ANTHROPIC_API_KEY belongs to it or is your Anthropic key, so both stay. To use Anthropic, remove the URL, set your Anthropic key if it is not that one yet, then restart the worker:")
 	say("note", "  "+unsetCommand("ANTHROPIC_BASE_URL"))
-	if os.Getenv("ANTHROPIC_API_KEY") != "" { // it would replace one that is not saved
+	if os.Getenv("ANTHROPIC_API_KEY") != "" || savedProviderConfig().APIKey != "" { // it would replace one that is not saved
 		say("note", "  "+giveAnthropicKeyCommand)
 		return
 	}
@@ -59,6 +55,13 @@ func sayAnthropicKeyNeeded() {
 	}
 	say("warning", "The CLI sees no Anthropic key in the worker env."+why+" Set one, then restart the worker:")
 	say("note", "  "+setAnthropicKeyCommand)
+}
+
+// sayURLFirst is for a worker with a base URL and no key.
+func sayURLFirst() {
+	say("warning", "The worker has a proxy URL in ANTHROPIC_BASE_URL, and an Anthropic key would go there. Remove the URL first:")
+	say("note", "  "+unsetCommand("ANTHROPIC_BASE_URL"))
+	sayAnthropicKeyNeeded()
 }
 
 // sayWhatASwitchLeaves follows a provider command without Docker, after vars were
@@ -109,9 +112,7 @@ func sayWhatASwitchLeaves(client *api.Client, oldProvider, provider string, vars
 	if urlFirst && hasKey {
 		sayUnknownKeyStays()
 	} else if urlFirst {
-		say("warning", "The worker has a proxy URL in ANTHROPIC_BASE_URL, and an Anthropic key would go there. Remove the URL first:")
-		say("note", "  "+unsetCommand("ANTHROPIC_BASE_URL"))
-		sayAnthropicKeyNeeded()
+		sayURLFirst()
 	} else if needsKey && !hasKey {
 		sayAnthropicKeyNeeded()
 	} else if needsKey && (isSwitch || writeErr != nil) {
