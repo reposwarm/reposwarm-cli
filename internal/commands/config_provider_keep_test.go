@@ -14,7 +14,12 @@ import (
 const (
 	urlA = "http://a.example:4000"
 	urlB = "http://b.example:4000"
+
+	unsetURL = "reposwarm config worker-env unset ANTHROPIC_BASE_URL"
 )
+
+// gatewayUser gave the key of an own gateway as the Anthropic key.
+var gatewayUser = map[string]any{"provider": "anthropic", "apiKey": "ant-saved"}
 
 func anthropicKey(key string) string { return "ANTHROPIC_API_KEY=" + key + "\n" }
 
@@ -97,8 +102,16 @@ func TestProviderSetupKeepsWhatIsNotGiven(t *testing.T) {
 			setupProvider("anthropic"), map[string]any{"apiKey": "ant-saved", "proxyKey": "key-a"}, anthropicKey("ant-saved"), ""},
 		{"a gateway set by hand stays with its key", map[string]any{"provider": "anthropic", "apiKey": "ant-saved"}, proxyPair(urlB, "key-hand"),
 			setupProvider("anthropic"), map[string]any{"apiKey": "ant-saved"}, proxyPair(urlB, "key-hand"), ""},
-		{"the saved key next to a proxy URL that was left", map[string]any{"provider": "anthropic", "apiKey": "ant-saved"}, proxyPair(urlB, "ant-saved"),
-			setupProvider("anthropic"), map[string]any{"apiKey": "ant-saved"}, anthropicKey("ant-saved"), "ANTHROPIC_BASE_URL"},
+		{"a gateway set by hand stays with the saved key", gatewayUser, proxyPair(urlB, "ant-saved"),
+			setupProvider("anthropic", "--model", "opus"), map[string]any{"apiKey": "ant-saved"}, proxyPair(urlB, "ant-saved"), unsetURL},
+		{"a gateway set by hand, its key given again", gatewayUser, proxyPair(urlB, "ant-saved"),
+			setupProvider("anthropic", "--api-key", "ant-saved"), map[string]any{"apiKey": "ant-saved"}, proxyPair(urlB, "ant-saved"), unsetURL},
+		{"a gateway whose key is also saved as the proxy's", map[string]any{"provider": "anthropic", "apiKey": "key-a", "proxyUrl": urlA, "proxyKey": "key-a"}, proxyPair(urlB, "key-a"),
+			setupProvider("anthropic", "--model", "opus"), map[string]any{"apiKey": "key-a", "proxyUrl": urlA, "proxyKey": "key-a"}, proxyPair(urlB, "key-a"), unsetURL},
+		{"a gateway without a key stays", map[string]any{"provider": "anthropic"}, "ANTHROPIC_BASE_URL=" + urlB + "\n",
+			setupProvider("anthropic"), map[string]any{}, "ANTHROPIC_BASE_URL=" + urlB + "\n", unsetURL},
+		{"a new key takes the place of a gateway", gatewayUser, proxyPair(urlB, "ant-saved"),
+			setupProvider("anthropic", "--api-key", "ant-new"), map[string]any{"apiKey": "ant-new"}, anthropicKey("ant-new"), "Not saved anywhere else"},
 		{"back to anthropic", map[string]any{"provider": "bedrock", "apiKey": "ant-saved"}, bedrockEnv,
 			setupProvider("anthropic"), map[string]any{"apiKey": "ant-saved"}, anthropicKey("ant-saved"), ""},
 		{"back to litellm", map[string]any{"provider": "bedrock", "proxyUrl": urlA, "proxyKey": "key-a"}, bedrockEnv,
@@ -134,6 +147,51 @@ func TestProviderSetupKeepsWhatIsNotGiven(t *testing.T) {
 			checkKept(t, tc, func() map[string]string { return readEnvLines(path) })
 		})
 	}
+}
+
+// 'provider set' with Docker asks the same table. It gives the saved values.
+func TestProviderSetWithDockerKeepsAKeyAtItsURL(t *testing.T) {
+	savedA := map[string]any{"provider": "litellm", "apiKey": "ant-saved", "proxyUrl": urlA, "proxyKey": "key-a"}
+	keptA := map[string]any{"apiKey": "ant-saved", "proxyUrl": urlA, "proxyKey": "key-a"}
+	onlyKey := map[string]any{"apiKey": "ant-saved"}
+	const askForBoth = "--proxy-url <url> --proxy-key <key>"
+	for _, tc := range []keepCase{
+		{"anthropic, an own gateway", gatewayUser, proxyPair(urlB, "ant-saved"),
+			setProvider("anthropic", "--model", "opus"), onlyKey, proxyPair(urlB, "ant-saved"), unsetURL},
+		{"anthropic, a gateway and its key set by hand", gatewayUser, proxyPair(urlB, "key-hand"),
+			setProvider("anthropic"), onlyKey, proxyPair(urlB, "key-hand"), unsetURL},
+		{"anthropic, a gateway without a key", gatewayUser, "ANTHROPIC_BASE_URL=" + urlB + "\n",
+			setProvider("anthropic"), onlyKey, "ANTHROPIC_BASE_URL=" + urlB + "\n", unsetURL},
+		{"anthropic, no URL", gatewayUser, "", setProvider("anthropic"), onlyKey, anthropicKey("ant-saved"), ""},
+		{"back to anthropic", savedA, proxyPair(urlA, "key-a"), setProvider("anthropic"), keptA, anthropicKey("ant-saved"), ""},
+		{"back to anthropic, a proxy set by hand", savedA, proxyPair(urlB, "key-hand"),
+			setProvider("anthropic"), keptA, anthropicKey("ant-saved"), "Not saved anywhere else: ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL"},
+		{"back to anthropic, a gateway with the saved key", map[string]any{"provider": "litellm", "apiKey": "ant-saved"}, proxyPair(urlB, "ant-saved"),
+			setProvider("anthropic"), onlyKey, proxyPair(urlB, "ant-saved"), unsetURL},
+		{"back to anthropic, only the config has the new URL", map[string]any{"provider": "litellm", "apiKey": "ant-saved", "proxyUrl": urlB, "proxyKey": "key-a"}, proxyPair(urlA, "key-a"),
+			setProvider("anthropic"), map[string]any{"apiKey": "ant-saved", "proxyUrl": urlB, "proxyKey": "key-a"}, anthropicKey("ant-saved"), "ANTHROPIC_BASE_URL"},
+		{"litellm, this URL", savedA, proxyPair(urlA, "key-a"), setProvider("litellm"), keptA, proxyPair(urlA, "key-a"), ""},
+		{"litellm, only the config has the new URL", map[string]any{"provider": "litellm", "proxyUrl": urlB, "proxyKey": "key-a"}, proxyPair(urlA, "key-a"),
+			setProvider("litellm"), map[string]any{"proxyUrl": urlB, "proxyKey": "key-a"}, proxyPair(urlA, "key-a"), askForBoth},
+		{"litellm, the config has a new URL and key", savedA, proxyPair(urlB, "key-hand"), setProvider("litellm"), keptA, proxyPair(urlA, "key-a"), ""},
+		{"litellm, a proxy key without a URL", map[string]any{"provider": "litellm", "proxyKey": "key-a"}, "",
+			setProvider("litellm"), map[string]any{"proxyKey": "key-a"}, "", askForBoth},
+		{"to litellm", map[string]any{"provider": "anthropic", "apiKey": "ant-saved", "proxyUrl": urlA, "proxyKey": "key-a"}, anthropicKey("ant-saved"),
+			setProvider("litellm"), keptA, proxyPair(urlA, "key-a"), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := dockerInstallWithEnv(t, tc.saved, tc.env)
+			checkKept(t, tc, func() map[string]string { return readEnvLines(path) })
+		})
+	}
+}
+
+// The worker uses the shell's key with a proxy that was set by hand.
+func TestProviderSetWithDockerAndAProxysKeyInTheShell(t *testing.T) {
+	path := dockerInstallWithEnv(t, map[string]any{"provider": "litellm", "proxyUrl": urlA, "proxyKey": "key-a"}, proxyPair(urlB, "key-hand"))
+	t.Setenv("ANTHROPIC_API_KEY", "key-hand")
+	checkKept(t, keepCase{args: setProvider("anthropic"), wantSaved: map[string]any{"proxyUrl": urlA, "proxyKey": "key-a"}, wantWorker: proxyPair(urlB, "key-hand"), says: unsetURL},
+		func() map[string]string { return readEnvLines(path) })
 }
 
 // Without Docker the API shows no key, only that there is one.
