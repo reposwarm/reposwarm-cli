@@ -50,7 +50,7 @@ func TestWhatHappensToTheWorkersURLAndKey(t *testing.T) {
 		{"another URL, a URL given", "litellm", another, onlyURL, aURL, cells{send, send, hold}, all(send), all(send)},
 		{"another URL, both given", "litellm", another, urlAndKey, both, all(send), all(send), all(send)},
 		{"no URL here or there", "litellm", nobody, neither, nothing, all(hold), all(send), all(send)},
-		{"no URL here, another there", "litellm", another, neither, nothing, all(keep), all(keep), all(keep)},
+		{"no URL here, another there", "litellm", another, neither, nothing, all(keep), all(keep), cells{keep, send, keep}},
 		{"no URL here, a key given for the one there", "litellm", another, onlyKey, aKey, all(send), all(send), all(send)},
 	}
 	for _, tc := range tests {

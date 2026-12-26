@@ -108,6 +108,8 @@ func TestProviderSetupKeepsWhatIsNotGiven(t *testing.T) {
 			setupProvider("anthropic", "--api-key", "ant-saved"), map[string]any{"apiKey": "ant-saved"}, proxyPair(urlB, "ant-saved"), unsetURL},
 		{"a gateway whose key is also saved as the proxy's", map[string]any{"provider": "anthropic", "apiKey": "key-a", "proxyUrl": urlA, "proxyKey": "key-a"}, proxyPair(urlB, "key-a"),
 			setupProvider("anthropic", "--model", "opus"), map[string]any{"apiKey": "key-a", "proxyUrl": urlA, "proxyKey": "key-a"}, proxyPair(urlB, "key-a"), unsetURL},
+		{"a gateway with the key of the saved proxy", map[string]any{"provider": "anthropic", "apiKey": "ant-saved", "proxyUrl": urlA, "proxyKey": "key-a"}, proxyPair(urlB, "key-a"),
+			setupProvider("anthropic", "--model", "opus"), map[string]any{"apiKey": "ant-saved", "proxyUrl": urlA, "proxyKey": "key-a"}, proxyPair(urlB, "key-a"), unsetURL},
 		{"a gateway without a key stays", map[string]any{"provider": "anthropic"}, "ANTHROPIC_BASE_URL=" + urlB + "\n",
 			setupProvider("anthropic"), map[string]any{}, "ANTHROPIC_BASE_URL=" + urlB + "\n", unsetURL},
 		{"a new key takes the place of a gateway", gatewayUser, proxyPair(urlB, "ant-saved"),
@@ -176,6 +178,10 @@ func TestProviderSetWithDockerKeepsAKeyAtItsURL(t *testing.T) {
 		{"litellm, the config has a new URL and key", savedA, proxyPair(urlB, "key-hand"), setProvider("litellm"), keptA, proxyPair(urlA, "key-a"), ""},
 		{"litellm, a proxy key without a URL", map[string]any{"provider": "litellm", "proxyKey": "key-a"}, "",
 			setProvider("litellm"), map[string]any{"proxyKey": "key-a"}, "", askForBoth},
+		{"to litellm, no URL saved, the Anthropic key at a proxy", gatewayUser, proxyPair(urlB, "ant-saved"),
+			setProvider("litellm"), onlyKey, "ANTHROPIC_BASE_URL=" + urlB + "\n", "ANTHROPIC_API_KEY"},
+		{"to litellm, no URL saved, a proxy set by hand", gatewayUser, proxyPair(urlB, "key-hand"),
+			setProvider("litellm"), onlyKey, proxyPair(urlB, "key-hand"), "The worker keeps its own proxy URL and key"},
 		{"to litellm", map[string]any{"provider": "anthropic", "apiKey": "ant-saved", "proxyUrl": urlA, "proxyKey": "key-a"}, anthropicKey("ant-saved"),
 			setProvider("litellm"), keptA, proxyPair(urlA, "key-a"), ""},
 	} {
@@ -183,6 +189,22 @@ func TestProviderSetWithDockerKeepsAKeyAtItsURL(t *testing.T) {
 			path := dockerInstallWithEnv(t, tc.saved, tc.env)
 			checkKept(t, tc, func() map[string]string { return readEnvLines(path) })
 		})
+	}
+}
+
+// What stays in the worker can be another value than the one given.
+func TestSetupWithJSONHidesTheWorkersURLAndKey(t *testing.T) {
+	saved := map[string]any{"provider": "anthropic", "apiKey": "ant-saved", "proxyUrl": urlA, "proxyKey": "key-a"}
+	path := dockerInstallWithEnv(t, saved, proxyPair(secretURL, "key-a"))
+	out, err := runCmd(t, setupProvider("litellm", "--proxy-url", urlA, "--json")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := keysAndURL(readEnvLines(path)); !maps.Equal(got, envOf(proxyPair(secretURL, "key-a"))) {
+		t.Errorf("worker = %v", got)
+	}
+	if strings.Contains(out, "pwd12345") || strings.Contains(out, "key-a") {
+		t.Errorf("the output shows a password or a key:\n%s", out)
 	}
 }
 
