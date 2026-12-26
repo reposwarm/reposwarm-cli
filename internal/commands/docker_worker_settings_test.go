@@ -78,6 +78,8 @@ func TestNoModelForAWorkerOfAnotherProvider(t *testing.T) {
 	for _, tc := range []struct{ provider, env, want string }{
 		{"bedrock", anthropicKey("sk-ant-saved") + "ANTHROPIC_MODEL=claude-sonnet-5-5\n", "reposwarm config provider set bedrock"},
 		{"anthropic", "CLAUDE_CODE_USE_BEDROCK=1\nANTHROPIC_MODEL=" + oldModel + "\n", "reposwarm config provider set anthropic"},
+		{"anthropic", "CLAUDE_CODE_USE_BEDROCK=\"1\"\nANTHROPIC_MODEL=" + oldModel + "\n", "reposwarm config provider set anthropic"},
+		{"litellm", anthropicKey("sk-ant-saved") + "ANTHROPIC_MODEL=claude-sonnet-5-5\n", "reposwarm config provider set litellm"},
 	} {
 		for _, args := range [][]string{{"config", "model", "set", "opus", "--sync"}, {"config", "model", "pin"}} {
 			path := dockerInstallWithEnv(t, map[string]any{"provider": tc.provider, "apiKey": "sk-ant-saved"}, tc.env)
@@ -95,6 +97,25 @@ func TestNoModelForAWorkerOfAnotherProvider(t *testing.T) {
 			if got := readEnvLines(path)["ANTHROPIC_MODEL"]; model != "" && got != model {
 				t.Errorf("%s, %v: the model is %q after the printed command, want %q", tc.provider, args, got, model)
 			}
+		}
+	}
+}
+
+func TestAModelForAWorkerOfTheSameProvider(t *testing.T) {
+	for _, tc := range []struct{ name, provider, env string }{
+		{"nothing yet", "litellm", ""},
+		{"an own gateway", "anthropic", proxyPair("https://gw.example", "sk-ant-saved")},
+		{"an own gateway without a key", "anthropic", "ANTHROPIC_BASE_URL=https://gw.example\n"},
+		{"a proxy without a key", "litellm", "ANTHROPIC_BASE_URL=" + urlA + "\n"},
+		{"quoted, with a base URL", "bedrock", "CLAUDE_CODE_USE_BEDROCK=\"1\"\nANTHROPIC_BASE_URL=https://gw.example\n"},
+	} {
+		path := dockerInstallWithEnv(t, map[string]any{"provider": tc.provider, "apiKey": "sk-ant-saved", "proxyUrl": urlA}, tc.env)
+		out, err := runCmd(t, "config", "model", "set", "my-model", "--sync")
+		if tc.provider != "litellm" {
+			out, err = runCmd(t, "config", "model", "set", "opus", "--sync")
+		}
+		if err != nil || readEnvLines(path)["ANTHROPIC_MODEL"] != loadTestConfig(t).DefaultModel {
+			t.Errorf("%s: %v, worker.env %v\n%s", tc.name, err, readEnvLines(path), out)
 		}
 	}
 }
