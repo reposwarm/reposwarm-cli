@@ -137,3 +137,83 @@ func TestLocalHubStopsAtABrokenComposeFile(t *testing.T) {
 		}
 	}
 }
+
+// The results can be in a folder below the one that is mounted.
+func TestLocalHubFindsTheMountAboveThePath(t *testing.T) {
+	for _, tc := range []struct{ name, path, entry, folder string }{
+		{"below the hub's folder", "/data/arch-hub/team", "- /srv/hub:/data/arch-hub", "/srv/hub"},
+		{"the folder of all data", "/data/arch-hub", "- /srv/all:/data", "/srv/all"},
+		{"the nearest", "/data/arch-hub/team", "- /srv/team:/data/arch-hub/team\n      - /srv/hub:/data/arch-hub", "/srv/team"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := install(t, TemporalComposeLocalWith(ComposeOptions{hubMount: "      " + tc.entry + "\n"}), false, map[string]string{
+				"worker.env": "ARCH_HUB_MODE=local\nARCH_HUB_LOCAL_PATH=" + tc.path + "\n",
+			})
+			workerEnv, _ := readPlainEnv(filepath.Join(dir, ComposeSubDir, "worker.env"))
+			mount, lost, err := localHub(filepath.Join(dir, ComposeSubDir), workerEnv)
+			if err != nil || lost || mount.source != tc.folder || !strings.Contains(mount.lines, tc.folder+":") {
+				t.Errorf("mount = %+v, lost = %v, err = %v", mount, lost, err)
+			}
+		})
+	}
+}
+
+// A path of the user's own in the volume stays there; only a replace deletes it.
+func TestAReplaceStopsAtAPathInTheVolume(t *testing.T) {
+	dir := install(t, TemporalComposeLocal(), false, map[string]string{"worker.env": "ARCH_HUB_MODE=local\nARCH_HUB_LOCAL_PATH=/data/results\n"})
+	if err := checkArchHub(dir, false); err != nil {
+		t.Error(err)
+	}
+	if err := checkArchHub(dir, true); err == nil || !strings.Contains(err.Error(), "/old/results") {
+		t.Errorf("err = %v, want one that shows the results", err)
+	}
+	if got := DescribeArchHub(dir); got != "/data/results in the worker" {
+		t.Errorf("results go to %q", got)
+	}
+}
+
+// A variable of another shell leaves a path that is not the user's folder.
+func TestLocalHubRefusesAnUnsetVariable(t *testing.T) {
+	for entry, fails := range map[string]bool{"- ${NOT_SET}/results:/data/arch-hub": true, "- $NOT_SET/results:/data/arch-hub": true, "- ${NOT_SET:-/srv}/results:/data/arch-hub": false, "- /srv/$$x:/data/arch-hub": false} {
+		dir := install(t, TemporalComposeLocalWith(ComposeOptions{hubMount: "      " + entry + "\n"}), false, map[string]string{"worker.env": "ARCH_HUB_MODE=local\n"})
+		if err := checkArchHub(dir, false); (err != nil) != fails {
+			t.Errorf("%s: err = %v", entry, err)
+		}
+	}
+}
+
+// An alias has no anchor in the new file.
+func TestLocalHubWritesAnAliasOut(t *testing.T) {
+	compose := TemporalComposeLocalWith(ComposeOptions{hubMount: "      - type: bind\n        source: /srv/hub\n        target: /data/arch-hub\n        bind: *b\n"})
+	compose = strings.Replace(compose, "services:", "x-b: &b\n  create_host_path: true\nservices:", 1)
+	dir := install(t, compose, false, map[string]string{"worker.env": "ARCH_HUB_MODE=local\n"})
+	workerEnv, _ := readPlainEnv(filepath.Join(dir, ComposeSubDir, "worker.env"))
+	mount, _, err := localHub(filepath.Join(dir, ComposeSubDir), workerEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := workerMounts(t, TemporalComposeLocalWith(ComposeOptions{hubMount: mount.lines})); got != "/data /data/arch-hub" {
+		t.Errorf("mounts = %s", got)
+	}
+}
+
+// A layout that the edit does not know is named and left as it is.
+func TestHubMountLeavesAnUnknownLayoutAlone(t *testing.T) {
+	plain := TemporalComposeLocal()
+	for name, compose := range map[string]string{
+		"a comment after volumes": strings.Replace(plain, "    volumes:\n      - config-data:/data\n\n  ui:", "    volumes: # mine\n      - config-data:/data\n\n  ui:", 1),
+		"a flow list":             strings.Replace(plain, "    volumes:\n      - config-data:/data\n\n  ui:", "    volumes: [\"config-data:/data\"]\n\n  ui:", 1),
+		"a comment after worker":  strings.Replace(plain, "  worker:\n", "  worker: # mine\n", 1),
+	} {
+		if compose == plain {
+			t.Fatalf("%s: the text was not changed", name)
+		}
+		dir := install(t, compose, false, nil)
+		if err := UpdateComposeWorkerMount(dir, "/srv/hub", archHubDir); err == nil || !strings.Contains(err.Error(), "/srv/hub:/data/arch-hub") {
+			t.Errorf("%s: err = %v, want one with the line to add", name, err)
+		}
+		if after := readFile(t, composeFile(dir)); after != compose {
+			t.Errorf("%s: the file changed", name)
+		}
+	}
+}

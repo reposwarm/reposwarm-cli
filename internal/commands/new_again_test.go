@@ -137,6 +137,19 @@ func TestNewLocalAgainNamesTheOtherRegionOfTheShell(t *testing.T) {
 	}
 }
 
+// The set-up drops the other lines of .env, so the values are written out.
+func TestNewLocalAgainFillsInTheRegion(t *testing.T) {
+	dir, up := installedOnce(t)
+	writeTree(t, dir, map[string]string{"temporal/.env": "API_BEARER_TOKEN=x\nREG=eu-west-1\nAWS_REGION=${REG}\nDYNAMODB_TABLE=${REG}-t # mine\n"})
+	up(false)
+	if _, err := runCmd(t, "new", "--local", "--for-agent"); err != nil {
+		t.Fatal(err)
+	}
+	if env := hubAndRegion(t, dir)["temporal/.env"]; !strings.Contains(env, "AWS_REGION=eu-west-1\nDYNAMODB_TABLE=eu-west-1-t\n") {
+		t.Errorf(".env:\n%s", env)
+	}
+}
+
 // An earlier release dropped the region. Which one is right cannot be told, so
 // the output says it.
 func TestNewLocalAgainNamesALostBedrockRegion(t *testing.T) {
