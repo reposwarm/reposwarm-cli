@@ -73,9 +73,9 @@ Examples:
 				return err
 			}
 
-			// A key in the shell that is the saved proxy key is no Anthropic key
+			// The saved proxy key, or a key next to a gateway's URL, is no Anthropic key
 			shellKey := os.Getenv("ANTHROPIC_API_KEY")
-			if shellKey == cfg.ProviderConfig.ProxyKey {
+			if shellKey == cfg.ProviderConfig.ProxyKey || config.IsGateway(os.Getenv("ANTHROPIC_BASE_URL")) {
 				shellKey = ""
 			}
 
@@ -793,6 +793,17 @@ switch removes the others from worker.env and names them:
 				authChange.readBefore(dockerDir, apiClient, apiErr)
 				authChange.keepProfile(&cfg.ProviderConfig, workerVars)
 			}
+			keys := keySetup{provider: config.Provider(provider), sameAsOld: config.Provider(provider) == oldProvider, saved: cfg.ProviderConfig, onlySaved: true, composeDir: dockerDir}
+			// This command gives what is saved
+			keys.urlGiven = workerVars["ANTHROPIC_BASE_URL"] != ""
+			keys.keyGiven = workerVars["ANTHROPIC_API_KEY"] != "" && (keys.urlGiven || keys.provider == config.ProviderAnthropic)
+			if dockerDir != "" {
+				if err := keys.fitWorker(&cfg.ProviderConfig, workerVars, nil); err != nil {
+					return err
+				}
+				keys.say(cfg.ProviderConfig)
+				keys.worker = nil // that is worker.env, not what the API has
+			}
 			if err := config.Save(cfg); err != nil {
 				return err
 			}
@@ -860,12 +871,8 @@ switch removes the others from worker.env and names them:
 			var client *api.Client
 			client, clientErr = getClient()
 			writeErr := clientErr
-			keys := keySetup{provider: config.Provider(provider), sameAsOld: config.Provider(provider) == oldProvider, saved: cfg.ProviderConfig, onlySaved: true, composeDir: dockerDir}
 			if clientErr == nil {
 				if dockerDir == "" {
-					// This command gives what is saved
-					keys.urlGiven = workerVars["ANTHROPIC_BASE_URL"] != ""
-					keys.keyGiven = workerVars["ANTHROPIC_API_KEY"] != "" && (keys.urlGiven || keys.provider == config.ProviderAnthropic)
 					if err := keys.fitWorker(&cfg.ProviderConfig, workerVars, client); err != nil {
 						return err
 					}
@@ -1301,11 +1308,11 @@ var providerExclusiveVars = map[string][]string{
 func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvider, oldProvider string, droppedPins map[string]string) error {
 	existing := readEnvLines(path)
 	removed := map[string]string{}
+	saved := savedProviderConfig() // before this command
 	changed := activeProvider != oldProvider || activeProvider != providerInFile(existing)
 	toAnthropic := activeProvider == string(config.ProviderAnthropic)
 	hadKey := unquoted(existing["ANTHROPIC_API_KEY"]) != ""
 	hadProxyKey := toAnthropic && holdsProxyKey(existing)
-	keepsURL := toAnthropic && vars["ANTHROPIC_API_KEY"] == "" && holdsUnknownKey(existing)
 	if hadProxyKey {
 		if existing["ANTHROPIC_API_KEY"] != vars["ANTHROPIC_API_KEY"] {
 			removed["ANTHROPIC_API_KEY"] = existing["ANTHROPIC_API_KEY"]
@@ -1321,11 +1328,12 @@ func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvid
 			for _, key := range exclusiveKeys {
 				value, ok := existing[key]
 				if newValue, inNew := vars[key]; inNew {
-					// A switch can replace a value the user set by hand
-					if changed && ok && value != newValue {
+					// This can replace a value the user set by hand
+					isPair := key == "ANTHROPIC_API_KEY" || key == "ANTHROPIC_BASE_URL"
+					if ok && value != newValue && (changed || (isPair && !isSavedPairValue(saved, value))) {
 						removed[key] = value
 					}
-				} else if ok && prov != activeProvider && !(keepsURL && key == "ANTHROPIC_BASE_URL") {
+				} else if ok && prov != activeProvider {
 					removed[key] = value
 					delete(existing, key)
 				}
@@ -1355,12 +1363,9 @@ func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvid
 		}
 		return err
 	}
-	sayRemovedKeys(removed, activeProvider)
-	if toAnthropic && unquoted(existing["ANTHROPIC_API_KEY"]) == "" {
+	sayRemovedKeys(removed, activeProvider, activeProvider != oldProvider)
+	if toAnthropic && unquoted(existing["ANTHROPIC_API_KEY"]) == "" && !config.IsGateway(unquoted(existing["ANTHROPIC_BASE_URL"])) {
 		sayAnthropicKeyNeeded()
-	}
-	if keepsURL {
-		sayUnknownKeyStays()
 	}
 	return nil
 }
