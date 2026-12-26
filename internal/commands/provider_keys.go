@@ -47,7 +47,8 @@ import (
 // so there it also sends where the table holds back because of another key (to
 // LiteLLM), and a change of provider replaces another key and another URL. To
 // Anthropic it does not when there is no key to send, or when it is the key that
-// the worker uses with that URL.
+// the worker uses with that URL. To LiteLLM with no URL of ours only a saved key
+// leaves.
 type keyMove int
 
 const (
@@ -92,7 +93,7 @@ func (k *keySetup) decide(workerURL, workerKey owner, sendsURL, sendsKey bool) k
 	switch {
 	case !sendsURL && workerURL == nobody && !docker:
 		return holdBack
-	case !sendsURL && workerURL == another && !k.keyGiven:
+	case !sendsURL && workerURL == another && !k.keyGiven && !(isSwitch && workerKey == ours):
 		return keepWorkers
 	case !sendsURL:
 		return sendOurs
@@ -135,8 +136,9 @@ func (k *keySetup) fitWorker(pc *config.ProviderConfig, vars map[string]string, 
 		delete(vars, "ANTHROPIC_API_KEY")
 	}
 	if k.provider == config.ProviderAnthropic && k.composeDir != "" && workerURL == another {
-		if isSameKey(shownKey, k.saved.ProxyKey) && k.saved.APIKey != k.saved.ProxyKey {
-			workerURL = ours // the saved proxy's, only the config has a newer one
+		isProxys := isSameKey(shownKey, k.saved.ProxyKey) && k.saved.APIKey != k.saved.ProxyKey
+		if isProxys && (!k.sameAsOld || k.saved.ProxyURL == "") {
+			workerURL = ours // only the config has a newer one, or none
 		} else if isSameKey(shownKey, vars["ANTHROPIC_API_KEY"]) {
 			k.keyGiven = false // it is no new key
 		}
@@ -253,6 +255,9 @@ func (k *keySetup) sayKept(pc config.ProviderConfig, workerURL, workerKey owner,
 	switch {
 	case k.provider == config.ProviderLiteLLM && workerURL == another && pc.ProxyURL != "":
 		say("note", "The worker keeps its own proxy URL and key, "+notTheSaved(isMasked(address))+". This sends the saved ones:")
+	case k.provider == config.ProviderLiteLLM && workerURL == another && k.composeDir != "" && !k.sameAsOld:
+		say("note", "The worker keeps its own proxy URL and key: no proxy URL is saved")
+		return true
 	case sendsKey:
 		say("note", "The worker keeps its own ANTHROPIC_API_KEY, "+notTheSaved(isMasked(key))+". This sends the saved one:")
 	default:
@@ -282,7 +287,7 @@ func (k *keySetup) sayHeld(pc config.ProviderConfig, workerURL, workerKey owner,
 	case k.provider == config.ProviderAnthropic && workerURL == ours:
 		say("warning", "The worker has the saved proxy URL with a key that is not a saved one, so nothing was sent. To use Anthropic and lose that key, send yours, then restart the worker:")
 	case k.provider == config.ProviderAnthropic:
-		say("warning", "The worker has another URL in ANTHROPIC_BASE_URL, so the Anthropic key was not sent: it would go there. If that is your own gateway, you can still send it a key: "+setAnthropicKeyCommand+". To use Anthropic, remove the URL, send the key, then restart the worker:")
+		say("warning", "The worker has another URL in ANTHROPIC_BASE_URL, so the Anthropic key was not sent: it would go there. If that is your own gateway and it needs another key: reposwarm config worker-env set ANTHROPIC_API_KEY <the gateway's key>. To use Anthropic, remove the URL, send the key, then restart the worker:")
 		say("note", "  "+unsetCommand("ANTHROPIC_BASE_URL"))
 	case k.noURL:
 		return false // say and sayWhatASwitchLeaves tell

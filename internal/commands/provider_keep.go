@@ -147,10 +147,11 @@ func (k *keySetup) say(pc config.ProviderConfig) {
 // printable returns vars with a key or URL that the user did not type now hidden.
 func (k *keySetup) printable(vars map[string]string) map[string]string {
 	shown := maps.Clone(vars)
-	if _, ok := vars["ANTHROPIC_API_KEY"]; ok && (!k.keyGiven || k.fromShell) {
+	areWorkers := k.move != sendOurs // what stays there, not what was given
+	if _, ok := vars["ANTHROPIC_API_KEY"]; ok && (!k.keyGiven || k.fromShell || areWorkers) {
 		shown["ANTHROPIC_API_KEY"] = "<the saved key>"
 	}
-	if url, ok := vars["ANTHROPIC_BASE_URL"]; ok && !k.urlGiven {
+	if url, ok := vars["ANTHROPIC_BASE_URL"]; ok && (!k.urlGiven || areWorkers) {
 		shown["ANTHROPIC_BASE_URL"] = config.RedactURL(url)
 	}
 	return shown
