@@ -287,6 +287,9 @@ func LocalStop(installDir string, service string, cfg *Config) error {
 			return err
 		}
 		ToldToEnd(service, true)
+		if slices.Contains(services, "worker") {
+			defer SayWhySlow()()
+		}
 		if out, err := composeOwn(composeDir, project, append([]string{"stop"}, services...)...); err != nil {
 			return fmt.Errorf("docker compose stop failed: %w\n%s", err, out)
 		}
@@ -473,6 +476,9 @@ func stopContainer(installDir, service string) error {
 	if state == "" {
 		return fmt.Errorf("%s %w", service, ErrNotRunning)
 	}
+	if service == "worker" {
+		defer SayWhySlow()()
+	}
 	if out, err := composeOwn(composeDir, project, "stop", service); err != nil {
 		return fmt.Errorf("docker compose stop failed: %w\n%s", err, out)
 	}
@@ -523,6 +529,9 @@ func LocalRestart(installDir string, service string, cfg *Config) error {
 			return err
 		}
 		defer release()
+		if service == "worker" {
+			defer SayWhySlow()()
+		}
 		if out, err := DockerCombined(composeDir, "compose", "up", "-d", "--force-recreate", service); err != nil {
 			return fmt.Errorf("docker compose recreate failed: %w\n%s", err, string(out))
 		}

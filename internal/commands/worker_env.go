@@ -245,7 +245,9 @@ func newWorkerEnvSetCmd() *cobra.Command {
 						// Stop first to avoid container rename collision
 						stopCmd := osexec.Command("docker", "compose", "stop", "worker")
 						stopCmd.Dir = composeDir
+						done := bootstrap.SayWhySlow()
 						stopCmd.CombinedOutput() // ignore error if already stopped
+						done()
 						restartCmd := osexec.Command("docker", "compose", "up", "-d", "--force-recreate", "worker")
 						restartCmd.Dir = composeDir
 						if out, err := restartCmd.CombinedOutput(); err != nil {

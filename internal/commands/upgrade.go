@@ -228,6 +228,8 @@ func upgradeDockerServices(force bool) error {
 	if !flagJSON {
 		output.Infof("Recreating containers...")
 	}
+	defer bootstrap.SayWhySlow()()
+	bootstrap.StopOldWorker(composeDir)
 	upCmd := exec.Command("docker", "compose", "up", "-d", "--remove-orphans")
 	upCmd.Dir = composeDir
 	upOut, err := upCmd.CombinedOutput()
@@ -377,6 +379,10 @@ func pullAndRestart(cfg *config.Config, svc string, force bool) error {
 	// Recreate just this service
 	if !flagJSON {
 		output.Infof("Recreating %s container...", svc)
+	}
+	if svc == "worker" {
+		defer bootstrap.SayWhySlow()()
+		bootstrap.StopOldWorker(composeDir)
 	}
 	upCmd := exec.Command("docker", "compose", "up", "-d", "--no-deps", svc)
 	upCmd.Dir = composeDir
