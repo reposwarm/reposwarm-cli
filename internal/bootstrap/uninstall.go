@@ -431,6 +431,7 @@ func RemoveStack(installDir string) error {
 	if added {
 		args = append([]string{"rm", "--stop", "--force"}, services...)
 	}
+	defer SayWhySlow()()
 	if out, err := composeOwn(composeDir, project, args...); err != nil {
 		return fmt.Errorf("docker compose %s: %w\n%s\n    Containers and data can be left. To remove the containers and keep all data: docker compose -p %s down", args[0], err, out, project)
 	}

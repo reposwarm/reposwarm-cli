@@ -39,6 +39,7 @@ docs/              — Agent-friendly markdown docs
 - Use `httptest.NewServer` for API client tests
 - Use `t.TempDir()` for config file tests
 - Test both JSON and pretty output modes
+- A package whose tests run commands has a `TestMain` with `testguard.Run`: an empty `HOME`, no real `docker`, no network. A test that needs docker brings a stub
 - Aim for 80%+ coverage on internal packages
 
 ## Build

@@ -112,10 +112,9 @@ func (w *keyWalk) run(args []string, typed string) (string, error) {
 			fault("wrong pair: " + found)
 		}
 	}
-	setWithDocker := w.api == nil && args[2] == "set" // sends the saved values and names none
 	for name, was := range keysAndURL(before) {
 		known := w.api == nil && (was == saved.APIKey || was == saved.ProxyKey || was == saved.ProxyURL)
-		if after[name] != was && !known && !setWithDocker && !strings.Contains(out, name) {
+		if after[name] != was && !known && !strings.Contains(out, name) {
 			fault("replaced in silence: " + name)
 		}
 	}

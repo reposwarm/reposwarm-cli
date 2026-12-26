@@ -228,10 +228,13 @@ func upgradeDockerServices(force bool) error {
 	if !flagJSON {
 		output.Infof("Recreating containers...")
 	}
+	defer bootstrap.SayWhySlow()()
+	startAgain := bootstrap.StopOldWorker(composeDir)
 	upCmd := exec.Command("docker", "compose", "up", "-d", "--remove-orphans")
 	upCmd.Dir = composeDir
 	upOut, err := upCmd.CombinedOutput()
 	if err != nil {
+		startAgain()
 		return fmt.Errorf("docker compose up failed: %w\n%s", err, string(upOut))
 	}
 
@@ -378,10 +381,16 @@ func pullAndRestart(cfg *config.Config, svc string, force bool) error {
 	if !flagJSON {
 		output.Infof("Recreating %s container...", svc)
 	}
+	startAgain := func() {}
+	if svc == "worker" {
+		defer bootstrap.SayWhySlow()()
+		startAgain = bootstrap.StopOldWorker(composeDir)
+	}
 	upCmd := exec.Command("docker", "compose", "up", "-d", "--no-deps", svc)
 	upCmd.Dir = composeDir
 	upOut, err := upCmd.CombinedOutput()
 	if err != nil {
+		startAgain()
 		return fmt.Errorf("docker compose up %s failed: %w\n%s", svc, err, string(upOut))
 	}
 

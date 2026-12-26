@@ -41,6 +41,17 @@ func workerEnvFilePath() string {
 	return ""
 }
 
+// dockerWorkerEnvPath returns the worker.env that a worker in a container reads,
+// there yet or not. What the API has is only its own copy. It is "" for a worker
+// that runs from source: that one reads what the API writes.
+func dockerWorkerEnvPath(cfg *config.Config) string {
+	installDir := cfg.EffectiveInstallDir()
+	if !bootstrap.IsDockerInstall(installDir) || bootstrap.RunsFromSource(installDir, "worker") {
+		return ""
+	}
+	return filepath.Join(installDir, bootstrap.ComposeSubDir, "worker.env")
+}
+
 func newWorkerEnvListCmd() *cobra.Command {
 	var reveal bool
 
@@ -245,7 +256,9 @@ func newWorkerEnvSetCmd() *cobra.Command {
 						// Stop first to avoid container rename collision
 						stopCmd := osexec.Command("docker", "compose", "stop", "worker")
 						stopCmd.Dir = composeDir
+						done := bootstrap.SayWhySlow()
 						stopCmd.CombinedOutput() // ignore error if already stopped
+						done()
 						restartCmd := osexec.Command("docker", "compose", "up", "-d", "--force-recreate", "worker")
 						restartCmd.Dir = composeDir
 						if out, err := restartCmd.CombinedOutput(); err != nil {

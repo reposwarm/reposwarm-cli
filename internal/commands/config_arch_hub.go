@@ -294,7 +294,9 @@ func mergeWorkerEnvVars(path string, vars map[string]string) error {
 func recreateWorker(composeDir string) error {
 	stopCmd := exec.Command("docker", "compose", "stop", "worker")
 	stopCmd.Dir = composeDir
+	done := bootstrap.SayWhySlow()
 	_, _ = stopCmd.CombinedOutput()
+	done()
 
 	upCmd := exec.Command("docker", "compose", "up", "-d", "--force-recreate", "worker")
 	upCmd.Dir = composeDir

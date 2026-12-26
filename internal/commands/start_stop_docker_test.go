@@ -19,7 +19,7 @@ func dockerInstall(t *testing.T, running ...string) *sandbox {
 	t.Helper()
 	s := newSandbox(t)
 	api, ui := s.ports()
-	s.write(".reposwarm", "config.json", fmt.Sprintf(`{"apiUrl":"http://127.0.0.1:%s/v1","apiToken":"x","apiPort":%q,"uiPort":%q}`, api, api, ui))
+	s.write(".reposwarm", "config.json", fmt.Sprintf(`{"apiUrl":"http://127.0.0.1:%s/v1","apiToken":"x","apiPort":%q,"uiPort":%q,"temporalPort":"1"}`, api, api, ui))
 	s.install(".reposwarm")
 	s.write(".reposwarm", "temporal/docker-compose.yml", strings.Replace(ourCompose, "volumes:\n  temporal-data:",
 		"  worker:\n    image: ghcr.io/reposwarm/worker:latest\n  ui:\n    image: ghcr.io/reposwarm/ui:latest\nvolumes:\n  temporal-data:", 1))
@@ -266,9 +266,9 @@ func TestStartAndRestartWaitForTheHealthOfAContainer(t *testing.T) {
 	}
 }
 
-// "Not running" is said of this machine only.
+// "Not running" is said of this machine only. Port 1: on 3000 can be a real API.
 func TestStopNamesTheAPIOnAnotherMachine(t *testing.T) {
-	for url, named := range map[string]bool{"http://build.example:3000/v1": true, "http://localhost:3000/v1": false, "http://127.0.0.1:3000/v1": false, "http://[::1]:3000/v1": false, "http://0.0.0.0:3000/v1": false, "http://LOCALHOST:3000/v1": false} {
+	for url, named := range map[string]bool{"http://build.example:1/v1": true, "http://localhost:1/v1": false, "http://127.0.0.1:1/v1": false, "http://[::1]:1/v1": false, "http://0.0.0.0:1/v1": false, "http://LOCALHOST:1/v1": false} {
 		for _, flags := range [][]string{nil, {"--json"}} {
 			t.Run(fmt.Sprint(url, flags), func(t *testing.T) {
 				s := dockerInstall(t)
@@ -284,7 +284,7 @@ func TestStopNamesTheAPIOnAnotherMachine(t *testing.T) {
 
 func TestStopFromSourceDoesNotNameTheAPI(t *testing.T) {
 	s := sourceInstall(t)
-	s.write(".reposwarm", "config.json", `{"apiUrl":"http://build.example:3000/v1","apiToken":"x"}`)
+	s.write(".reposwarm", "config.json", `{"apiUrl":"http://build.example:1/v1","apiToken":"x"}`)
 	if out := s.run("", nil, "stop", "worker", "--local"); strings.Contains(out, "Only this machine") {
 		t.Errorf("output:\n%s", out)
 	}
@@ -313,7 +313,7 @@ func TestStartAndStopOfAContainerDoNotAskTheAPI(t *testing.T) {
 					fmt.Fprint(w, `{"data":{"status":"stopped"}}`)
 				}))
 				defer api.Close()
-				s.write(".reposwarm", "config.json", fmt.Sprintf(`{"apiUrl":%q,"apiToken":"x"}`, api.URL+"/v1"))
+				s.write(".reposwarm", "config.json", fmt.Sprintf(`{"apiUrl":%q,"apiToken":"x","temporalPort":"1"}`, api.URL+"/v1"))
 				if folder == "" {
 					if err := os.Rename(filepath.Join(s.home, ".reposwarm/temporal"), filepath.Join(s.home, "temporal")); err != nil {
 						t.Fatal(err)
