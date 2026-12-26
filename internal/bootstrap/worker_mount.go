@@ -123,6 +123,9 @@ func editWorkerMount(compose []byte, target, mount string) ([]byte, error) {
 			at = old[0].Line - 1
 		}
 	}
+	if len(add) > 0 && at == 0 {
+		return nil, ErrMountForm // the whole file is on one line
+	}
 	drop := map[int]bool{}
 	for _, item := range old {
 		for line := item.Line; line <= lastLine(item); line++ {

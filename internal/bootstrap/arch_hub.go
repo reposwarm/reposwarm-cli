@@ -144,19 +144,23 @@ func localHub(composeDir string, workerEnv *envFile) (mount hubMount, lost bool,
 		return mount, false, nil
 	}
 	target := path.Clean(cmp.Or(workerEnv.get("ARCH_HUB_LOCAL_PATH"), archHubDir))
+	var override hubMount // the set-up leaves this file, and docker merges it by target
 	for _, name := range []string{"docker-compose.override.yml", "docker-compose.override.yaml", "compose.override.yml", "compose.override.yaml"} {
 		if data, err := os.ReadFile(filepath.Join(composeDir, name)); err == nil {
-			// The set-up leaves this file, and docker merges it.
-			if mount, err := readHubMount(data, target); err == nil && mount.source != "" {
-				return hubMount{source: mount.source, at: mount.at}, false, nil
+			if found, err := readHubMount(data, target); err == nil && found.source != "" {
+				override = hubMount{source: found.source, at: found.at}
+				break
 			}
 		}
 	}
 	if noFile == nil {
 		mount, err = readHubMount(compose, target)
-		if err == nil && mount.isVolume() && mount.source != dataVolume {
-			err = fmt.Errorf("docker-compose.yml keeps your results in the Docker volume %s, and the set-up does not write such a line. Copy what you need from it. %s", mount.source, otherPlace)
-		}
+	}
+	if override.at == target || override.source != "" && err == nil && len(override.at) >= len(mount.at) {
+		return override, false, nil
+	}
+	if err == nil && mount.isVolume() && mount.source != dataVolume {
+		err = fmt.Errorf("docker-compose.yml keeps your results in the Docker volume %s, and the set-up does not write such a line. Copy what you need from it. %s", mount.source, otherPlace)
 	}
 	if err != nil || mount.source != "" && mount.source != dataVolume {
 		return mount, false, err
