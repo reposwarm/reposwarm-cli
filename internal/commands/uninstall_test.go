@@ -31,7 +31,7 @@ var builtCLI = sync.OnceValues(func() ([]byte, error) {
 	}
 	defer os.RemoveAll(dir)
 	path := filepath.Join(dir, "reposwarm")
-	if out, err := exec.Command("go", "build", "-o", path, "../../cmd/reposwarm").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-o", path, "../testguard/reposwarm").CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("%w\n%s", err, out)
 	}
 	return os.ReadFile(path)
@@ -94,9 +94,13 @@ func (s *sandbox) git(dir string, args ...string) {
 	}
 }
 
+// noPort is the port of Temporal in a sandbox: nobody listens there, while a real
+// one can run on 7233.
+const noPort = "1"
+
 // config saves a config.json that names installDir ("" is the default folder).
 func (s *sandbox) config(installDir string) {
-	data, _ := json.Marshal(config.Config{InstallDir: installDir})
+	data, _ := json.Marshal(config.Config{InstallDir: installDir, TemporalPort: noPort})
 	s.write(".reposwarm", "config.json", string(data))
 }
 
