@@ -126,7 +126,7 @@ Examples:
 							fmt.Println()
 							fmt.Println("## Arch-Hub Configuration")
 							if archHubURL != "" {
-								fmt.Printf("OK: ARCH_HUB_BASE_URL=%s\n", archHubURL)
+								fmt.Printf("OK: ARCH_HUB_BASE_URL=%s\n", config.RedactURL(archHubURL))
 							}
 							if archHubRepo != "" {
 								fmt.Printf("OK: ARCH_HUB_REPO_NAME=%s\n", archHubRepo)
@@ -791,9 +791,12 @@ func hasArchHub(installDir string) bool {
 // useGitHub ends the local mode of an earlier set-up when the user names a git
 // hub: with it the worker would not look at the URL.
 func useGitHub(installDir string, env map[string]string) {
-	if strings.Trim(env["ARCH_HUB_MODE"], `"'`) == "local" {
-		env["ARCH_HUB_MODE"] = "git"
-		_ = bootstrap.RemoveComposeWorkerMount(installDir, "/data/arch-hub")
+	for _, key := range []string{"ARCH_HUB_MODE", "export ARCH_HUB_MODE"} {
+		if env[key] != "" {
+			delete(env, key)
+			env["ARCH_HUB_MODE"] = "git"
+			_ = bootstrap.RemoveComposeWorkerMount(installDir, "/data/arch-hub")
+		}
 	}
 }
 

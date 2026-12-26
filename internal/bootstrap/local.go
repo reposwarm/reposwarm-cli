@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -320,7 +321,11 @@ func writeLocalStackFiles(temporalDir, bind string, cfg *Config, token string, g
 		awsDir = ""
 	}
 
-	hub, lost, err := localHub(temporalDir, workerEnv)
+	hubEnv, err := readPlainEnv(workerEnvPath)
+	if err != nil {
+		return err
+	}
+	hub, lost, err := localHub(temporalDir, hubEnv)
 	if err != nil {
 		return err
 	}
@@ -361,7 +366,7 @@ func writeLocalStackFiles(temporalDir, bind string, cfg *Config, token string, g
 		fmt.Sprintf("UI_PORT=%s", cfg.UIPort),
 	}
 	envPath := filepath.Join(temporalDir, ".env")
-	oldEnv, err := readEnvFile(envPath)
+	oldEnv, err := readPlainEnv(envPath)
 	if err != nil {
 		return err
 	}
@@ -752,145 +757,74 @@ func randomHex(n int) (string, error) {
 }
 
 // UpdateComposeWorkerMount adds or updates a bind mount for the worker service
-// in docker-compose.yml. If a mount with the same containerPath already exists,
-// it is replaced; otherwise it is appended.
+// in docker-compose.yml. Entries with the same containerPath make room for it.
 func UpdateComposeWorkerMount(installDir, hostPath, containerPath string) error {
-	composePath := filepath.Join(installDir, ComposeSubDir, "docker-compose.yml")
-	data, err := os.ReadFile(composePath)
-	if err != nil {
-		return fmt.Errorf("reading docker-compose.yml: %w", err)
-	}
-
-	mountLine := fmt.Sprintf("      - %s:%s", hostPath, containerPath)
-	lines := strings.Split(string(data), "\n")
-	var result []string
-
-	inWorker := false
-	inWorkerVolumes := false
-	replaced := false
-
-	for i := 0; i < len(lines); i++ {
-		line := lines[i]
-		trimmed := strings.TrimSpace(line)
-
-		// Detect top-level service keys (2-space indent under services)
-		if strings.HasPrefix(line, "  ") && !strings.HasPrefix(line, "    ") && strings.HasSuffix(trimmed, ":") {
-			if inWorkerVolumes && !replaced {
-				// Insert mount before leaving worker section
-				result = append(result, mountLine)
-				replaced = true
-			}
-			inWorker = trimmed == "worker:"
-			inWorkerVolumes = false
-		}
-
-		// Detect volumes: key inside worker
-		if inWorker && trimmed == "volumes:" {
-			inWorkerVolumes = true
-			result = append(result, line)
-			continue
-		}
-
-		// Inside worker volumes section
-		if inWorkerVolumes {
-			// Check if line is a volume entry (starts with "      - ")
-			if strings.HasPrefix(line, "      - ") {
-				// Check if this mount targets the same container path
-				entry := strings.TrimPrefix(trimmed, "- ")
-				parts := strings.SplitN(entry, ":", 2)
-				if len(parts) == 2 && parts[1] == containerPath {
-					// Replace this line
-					result = append(result, mountLine)
-					replaced = true
-					continue
-				}
-			} else if trimmed != "" {
-				// Exiting volumes section (non-volume line)
-				if !replaced {
-					result = append(result, mountLine)
-					replaced = true
-				}
-				inWorkerVolumes = false
-			}
-		}
-
-		result = append(result, line)
-	}
-
-	// If we never found a volumes section in worker, we need to add one
-	if !replaced {
-		// Find the worker service and add volumes section
-		var finalResult []string
-		inWorker = false
-		inserted := false
-		for i := 0; i < len(result); i++ {
-			line := result[i]
-			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(line, "  ") && !strings.HasPrefix(line, "    ") && strings.HasSuffix(trimmed, ":") {
-				if inWorker && !inserted {
-					finalResult = append(finalResult, "    volumes:")
-					finalResult = append(finalResult, mountLine)
-					inserted = true
-				}
-				inWorker = trimmed == "worker:"
-			}
-			finalResult = append(finalResult, line)
-		}
-		if inWorker && !inserted {
-			finalResult = append(finalResult, "    volumes:")
-			finalResult = append(finalResult, mountLine)
-		}
-		result = finalResult
-	}
-
-	return os.WriteFile(composePath, []byte(strings.Join(result, "\n")), 0644)
+	return editWorkerMount(installDir, containerPath, fmt.Sprintf("      - %s:%s", hostPath, containerPath))
 }
 
-// RemoveComposeWorkerMount removes a bind mount targeting the given containerPath
-// from the worker service in docker-compose.yml.
+// RemoveComposeWorkerMount removes the mounts at the given containerPath from the
+// worker service in docker-compose.yml.
 func RemoveComposeWorkerMount(installDir, containerPath string) error {
+	return editWorkerMount(installDir, containerPath, "")
+}
+
+// editWorkerMount puts line in the place of the worker's mounts at containerPath,
+// at the end of the volumes when there is none, or only removes them when line
+// is empty.
+func editWorkerMount(installDir, containerPath, line string) error {
 	composePath := filepath.Join(installDir, ComposeSubDir, "docker-compose.yml")
 	data, err := os.ReadFile(composePath)
 	if err != nil {
 		return fmt.Errorf("reading docker-compose.yml: %w", err)
 	}
+	at := regexp.QuoteMeta(containerPath) + `/?`
+	isMount := regexp.MustCompile(`(?m)^ *- .+:` + at + `(:[^:/]*)?["']? *$|^ *(- )?target: *["']?` + at + `["']? *$`)
 
 	lines := strings.Split(string(data), "\n")
-	var result []string
-
-	inWorker := false
-	inWorkerVolumes := false
-
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-
-		// Detect top-level service keys
-		if strings.HasPrefix(line, "  ") && !strings.HasPrefix(line, "    ") && strings.HasSuffix(trimmed, ":") {
-			inWorker = trimmed == "worker:"
-			inWorkerVolumes = false
+	var out []string
+	inWorker, inVolumes, placed := false, false, line == ""
+	place := func() {
+		if !placed {
+			out = append(out, line)
+			placed = true
 		}
-
-		if inWorker && trimmed == "volumes:" {
-			inWorkerVolumes = true
-			result = append(result, line)
-			continue
+	}
+	endWorker := func() {
+		if inWorker && !inVolumes && !placed {
+			out = append(out, "    volumes:")
 		}
-
-		if inWorkerVolumes {
-			if strings.HasPrefix(line, "      - ") {
-				entry := strings.TrimPrefix(trimmed, "- ")
-				parts := strings.SplitN(entry, ":", 2)
-				if len(parts) == 2 && parts[1] == containerPath {
-					// Skip this line (remove the mount)
-					continue
-				}
-			} else if trimmed != "" {
-				inWorkerVolumes = false
+		if inWorker {
+			place()
+		}
+		inWorker, inVolumes = false, false
+	}
+	for i := 0; i < len(lines); {
+		text := strings.TrimSpace(lines[i])
+		indent := len(lines[i]) - len(strings.TrimLeft(lines[i], " "))
+		next := i + 1
+		switch {
+		case text == "" || text[0] == '#':
+		case indent <= 2:
+			endWorker()
+			inWorker = indent == 2 && text == "worker:"
+		case inWorker && indent == 4:
+			if inVolumes {
+				place()
+			}
+			inVolumes = text == "volumes:"
+		case inVolumes && strings.HasPrefix(lines[i], "      - "):
+			for next < len(lines) && strings.HasPrefix(lines[next], "       ") { // the rest of the entry
+				next++
+			}
+			if isMount.MatchString(strings.Join(lines[i:next], "\n")) {
+				place()
+				i = next
+				continue
 			}
 		}
-
-		result = append(result, line)
+		out = append(out, lines[i:next]...)
+		i = next
 	}
-
-	return os.WriteFile(composePath, []byte(strings.Join(result, "\n")), 0644)
+	endWorker()
+	return os.WriteFile(composePath, []byte(strings.Join(out, "\n")), 0644)
 }

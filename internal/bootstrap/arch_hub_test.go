@@ -84,7 +84,7 @@ func TestLocalHubReadsAsDockerDoes(t *testing.T) {
 			if got := DescribeArchHub(dir); got != tc.folder {
 				t.Errorf("results go to %q, want %q", got, tc.folder)
 			}
-			workerEnv, err := readEnvFile(filepath.Join(dir, ComposeSubDir, "worker.env"))
+			workerEnv, err := readPlainEnv(filepath.Join(dir, ComposeSubDir, "worker.env"))
 			if err != nil {
 				t.Fatal(err)
 			}
