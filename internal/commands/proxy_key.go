@@ -94,7 +94,7 @@ func sayWhatASwitchLeaves(client *api.Client, oldProvider, provider string, vars
 	}
 	var left []string
 	hasKey, hasURL := env["ANTHROPIC_API_KEY"] != "", env["ANTHROPIC_BASE_URL"] != ""
-	urlFirst := needsKey && isGateway(unquoted(env["ANTHROPIC_BASE_URL"]))
+	urlFirst := needsKey && config.IsGateway(unquoted(env["ANTHROPIC_BASE_URL"]))
 	for name := range env {
 		_, isNew := vars[name]
 		isPair := name == "ANTHROPIC_API_KEY" || name == "ANTHROPIC_BASE_URL"

@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -249,9 +250,10 @@ func WorkerEnvVars(pc *ProviderConfig, model string) map[string]string {
 		}
 
 	case ProviderAnthropic:
-		// Source API key from config, then fall back to environment
+		// Source API key from config, then fall back to environment. Next to
+		// a gateway's URL the key there is the gateway's.
 		apiKey := pc.APIKey
-		if apiKey == "" {
+		if apiKey == "" && !IsGateway(os.Getenv("ANTHROPIC_BASE_URL")) {
 			apiKey = os.Getenv("ANTHROPIC_API_KEY")
 		}
 		// A LiteLLM proxy's key is never sent to Anthropic
@@ -269,6 +271,12 @@ func WorkerEnvVars(pc *ProviderConfig, model string) map[string]string {
 	}
 
 	return vars
+}
+
+// IsGateway reports whether a base URL is somebody else's than Anthropic's.
+func IsGateway(baseURL string) bool {
+	u, err := url.Parse(baseURL)
+	return baseURL != "" && (err != nil || !strings.EqualFold(u.Hostname(), "api.anthropic.com"))
 }
 
 // EnvRequirement describes an environment variable requirement.

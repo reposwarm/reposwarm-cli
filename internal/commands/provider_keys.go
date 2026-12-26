@@ -3,7 +3,6 @@ package commands
 import (
 	"fmt"
 	"maps"
-	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -210,7 +209,7 @@ func isSameKey(shown, key string) bool {
 // counts as none. The API hides only a URL with a password.
 func ownerOfURL(shown, proxyURL string) owner {
 	switch {
-	case !isGateway(unquoted(shown)):
+	case !config.IsGateway(unquoted(shown)):
 		return nobody
 	case sameAddress(unquoted(shown), proxyURL), strings.Contains(proxyURL, "@") && isSameKey(shown, proxyURL):
 		return ours
@@ -219,12 +218,6 @@ func ownerOfURL(shown, proxyURL string) owner {
 }
 
 func sameAddress(a, b string) bool { return strings.TrimRight(a, "/") == strings.TrimRight(b, "/") }
-
-// isGateway reports whether a base URL is somebody else's than Anthropic's.
-func isGateway(baseURL string) bool {
-	u, err := url.Parse(baseURL)
-	return baseURL != "" && (err != nil || !strings.EqualFold(u.Hostname(), "api.anthropic.com"))
-}
 
 func notTheSaved(hidden bool) string {
 	if hidden {
@@ -333,7 +326,7 @@ func (k *keySetup) sendWorkerVars(client *api.Client, vars map[string]string) ma
 func (k *keySetup) sendPair(client *api.Client, newURL, newKey string) (name string, err error) {
 	const urlName, keyName = "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY"
 	oldURL, oldKey := k.worker[urlName], k.worker[keyName]
-	removesURL := newURL == "" && k.provider == config.ProviderAnthropic && isGateway(unquoted(oldURL))
+	removesURL := newURL == "" && k.provider == config.ProviderAnthropic && config.IsGateway(unquoted(oldURL))
 	changesURL := removesURL || (newURL != "" && !sameAddress(unquoted(oldURL), newURL))
 	// "***" is every key of up to eight letters, so it can be another one
 	replacesKey := oldKey != "" && (oldKey == "***" || !isSameKey(oldKey, newKey))

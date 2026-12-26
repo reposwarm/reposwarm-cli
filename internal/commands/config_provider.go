@@ -73,9 +73,9 @@ Examples:
 				return err
 			}
 
-			// A key in the shell that is the saved proxy key is no Anthropic key
+			// The saved proxy key, or a key next to a gateway's URL, is no Anthropic key
 			shellKey := os.Getenv("ANTHROPIC_API_KEY")
-			if shellKey == cfg.ProviderConfig.ProxyKey {
+			if shellKey == cfg.ProviderConfig.ProxyKey || config.IsGateway(os.Getenv("ANTHROPIC_BASE_URL")) {
 				shellKey = ""
 			}
 
@@ -1389,7 +1389,7 @@ func writeWorkerEnvForProvider(path string, vars map[string]string, activeProvid
 		return err
 	}
 	sayRemovedKeys(removed, activeProvider)
-	if toAnthropic && unquoted(existing["ANTHROPIC_API_KEY"]) == "" && !isGateway(unquoted(existing["ANTHROPIC_BASE_URL"])) {
+	if toAnthropic && unquoted(existing["ANTHROPIC_API_KEY"]) == "" && !config.IsGateway(unquoted(existing["ANTHROPIC_BASE_URL"])) {
 		sayAnthropicKeyNeeded()
 	}
 	return nil
