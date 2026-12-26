@@ -26,11 +26,14 @@ func TestTheTestsStayOffTheMachine(t *testing.T) {
 			t.Errorf("%s is %q (%v), want one that refuses", program, path, err)
 		}
 	}
-	resp, err := http.Get("http://192.0.2.1/") // an address that nobody has
-	if err == nil {
-		resp.Body.Close()
-	}
-	if err == nil || !strings.Contains(err.Error(), "tests have no network") {
-		t.Errorf("a request to another host: %v", err)
+	// An address that nobody has, and the API of a RepoSwarm on this machine.
+	for _, url := range []string{"http://192.0.2.1/", "http://localhost:3000/"} {
+		resp, err := http.Get(url)
+		if err == nil {
+			resp.Body.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "tests have no network") {
+			t.Errorf("a request to %s: %v", url, err)
+		}
 	}
 }

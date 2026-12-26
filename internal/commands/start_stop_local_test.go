@@ -342,7 +342,7 @@ func (s *sandbox) ports() (api, ui string) {
 		defer l.Close()
 		ports = append(ports, strconv.Itoa(l.Addr().(*net.TCPAddr).Port))
 	}
-	s.write(".reposwarm", "config.json", fmt.Sprintf(`{"apiPort":%q,"uiPort":%q}`, ports[0], ports[1]))
+	s.write(".reposwarm", "config.json", fmt.Sprintf(`{"apiPort":%q,"uiPort":%q,"temporalPort":"1"}`, ports[0], ports[1]))
 	return ports[0], ports[1]
 }
 
@@ -393,7 +393,7 @@ func TestStartSaysThatTwoServicesHaveOnePort(t *testing.T) {
 	s.npm()
 	api, _ := s.ports()
 	s.oldUI(api)
-	s.write(".reposwarm", "config.json", fmt.Sprintf(`{"apiPort":%q,"uiPort":%q}`, api, api))
+	s.write(".reposwarm", "config.json", fmt.Sprintf(`{"apiPort":%q,"uiPort":%q,"temporalPort":"1"}`, api, api))
 	out := s.run("", nil, "start", "api", "--local")
 	if !strings.Contains(out, "is set for both") {
 		t.Errorf("the settings are not named:\n%s", out)
@@ -410,7 +410,7 @@ func TestRestartAtATakenPortStopsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	s.write(".reposwarm", "config.json", fmt.Sprintf(`{"apiPort":"%d"}`, l.Addr().(*net.TCPAddr).Port))
+	s.write(".reposwarm", "config.json", fmt.Sprintf(`{"apiPort":"%d","temporalPort":"1"}`, l.Addr().(*net.TCPAddr).Port))
 	out := s.run("", nil, "restart", "api", "--local")
 	if !alive(cmd) || !strings.Contains(out, "exit status 1") {
 		t.Errorf("alive = %v; output:\n%s", alive(cmd), out)
@@ -712,7 +712,7 @@ func TestRestartOfAllAtATakenPortStopsNothing(t *testing.T) {
 			default:
 				newUI = api
 			}
-			s.write(".reposwarm", "config.json", fmt.Sprintf(`{"apiPort":%q,"uiPort":%q}`, newAPI, newUI))
+			s.write(".reposwarm", "config.json", fmt.Sprintf(`{"apiPort":%q,"uiPort":%q,"temporalPort":"1"}`, newAPI, newUI))
 
 			out := s.run("", nil, "restart", "--local", "--wait=false")
 

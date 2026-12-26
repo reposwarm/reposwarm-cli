@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -72,23 +73,27 @@ func isolate(root string) error {
 	os.Setenv("PATH", bin+":/usr/bin:/bin:/usr/sbin:/sbin")
 	os.Setenv("HOME", home)
 	os.Setenv("DOCKER_HOST", "unix://"+filepath.Join(root, "no-docker.sock"))
-	stayLocal()
+	StayLocal()
 	return nil
 }
 
-// stayLocal refuses connections to other machines, and questions for their names.
-func stayLocal() {
+// ourPorts are those of a RepoSwarm. One can run on this machine.
+var ourPorts = []string{"3000", "3001", "5432", "7233", "8000", "8233"}
+
+// StayLocal refuses requests to other machines and to a RepoSwarm on this one,
+// and questions for the names of other machines.
+func StayLocal() {
 	refuse := func(_ context.Context, _, address string) (net.Conn, error) {
 		return nil, fmt.Errorf("tests have no network: %s", address)
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-		host, _, err := net.SplitHostPort(address)
+		host, port, err := net.SplitHostPort(address)
 		if err != nil {
 			return nil, err
 		}
-		if ip := net.ParseIP(host); host != "localhost" && !ip.IsLoopback() {
+		if ip := net.ParseIP(host); host != "localhost" && !ip.IsLoopback() || slices.Contains(ourPorts, port) {
 			return refuse(ctx, network, address)
 		}
 		return (&net.Dialer{}).DialContext(ctx, network, address)
