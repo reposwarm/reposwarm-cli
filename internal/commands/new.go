@@ -98,11 +98,12 @@ Examples:
 					cliCfg.APIUrl = fmt.Sprintf("http://localhost:%s/v1", bsCfg.APIPort)
 					cliCfg.APIToken = result.Token
 					_ = config.Save(cliCfg)
+					sayBedrockRegion(cliCfg, dir)
 
 					// Write arch-hub config if provided via flags
-					if archHubURL != "" || gitToken != "" {
+					if archHubURL != "" || gitToken != "" || archHubRepo != "" && hasArchHub(dir) {
 						writeArchHubEnv(dir, archHubURL, archHubRepo, gitToken)
-					} else {
+					} else if !hasArchHub(dir) {
 						setupDefaultLocalArchHub(dir)
 					}
 
@@ -117,9 +118,10 @@ Examples:
 						cliCfg.APIUrl = fmt.Sprintf("http://localhost:%s/v1", bsCfg.APIPort)
 						cliCfg.APIToken = result.Token
 						_ = config.Save(cliCfg)
+						sayBedrockRegion(cliCfg, dir)
 
 						// Write arch-hub config if provided via flags
-						if archHubURL != "" || gitToken != "" {
+						if archHubURL != "" || gitToken != "" || archHubRepo != "" && hasArchHub(dir) {
 							writeArchHubEnv(dir, archHubURL, archHubRepo, gitToken)
 							fmt.Println()
 							fmt.Println("## Arch-Hub Configuration")
@@ -134,6 +136,10 @@ Examples:
 							if gitToken != "" {
 								fmt.Println("OK: GITHUB_TOKEN=***set***")
 							}
+						} else if hasArchHub(dir) {
+							fmt.Println()
+							fmt.Println("## Arch-Hub Configuration")
+							fmt.Printf("OK: kept: %s\n", describeArchHub(dir))
 						} else {
 							localPath := setupDefaultLocalArchHub(dir)
 							fmt.Println()
@@ -178,6 +184,7 @@ Examples:
 				cliCfg.APIUrl = fmt.Sprintf("http://localhost:%s/v1", bsCfg.APIPort)
 				cliCfg.APIToken = result.Token
 				_ = config.Save(cliCfg)
+				sayBedrockRegion(cliCfg, dir)
 
 				if err := ensureWorkerEnv(dir); err != nil {
 					output.F.Warning(fmt.Sprintf("Could not create worker.env: %v", err))
@@ -229,8 +236,12 @@ Examples:
 				fmt.Println()
 				output.F.Section("Git & Architecture Hub")
 				fmt.Println()
-				output.F.Info("RepoSwarm saves investigation results to an architecture hub repo.")
-				output.F.Info("You'll need a GitHub token and a target repo.")
+				if hasArchHub(dir) {
+					output.F.Info("Kept: results go to " + describeArchHub(dir))
+				} else {
+					output.F.Info("RepoSwarm saves investigation results to an architecture hub repo.")
+					output.F.Info("You'll need a GitHub token and a target repo.")
+				}
 				fmt.Println()
 
 				if saidYes(reader, "Configure git provider + arch-hub now?") {
@@ -762,6 +773,44 @@ func printProviderWithoutTerminal(saved config.Provider) {
 	output.F.Info("  reposwarm config provider setup --provider litellm --proxy-url <url>")
 }
 
+// sayBedrockRegion speaks up when the containers do not use the saved region of
+// Bedrock: an earlier release dropped it at a second set-up.
+func sayBedrockRegion(cfg *config.Config, installDir string) {
+	if saved := cfg.ProviderConfig; saved.Provider == config.ProviderBedrock && saved.AWSRegion != "" {
+		sayOtherRegion(filepath.Join(installDir, bootstrap.ComposeSubDir), saved.AWSRegion)
+	}
+}
+
+// hasArchHub tells whether the worker has a hub from an earlier set-up.
+func hasArchHub(installDir string) bool {
+	env, _ := bootstrap.ReadWorkerEnvFile(installDir)
+	return env["ARCH_HUB_MODE"] != "" || env["ARCH_HUB_BASE_URL"] != ""
+}
+
+// describeArchHub names the place of the results for a person.
+func describeArchHub(installDir string) string {
+	if folder := bootstrap.LocalHubFolder(installDir); folder != "" {
+		return folder
+	}
+	env, _ := bootstrap.ReadWorkerEnvFile(installDir)
+	if env["ARCH_HUB_MODE"] == "local" {
+		return env["ARCH_HUB_LOCAL_PATH"] + " in the worker"
+	}
+	if env["ARCH_HUB_BASE_URL"] == "" {
+		return "no place yet: ARCH_HUB_BASE_URL is not set"
+	}
+	return strings.TrimSuffix(env["ARCH_HUB_BASE_URL"], "/") + "/" + orDefault(env["ARCH_HUB_REPO_NAME"], "architecture-hub")
+}
+
+// useGitHub ends the local mode of an earlier set-up when the user names a git
+// hub: with it the worker would not look at the URL.
+func useGitHub(installDir string, env map[string]string) {
+	if env["ARCH_HUB_MODE"] == "local" {
+		env["ARCH_HUB_MODE"] = "git"
+		_ = bootstrap.RemoveComposeWorkerMount(installDir, "/data/arch-hub")
+	}
+}
+
 // setupDefaultLocalArchHub sets up a default local arch-hub directory at
 // ~/.reposwarm/arch-hub/ for --local installs that don't specify --arch-hub-url.
 // Returns the absolute host path of the arch-hub directory.
@@ -819,6 +868,7 @@ func writeArchHubEnv(installDir, archHubURL, archHubRepo, gitToken string) {
 	changed := false
 	if archHubURL != "" {
 		existingEnv["ARCH_HUB_BASE_URL"] = archHubURL
+		useGitHub(installDir, existingEnv)
 		changed = true
 	}
 	if archHubRepo != "" {
@@ -846,8 +896,8 @@ func writeArchHubEnv(installDir, archHubURL, archHubRepo, gitToken string) {
 	}
 	_ = os.WriteFile(envPath, []byte(strings.Join(lines, "\n")+"\n"), 0600)
 
-	// Restart worker to pick up new env
-	restartCmd := exec.Command("docker", "compose", "restart", "worker")
+	// A restart would keep the container's old env and mounts
+	restartCmd := exec.Command("docker", "compose", "up", "-d", "--force-recreate", "worker")
 	restartCmd.Dir = composeDir
 	_ = restartCmd.Run()
 }
@@ -903,6 +953,7 @@ func setupArchHub(reader *bufio.Reader, cfg *config.Config) {
 		baseURL = strings.TrimSpace(baseURL)
 		if baseURL != "" {
 			existingEnv["ARCH_HUB_BASE_URL"] = baseURL
+			useGitHub(cfg.EffectiveInstallDir(), existingEnv)
 			existingBase = baseURL
 		}
 	}

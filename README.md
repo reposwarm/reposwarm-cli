@@ -85,9 +85,16 @@ reposwarm show ui                 # Open the web UI
 
 Without a terminal (a script, CI), `new --local` starts the stack and skips the provider and git questions, so a saved provider stays. Afterwards, set a provider with `reposwarm config provider setup --provider ...`, or give the new worker the saved one with `reposwarm config provider set <provider>`. For git, use `reposwarm config worker-env set ...`. Then run `reposwarm restart worker`.
 
-Run it again while RepoSwarm runs and it asks whether to replace the install; `--force` replaces it without asking. Replacing deletes the containers and their data (Temporal history, database tables). It deletes no file: `config.json`, the results in `~/.reposwarm/arch-hub` and everything else in the folder stay, and the old `worker.env` is kept as `temporal/worker.env.bak.<time>`.
+Run it again while RepoSwarm runs and it asks whether to replace the install; `--force` replaces it without asking. Replacing deletes the containers and their data (Temporal history, database tables). It deletes no file: `config.json`, the results in `~/.reposwarm/arch-hub` and everything else in the folder stay, and the old `worker.env` is kept as `temporal/worker.env.bak.<time>`. The new `worker.env` starts with the hub and git settings of the old one; give it the provider again with `reposwarm config provider set <provider>`.
 
-Every `new --local` writes `temporal/docker-compose.yml` and `temporal/.env` again, so your edits in `docker-compose.yml` are lost; a `.env` with lines of yours is kept as `.env.bak.<time>`. If the folder has a compose file or `.env` in `temporal/` that RepoSwarm did not make, or the containers were started from another folder, it stops and changes nothing.
+Every `new --local` writes `temporal/docker-compose.yml` and `temporal/.env` again, so your edits in `docker-compose.yml` are lost; a `.env` with lines of yours is kept as `.env.bak.<time>`. What stays is where your results go (the folder or git repo of the hub, `DYNAMODB_TABLE`) and the region in `temporal/.env`; change the hub with `--arch-hub-url` (with `--for-agent` or `--json`) or `reposwarm config arch-hub`, and the region with `reposwarm config worker-env set AWS_REGION <region>`. If the folder has a compose file or `.env` in `temporal/` that RepoSwarm did not make, or the containers were started from another folder, it stops and changes nothing.
+
+**Results missing from your hub folder?** In releases up to v1.3.232 a second `new --local` could take the folder away from the worker, and newer results went to the Docker volume `reposwarm_config-data`, which `uninstall` and a replace delete. Stop RepoSwarm and run `reposwarm new --local` again: the folder is back, nothing is moved or deleted, and the output says how to look. To see the results in the volume, and to copy those that the folder does not have:
+
+```bash
+docker run --rm -v reposwarm_config-data:/old:ro --entrypoint ls ghcr.io/reposwarm/worker:latest -l /old/arch-hub
+docker run --rm -v reposwarm_config-data:/old:ro -v ~/.reposwarm/arch-hub:/new --entrypoint cp ghcr.io/reposwarm/worker:latest -rn /old/arch-hub/. /new/
+```
 
 ### 🚀 First Time Setup (Remote Server)
 

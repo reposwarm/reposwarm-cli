@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -71,6 +72,11 @@ func SetupLocal(env *Environment, installDir string, cfg *Config, printer Printe
 	// Before anything is written, stopped or removed.
 	if err := checkInstallFolder(installDir); err != nil {
 		result.Steps = append(result.Steps, LocalStepResult{"install-folder", "fail", err.Error()})
+		return result, err
+	}
+
+	if err := checkArchHub(installDir, cfg.ReplaceInstall); err != nil {
+		result.Steps = append(result.Steps, LocalStepResult{"arch-hub", "fail", err.Error()})
 		return result, err
 	}
 
@@ -314,8 +320,19 @@ func writeLocalStackFiles(temporalDir, bind string, cfg *Config, token string, g
 		awsDir = ""
 	}
 
+	hub, lost := localHub(temporalDir, workerEnv)
+	if lost {
+		if err := os.MkdirAll(hub.source, 0755); err != nil {
+			return fmt.Errorf("creating the folder for the results: %w", err)
+		}
+		msg := lostHubMessage(hub.source)
+		printer.Warning(msg)
+		log.Warning(msg)
+		result.Steps = append(result.Steps, LocalStepResult{"arch-hub", "ok", msg})
+	}
+
 	composePath := filepath.Join(temporalDir, "docker-compose.yml")
-	compose := []byte(TemporalComposeLocalWith(ComposeOptions{BindAddress: bind, AWSDir: awsDir}))
+	compose := []byte(TemporalComposeLocalWith(ComposeOptions{BindAddress: bind, AWSDir: awsDir, hubMount: hub.lines}))
 	portVars := func(k string) (string, bool) {
 		if v, ok := os.LookupEnv(k); ok {
 			return v, true
@@ -340,10 +357,24 @@ func writeLocalStackFiles(temporalDir, bind string, cfg *Config, token string, g
 		fmt.Sprintf("API_PORT=%s", cfg.APIPort),
 		fmt.Sprintf("UI_PORT=%s", cfg.UIPort),
 	}
-	if v := getenv("AWS_REGION"); v != "" && !strings.ContainsAny(v, "\r\n") {
-		envVars = append(envVars, "AWS_REGION="+v)
-	}
 	envPath := filepath.Join(temporalDir, ".env")
+	oldEnv, err := readEnvFile(envPath)
+	if err != nil {
+		return err
+	}
+	region, inShell := oldEnv.get("AWS_REGION"), getenv("AWS_REGION")
+	if region != "" && inShell != "" && region != inShell {
+		msg := fmt.Sprintf("The saved region stays %s. This shell has AWS_REGION=%s, which wins for containers started from it. To change the saved one: reposwarm config worker-env set AWS_REGION %s", region, inShell, inShell)
+		printer.Warning(msg)
+		log.Warning(msg)
+		result.Steps = append(result.Steps, LocalStepResult{"region", "ok", msg})
+	}
+	if region = cmp.Or(region, inShell); region != "" && !strings.ContainsAny(region, "\r\n") {
+		envVars = append(envVars, "AWS_REGION="+region)
+	}
+	if table := oldEnv.get("DYNAMODB_TABLE"); table != "" {
+		envVars = append(envVars, "DYNAMODB_TABLE="+table)
+	}
 	if old, err := os.ReadFile(envPath); err != nil || !isOurEnv(old) {
 		backup, err := setAside(envPath)
 		if err != nil {
@@ -441,6 +472,9 @@ type ComposeOptions struct {
 	// worker so profile and SSO credentials work. "" means no mount. It
 	// must pass checkMountPath.
 	AWSDir string
+	// hubMount is the entry for the folder of a local hub, whole lines. ""
+	// means no mount.
+	hubMount string
 }
 
 // internalBind is where Postgres, Temporal, Temporal UI and DynamoDB Local are
@@ -661,7 +695,7 @@ services:
 ` + script + `    volumes:
       - config-data:/data
 ` + awsMount + `
-  ui:
+` + opts.hubMount + `  ui:
     container_name: reposwarm-ui
     image: ghcr.io/reposwarm/ui:latest
     ports:
