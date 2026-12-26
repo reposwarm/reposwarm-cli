@@ -2,6 +2,8 @@ package commands
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -23,6 +25,7 @@ func TestProviderShowReadsWorkerEnv(t *testing.T) {
 		{"litellm, no key", "litellm", "ANTHROPIC_BASE_URL=" + urlA + "\nANTHROPIC_MODEL=m\n", "", "litellm", ""},
 		{"only the config changed", "bedrock", proxyPair(urlA, "sk-proxy-a") + "ANTHROPIC_MODEL=m\n", bedrock, "litellm", "reposwarm config provider set bedrock"},
 		{"the proxy's URL was left", "anthropic", proxyPair(urlA, "sk-proxy-a") + "ANTHROPIC_MODEL=m\n", "", "litellm", "reposwarm config provider set anthropic"},
+		{"another proxy's URL was left, with the saved key", "anthropic", proxyPair(urlB, "sk-proxy-a") + "ANTHROPIC_MODEL=m\n", "", "litellm", "reposwarm config provider set anthropic"},
 		{"no key", "anthropic", "ANTHROPIC_MODEL=claude-opus-5-5\n", gateway, "anthropic", "NOT SET"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -51,6 +54,20 @@ func TestProviderShowReadsWorkerEnv(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// docker-compose.yml gives the containers the region of temporal/.env.
+func TestProviderShowTellsTheRegionOfTheContainer(t *testing.T) {
+	path := dockerInstallWithEnv(t, map[string]any{"provider": "bedrock"}, "CLAUDE_CODE_USE_BEDROCK=1\nCLAUDE_PROVIDER=bedrock\nANTHROPIC_MODEL=m\n")
+	for _, tc := range []struct{ file, region string }{{"", "us-east-1"}, {"AWS_REGION=eu-west-1\n", "eu-west-1"}} {
+		if err := os.WriteFile(filepath.Join(filepath.Dir(path), ".env"), []byte(tc.file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := runCmd(t, "config", "provider", "show")
+		if err != nil || !strings.Contains(out, "✓ AWS_REGION        "+tc.region) {
+			t.Errorf("%q: %v\n%s", tc.file, err, out)
+		}
 	}
 }
 
