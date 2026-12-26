@@ -126,23 +126,35 @@ func TestConfigArchHubMendsTheFileOfAnEarlierRelease(t *testing.T) {
 	}
 }
 
-// A refused change leaves the old hub as it was, in both files.
-func TestConfigArchHubThatIsRefusedChangesNothing(t *testing.T) {
-	for _, args := range [][]string{{"config", "arch-hub", "github", "--url", "https://github.com/my-org"}, {"config", "arch-hub", "local", "new"}} {
-		t.Run(args[2], func(t *testing.T) {
+// A change that fails leaves the old hub as it was, in both files.
+func TestConfigArchHubThatFailsChangesNothing(t *testing.T) {
+	github := []string{"config", "arch-hub", "github", "--url", "https://github.com/my-org"}
+	local := []string{"config", "arch-hub", "local", "new"}
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		readOnly bool // worker.env, else the hub is in a list on one line
+		want     string
+	}{
+		{"local, a list on one line", local, false, "run the command again"},
+		{"local, a read-only worker.env", local, true, "worker.env"},
+		{"github, a read-only worker.env", github, true, "worker.env"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			dir, _ := installedOnce(t)
-			composePath := filepath.Join(dir, "temporal", "docker-compose.yml")
-			compose, _ := os.ReadFile(composePath)
-			oneLine := regexp.MustCompile(`      - config-data:/data\n\n?(      - .*:/data/arch-hub)\n`).ReplaceAllString(string(compose), "        [ config-data:/data, /srv/hub:/data/arch-hub ]\n")
-			if err := os.WriteFile(composePath, []byte(oneLine), 0o644); err != nil || oneLine == string(compose) {
-				t.Fatal("the file was not changed", err)
+			if tc.readOnly {
+				if err := os.Chmod(filepath.Join(dir, "temporal", "worker.env"), 0o400); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				hubOnOneLine(t, dir)
 			}
 			before := hubAndRegion(t, dir)
 			t.Chdir(t.TempDir())
 			log := logDocker(t)
 
-			if _, err := runCmd(t, args...); err == nil || !strings.Contains(err.Error(), "run the command again") {
-				t.Errorf("err = %v, want one that says what to do", err)
+			if _, err := runCmd(t, tc.args...); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want one with %q", err, tc.want)
 			}
 
 			for name, text := range hubAndRegion(t, dir) {
@@ -154,5 +166,31 @@ func TestConfigArchHubThatIsRefusedChangesNothing(t *testing.T) {
 				t.Errorf("docker was called:\n%s", docker)
 			}
 		})
+	}
+}
+
+// hubOnOneLine writes the worker's volumes as a list that the CLI cannot edit.
+func hubOnOneLine(t *testing.T, dir string) {
+	t.Helper()
+	path := filepath.Join(dir, "temporal", "docker-compose.yml")
+	compose, _ := os.ReadFile(path)
+	oneLine := regexp.MustCompile(`      - config-data:/data\n\n?(      - .*:/data/arch-hub)\n`).ReplaceAllString(string(compose), "        [ config-data:/data, /srv/hub:/data/arch-hub ]\n")
+	if err := os.WriteFile(path, []byte(oneLine), 0o644); err != nil || oneLine == string(compose) {
+		t.Fatal("the file was not changed", err)
+	}
+}
+
+// With git a folder that stays mounted does no harm.
+func TestConfigArchHubGitHubGoesOnWithAFolderItCannotTakeOut(t *testing.T) {
+	dir, _ := installedOnce(t)
+	hubOnOneLine(t, dir)
+	before := hubAndRegion(t, dir)
+	out, warnings, err := runCmdStderr(t, "config", "arch-hub", "github", "--url", "https://github.com/my-org")
+	if err != nil || !strings.Contains(out+warnings, "stays mounted") {
+		t.Errorf("err = %v, output:\n%s%s", err, out, warnings)
+	}
+	after := hubAndRegion(t, dir)
+	if after["temporal/docker-compose.yml"] != before["temporal/docker-compose.yml"] || !strings.Contains(after["temporal/worker.env"], "ARCH_HUB_MODE=git\n") {
+		t.Errorf("worker.env:\n%s", after["temporal/worker.env"])
 	}
 }

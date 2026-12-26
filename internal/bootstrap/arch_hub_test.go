@@ -195,3 +195,14 @@ func TestLocalHubRefusesAnEntryThatNeedsMore(t *testing.T) {
 		}
 	}
 }
+
+// The worker can take its volumes from another place, which is not read here.
+func TestLocalHubRefusesVolumesFromAnotherPlace(t *testing.T) {
+	for _, from := range []string{"<<: *b", "extends: base"} {
+		compose := "x-b: &b\n  volumes:\n    - /srv/hub:/data/arch-hub\n" + composeWithVolumes("    "+from+"\n")
+		dir := install(t, compose, false, map[string]string{"worker.env": "ARCH_HUB_MODE=local\n"})
+		if err := checkArchHub(dir, false); err == nil || !strings.Contains(err.Error(), "nothing was changed") {
+			t.Errorf("%s: err = %v", from, err)
+		}
+	}
+}
