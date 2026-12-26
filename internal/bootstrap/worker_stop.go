@@ -28,32 +28,40 @@ var slowStop = 5 * time.Second
 // waits for. It says nothing when done is called soon.
 func SayWhySlow() (done func()) {
 	timer := time.AfterFunc(slowStop, func() {
-		sayOnStderr(fmt.Sprintf("Docker is still busy. A worker with work in hand gets up to %.0f seconds to end it or give it back.", workerTime.Seconds()))
+		sayOnStderr(fmt.Sprintf("Docker is still busy. A worker with work in hand can take up to %.0f minutes to end it or give it back.", workerTime.Minutes()))
 	})
 	return func() { timer.Stop() }
 }
 
 // StopOldWorker stops a worker container that was made without a stop time, so
-// that docker does not cut its work off when an upgrade replaces it.
-func StopOldWorker(composeDir string) {
+// that docker does not cut its work off when an upgrade replaces it. startAgain
+// is for an upgrade that fails: the old worker would be down.
+func StopOldWorker(composeDir string) (startAgain func()) {
+	startAgain = func() {}
 	out, err := DockerCombined(composeDir, "compose", "ps", "-q", "worker")
 	words := strings.Fields(string(out)) // docker can print a warning before the id
 	if err != nil || len(words) == 0 {
-		return
+		return startAgain
 	}
 	has, err := DockerCombined(composeDir, "inspect", "--format", "{{.Config.StopTimeout}}", words[len(words)-1])
 	if err != nil {
-		return
+		return startAgain
 	}
-	if _, err := strconv.Atoi(strings.TrimSpace(string(has))); err != nil { // "<nil>"
-		_, _ = DockerCombined(composeDir, "compose", "stop", "-t", strings.TrimSuffix(workerStopTime, "s"), "worker")
+	if _, err := strconv.Atoi(strings.TrimSpace(string(has))); err == nil {
+		return startAgain
 	}
+	_, _ = DockerCombined(composeDir, "compose", "stop", "-t", strings.TrimSuffix(workerStopTime, "s"), "worker")
+	return func() { _, _ = DockerCombined(composeDir, "compose", "start", "worker") }
 }
 
 // planWorkerStopTime adds the stop time. One that the user wrote stays.
 func (p *patcher) planWorkerStopTime(worker *yaml.Node, rep *SecureReport) {
 	key := p.workerKeyLine(worker)
-	if mapKey(worker, "stop_grace_period") != nil || key < 0 {
+	if mapKey(worker, "stop_grace_period") != nil {
+		return
+	}
+	if key < 0 {
+		rep.Warnings = append(rep.Warnings, "docker ends the worker 10 seconds after a stop, and the line that gives it more could not be added. Add it to the worker in docker-compose.yml: stop_grace_period: "+workerStopTime)
 		return
 	}
 	indent := strings.Repeat(" ", worker.Content[0].Column-1)

@@ -39,6 +39,18 @@ func TestTheWorkerGetsTimeToStop(t *testing.T) {
 	}
 }
 
+// A file where the line cannot be put says so.
+func TestAnUpgradeNamesAMissingStopTime(t *testing.T) {
+	compose := strings.Replace(strings.Replace(TemporalComposeLocal(), stopTimeLine, "", 1), "  worker:\n", "  worker: &w\n", 1)
+	rep, err := SecureExistingCompose(install(t, compose, false, nil), "", "off")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(rep.Warnings, "\n"), "stop_grace_period: 120s") {
+		t.Errorf("warnings: %v", rep.Warnings)
+	}
+}
+
 // A person who waits for docker learns why. A quick stop says nothing.
 func TestASlowStopSaysWhy(t *testing.T) {
 	stops := map[string]func(dir string) error{
@@ -69,7 +81,7 @@ func TestASlowStopSaysWhy(t *testing.T) {
 					}
 				})
 
-				if got := strings.Contains(said, "up to 120 seconds"); got != slow {
+				if got := strings.Contains(said, "up to 2 minutes"); got != slow {
 					t.Errorf("slow = %v, stderr:\n%s", slow, said)
 				}
 			})
@@ -90,9 +102,13 @@ func TestAnUpgradeGivesTheOldWorkerTime(t *testing.T) {
 			}
 			return []byte("abc123\n"), nil
 		}
-		StopOldWorker(t.TempDir())
+		startAgain := StopOldWorker(t.TempDir())
 		if got := strings.Contains(strings.Join(calls, "\n"), "compose stop -t 120 worker"); got != want {
 			t.Errorf("StopTimeout %s: stopped first = %v, want %v:\n%v", has, got, want, calls)
+		}
+		startAgain() // the upgrade failed
+		if got := strings.Contains(strings.Join(calls, "\n"), "compose start worker"); got != want {
+			t.Errorf("StopTimeout %s: started again = %v, want %v:\n%v", has, got, want, calls)
 		}
 	}
 }
