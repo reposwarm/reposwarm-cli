@@ -139,7 +139,7 @@ Examples:
 						} else if hasArchHub(dir) {
 							fmt.Println()
 							fmt.Println("## Arch-Hub Configuration")
-							fmt.Printf("OK: results go to %s\n", bootstrap.DescribeArchHub(dir))
+							output.F.Info("Results go to " + bootstrap.DescribeArchHub(dir))
 						} else {
 							localPath := setupDefaultLocalArchHub(dir)
 							fmt.Println()
@@ -795,7 +795,9 @@ func useGitHub(installDir string, env map[string]string) {
 		if env[key] != "" {
 			delete(env, key)
 			env["ARCH_HUB_MODE"] = "git"
-			_ = bootstrap.RemoveComposeWorkerMount(installDir, "/data/arch-hub")
+			if err := bootstrap.RemoveComposeWorkerMount(installDir, "/data/arch-hub"); err != nil {
+				say("warning", fmt.Sprintf("The results go to git, but the old folder stays mounted: %v", err))
+			}
 		}
 	}
 }
@@ -832,7 +834,9 @@ func setupDefaultLocalArchHub(installDir string) string {
 	_ = os.WriteFile(envPath, []byte(strings.Join(lines, "\n")+"\n"), 0600)
 
 	// Add bind mount to docker-compose.yml
-	_ = bootstrap.UpdateComposeWorkerMount(installDir, archHubDir, "/data/arch-hub")
+	if err := bootstrap.UpdateComposeWorkerMount(installDir, archHubDir, "/data/arch-hub"); err != nil {
+		say("warning", fmt.Sprintf("The worker has no folder for its results: %v", err))
+	}
 
 	// Restart worker to pick up new env + mount
 	restartCmd := exec.Command("docker", "compose", "up", "-d", "--force-recreate", "worker")

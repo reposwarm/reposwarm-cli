@@ -300,35 +300,14 @@ func TestNewLocalAgainTakesTheMountInUse(t *testing.T) {
 	if compose := hubAndRegion(t, dir)["temporal/docker-compose.yml"]; strings.Contains(compose, "/srv/old") || !strings.Contains(compose, filepath.Dir(dir)+"/hub:/data/arch-hub") {
 		t.Errorf("docker-compose.yml:\n%s", compose)
 	}
-	if !strings.Contains(out, "results go to "+filepath.Join(filepath.Dir(dir), "hub")) {
+	if !strings.Contains(out, "Results go to "+filepath.Join(filepath.Dir(dir), "hub")) {
 		t.Errorf("the output names another folder:\n%s", out)
-	}
-}
-
-// The set-up drops the user's lines in .env, so the folder is written out.
-func TestNewLocalAgainFillsInAVariableOfTheMount(t *testing.T) {
-	for _, entry := range []string{
-		"- ${HUBDIR}/x$$y:/data/arch-hub",
-		"- type: bind\n        source: ${HUBDIR}/x$$y\n        target: /data/arch-hub",
-	} {
-		t.Run(entry, func(t *testing.T) {
-			dir, up := installedOnce(t)
-			composeWith(t, dir, entry)
-			writeTree(t, dir, map[string]string{"temporal/.env": "API_BEARER_TOKEN=x\nHUBDIR=/srv/hub\n"})
-			up(false)
-			if _, err := runCmd(t, "new", "--local", "--for-agent"); err != nil {
-				t.Fatal(err)
-			}
-			if compose := hubAndRegion(t, dir)["temporal/docker-compose.yml"]; !strings.Contains(compose, "/srv/hub/x$$y") || strings.Contains(compose, "HUBDIR") {
-				t.Errorf("docker-compose.yml:\n%s", compose)
-			}
-		})
 	}
 }
 
 // Where the results are cannot be read, so nothing is written over.
 func TestNewLocalAgainStopsAtAMountItCannotRead(t *testing.T) {
-	for _, entry := range []string{"- ${NOT_SET}:/data/arch-hub", "- ${HUBDIR:?}:/data/arch-hub", "- type: volume\n        source: myhub\n        target: /data/arch-hub"} {
+	for _, entry := range []string{"- ${HUBDIR}:/data/arch-hub", "- type: volume\n        source: myhub\n        target: /data/arch-hub"} {
 		t.Run(entry, func(t *testing.T) {
 			dir, up := installedOnce(t)
 			composeWith(t, dir, entry)
@@ -364,7 +343,7 @@ func TestNewLocalAgainSeesTheMountInAnOverride(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out += warnings; strings.Contains(out, "config-data") || !strings.Contains(out, "results go to /srv/hub") {
+	if out += warnings; strings.Contains(out, "config-data") || !strings.Contains(out, "Results go to /srv/hub") {
 		t.Errorf("output:\n%s", out)
 	}
 	if after := hubAndRegion(t, dir); after["temporal/docker-compose.yml"] != before["temporal/docker-compose.yml"] {

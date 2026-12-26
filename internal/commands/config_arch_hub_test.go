@@ -87,7 +87,7 @@ func TestConfigArchHubSubcommandsRegistered(t *testing.T) {
 	}
 }
 
-// Releases up to v1.3.235 wrote the folder of the hub into the middle of the
+// Earlier releases wrote the folder of the hub into the middle of the
 // mount for ~/.aws. A change of the hub mends the file.
 func TestConfigArchHubMendsTheFileOfAnEarlierRelease(t *testing.T) {
 	const aws = "      - type: bind\n        source: \"/srv/cloud\"\n        target: /home/app/.aws\n        read_only: true\n"

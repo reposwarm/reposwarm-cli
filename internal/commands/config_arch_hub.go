@@ -66,6 +66,11 @@ Example:
 			}
 			installDir := cfg.EffectiveInstallDir()
 
+			// First, as it can be refused: then nothing is changed
+			if err := bootstrap.UpdateComposeWorkerMount(installDir, absPath, "/data/arch-hub"); err != nil {
+				return fmt.Errorf("the hub was not changed: %w", err)
+			}
+
 			// Set worker env vars
 			envVars := map[string]string{
 				"ARCH_HUB_MODE":       "local",
@@ -75,11 +80,6 @@ Example:
 			envPath := filepath.Join(composeDir, "worker.env")
 			if err := mergeWorkerEnvVars(envPath, envVars); err != nil {
 				return fmt.Errorf("updating worker.env: %w", err)
-			}
-
-			// Update docker-compose.yml with bind mount
-			if err := bootstrap.UpdateComposeWorkerMount(installDir, absPath, "/data/arch-hub"); err != nil {
-				return fmt.Errorf("updating docker-compose.yml: %w", err)
 			}
 
 			// Recreate worker container
@@ -126,6 +126,12 @@ Example:
 			}
 			installDir := cfg.EffectiveInstallDir()
 
+			// Remove any local bind mount. First, as it can be refused: then
+			// nothing is changed
+			if err := bootstrap.RemoveComposeWorkerMount(installDir, "/data/arch-hub"); err != nil {
+				return fmt.Errorf("the hub was not changed: %w", err)
+			}
+
 			// Set worker env vars
 			envVars := map[string]string{
 				"ARCH_HUB_MODE":     "git",
@@ -142,11 +148,6 @@ Example:
 			envPath := filepath.Join(composeDir, "worker.env")
 			if err := mergeWorkerEnvVars(envPath, envVars); err != nil {
 				return fmt.Errorf("updating worker.env: %w", err)
-			}
-
-			// Remove any local bind mount
-			if err := bootstrap.RemoveComposeWorkerMount(installDir, "/data/arch-hub"); err != nil {
-				return fmt.Errorf("updating docker-compose.yml: %w", err)
 			}
 
 			// Recreate worker container
