@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -66,20 +67,16 @@ Example:
 			}
 			installDir := cfg.EffectiveInstallDir()
 
-			// First, as it can be refused: then nothing is changed
-			if err := bootstrap.UpdateComposeWorkerMount(installDir, absPath, "/data/arch-hub"); err != nil {
-				return fmt.Errorf("the hub was not changed: %w", err)
-			}
-
 			// Set worker env vars
 			envVars := map[string]string{
 				"ARCH_HUB_MODE":       "local",
 				"ARCH_HUB_LOCAL_PATH": "/data/arch-hub",
 			}
 			composeDir := filepath.Join(installDir, bootstrap.ComposeSubDir)
-			envPath := filepath.Join(composeDir, "worker.env")
-			if err := mergeWorkerEnvVars(envPath, envVars); err != nil {
-				return fmt.Errorf("updating worker.env: %w", err)
+			if err := changeHub(composeDir, envVars, func() error {
+				return bootstrap.UpdateComposeWorkerMount(installDir, absPath, "/data/arch-hub")
+			}); err != nil {
+				return err
 			}
 
 			// Recreate worker container
@@ -126,12 +123,6 @@ Example:
 			}
 			installDir := cfg.EffectiveInstallDir()
 
-			// Remove any local bind mount. First, as it can be refused: then
-			// nothing is changed
-			if err := bootstrap.RemoveComposeWorkerMount(installDir, "/data/arch-hub"); err != nil {
-				return fmt.Errorf("the hub was not changed: %w", err)
-			}
-
 			// Set worker env vars
 			envVars := map[string]string{
 				"ARCH_HUB_MODE":     "git",
@@ -145,9 +136,15 @@ Example:
 			}
 
 			composeDir := filepath.Join(installDir, bootstrap.ComposeSubDir)
-			envPath := filepath.Join(composeDir, "worker.env")
-			if err := mergeWorkerEnvVars(envPath, envVars); err != nil {
-				return fmt.Errorf("updating worker.env: %w", err)
+			if err := changeHub(composeDir, envVars, func() error {
+				err := bootstrap.RemoveComposeWorkerMount(installDir, "/data/arch-hub")
+				if errors.Is(err, bootstrap.ErrMountForm) {
+					say("warning", fmt.Sprintf("The old folder stays mounted, which does no harm: %v", err))
+					return nil
+				}
+				return err
+			}); err != nil {
+				return err
 			}
 
 			// Recreate worker container
@@ -255,6 +252,26 @@ func newArchHubShowCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// changeHub changes the mount of the hub and worker.env, both or none: with only
+// one of them the worker would write its results where nobody looks.
+func changeHub(composeDir string, envVars map[string]string, changeMount func() error) error {
+	composePath := filepath.Join(composeDir, "docker-compose.yml")
+	before, err := os.ReadFile(composePath)
+	if err != nil {
+		return fmt.Errorf("the hub was not changed: %w", err)
+	}
+	if err := changeMount(); err != nil {
+		return fmt.Errorf("the hub was not changed: %w", err)
+	}
+	if err := mergeWorkerEnvVars(filepath.Join(composeDir, "worker.env"), envVars); err != nil {
+		if undo := os.WriteFile(composePath, before, 0644); undo != nil {
+			return fmt.Errorf("updating worker.env: %w; docker-compose.yml has the new hub already: %w", err, undo)
+		}
+		return fmt.Errorf("the hub was not changed: updating worker.env: %w", err)
+	}
+	return nil
 }
 
 // mergeWorkerEnvVars reads an existing worker.env file, merges in new vars, and writes back.

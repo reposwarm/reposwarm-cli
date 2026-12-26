@@ -92,12 +92,14 @@ func readHubMount(compose []byte, target string) (found hubMount, err error) {
 		}
 		return found, nil
 	}
-	volumes := mapGet(mapGet(mapGet(root, "services"), "worker"), "volumes")
-	if volumes == nil {
-		return found, nil
+	worker := mapGet(mapGet(root, "services"), "worker")
+	var items []*yaml.Node
+	if volumes := mapGet(worker, "volumes"); volumes != nil {
+		items = volumes.Content
 	}
-	unsure, unknown := false, false
-	for _, item := range volumes.Content { // docker takes the last one of two
+	unsure := false
+	unknown := mapGet(worker, "<<") != nil || mapGet(worker, "extends") != nil // more volumes can come from there
+	for _, item := range items {                                               // docker takes the last one of two
 		source, to := mountParts(item)
 		if to == "" {
 			unknown = true

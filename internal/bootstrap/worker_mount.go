@@ -15,6 +15,9 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+// ErrMountForm is a readable docker-compose.yml with volumes that cannot be edited.
+var ErrMountForm = errors.New("the worker's volumes are written in a way that this command cannot edit")
+
 // UpdateComposeWorkerMount makes hostPath the worker's only mount at
 // containerPath in docker-compose.yml.
 func UpdateComposeWorkerMount(installDir, hostPath, containerPath string) error {
@@ -148,7 +151,7 @@ func editWorkerMount(compose []byte, target, mount string) ([]byte, error) {
 	}
 	edited := []byte(out.String())
 	if !onlyMountDiffers(compose, edited, items, old, mount) {
-		return nil, errors.New("the worker's volumes are written in a way that this command cannot edit")
+		return nil, ErrMountForm
 	}
 	return edited, nil
 }
