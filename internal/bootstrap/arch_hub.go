@@ -133,8 +133,13 @@ func plainEntry(node *yaml.Node) bool {
 // comes from readPlainEnv. lost means that they went to a volume of Docker: the
 // settings name a local hub, but docker-compose.yml has no folder for it.
 func localHub(composeDir string, workerEnv *envFile) (mount hubMount, lost bool, err error) {
+	compose, noFile := os.ReadFile(filepath.Join(composeDir, "docker-compose.yml"))
 	if workerEnv.get("ARCH_HUB_MODE") != "local" {
-		return hubMount{}, false, nil
+		// The results go to git. A folder of before stays mounted, for a way back.
+		if unused, err := readHubMount(compose, archHubDir); err == nil && unused.at == archHubDir && !unused.isVolume() {
+			mount.lines = unused.lines
+		}
+		return mount, false, nil
 	}
 	target := path.Clean(cmp.Or(workerEnv.get("ARCH_HUB_LOCAL_PATH"), archHubDir))
 	for _, name := range []string{"docker-compose.override.yml", "docker-compose.override.yaml", "compose.override.yml", "compose.override.yaml"} {
@@ -145,7 +150,6 @@ func localHub(composeDir string, workerEnv *envFile) (mount hubMount, lost bool,
 			}
 		}
 	}
-	compose, noFile := os.ReadFile(filepath.Join(composeDir, "docker-compose.yml"))
 	if noFile == nil {
 		mount, err = readHubMount(compose, target)
 		if err == nil && mount.isVolume() && mount.source != dataVolume {
