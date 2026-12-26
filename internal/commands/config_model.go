@@ -61,7 +61,7 @@ Examples:
 
 			// Sync to worker env
 			if syncWorker {
-				if err := syncWorkerModel(resolved); err != nil {
+				if err := syncWorkerModel(cfg, resolved); err != nil {
 					return fmt.Errorf("worker env not updated: %w (local config was saved with model %s; retry: reposwarm config model set %s --sync)", err, resolved, input)
 				}
 			}
@@ -93,14 +93,36 @@ Examples:
 	return cmd
 }
 
-// syncWorkerModel sets ANTHROPIC_MODEL in the worker env through the API.
-func syncWorkerModel(model string) error {
-	client, err := getClient()
-	if err != nil {
-		return err
+// syncWorkerModel sets ANTHROPIC_MODEL in the worker env: in worker.env with
+// Docker, otherwise through the API.
+func syncWorkerModel(cfg *config.Config, model string) error {
+	envPath := dockerWorkerEnvPath(cfg)
+	if envPath != "" {
+		if err := writeWorkerEnv(envPath, map[string]string{"ANTHROPIC_MODEL": model}); err != nil {
+			return err
+		}
 	}
-	var resp any
-	return client.Put(ctx(), "/workers/worker-1/env/ANTHROPIC_MODEL", map[string]string{"value": model}, &resp)
+	client, err := getClient()
+	if err == nil {
+		err = putWorkerVar(client, "ANTHROPIC_MODEL", model)
+	}
+	if envPath != "" {
+		return nil // the API's copy is only shown
+	}
+	return err
+}
+
+// pinDockerWorker writes the pins, and the model when the user chose one, to
+// worker.env. Keys and other settings are for the provider commands.
+func pinDockerWorker(cfg *config.Config, envPath string) error {
+	vars := config.WorkerEnvVars(&cfg.ProviderConfig, cfg.ChosenModel())
+	for name, value := range vars {
+		_, isPin := pinLineAlias(name)
+		if !isPin && (name != "ANTHROPIC_MODEL" || value == "") {
+			delete(vars, name)
+		}
+	}
+	return writeWorkerEnv(envPath, vars)
 }
 
 func newModelShowCmd() *cobra.Command {
@@ -304,6 +326,12 @@ version suffixes.`,
 			}
 
 			// Sync pins to worker
+			envPath := dockerWorkerEnvPath(cfg)
+			if envPath != "" {
+				if err := pinDockerWorker(cfg, envPath); err != nil {
+					return fmt.Errorf("worker env not updated: %w (the pins were saved in the local config; retry: reposwarm config model pin)", err)
+				}
+			}
 			client, clientErr := getClient()
 			if clientErr == nil {
 				workerVars := config.WorkerEnvVars(&cfg.ProviderConfig, cfg.DefaultModel)
@@ -328,7 +356,7 @@ version suffixes.`,
 			for alias, id := range cfg.ProviderConfig.ModelPins {
 				output.F.KeyValue(alias, id)
 			}
-			if clientErr == nil {
+			if clientErr == nil || envPath != "" {
 				fmt.Println()
 				output.F.Warning("Restart worker to apply: reposwarm restart worker")
 			}

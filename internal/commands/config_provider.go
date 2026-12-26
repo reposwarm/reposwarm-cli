@@ -797,6 +797,8 @@ switch removes the others from worker.env and names them:
 				return err
 			}
 
+			inWorkerEnv := false // the worker has all it needs without the API
+
 			// Write to worker.env file for Docker installs (offline fallback)
 			if bootstrap.IsDockerInstall(installDir) {
 				composeDir := filepath.Join(installDir, bootstrap.ComposeSubDir)
@@ -817,6 +819,7 @@ switch removes the others from worker.env and names them:
 						output.F.Warning(fmt.Sprintf("Could not write worker.env: %v", err))
 					}
 				} else {
+					inWorkerEnv = dockerWorkerEnvPath(cfg) != ""
 					if !flagJSON {
 						output.F.Success(fmt.Sprintf("Worker env vars written to %s", workerEnvPath))
 					}
@@ -870,7 +873,9 @@ switch removes the others from worker.env and names them:
 				}
 				for k, err := range keys.sendWorkerVars(client, workerVars) {
 					writeErr = err
-					say("warning", fmt.Sprintf("Could not set worker env %s: %v", k, err))
+					if !inWorkerEnv {
+						say("warning", fmt.Sprintf("Could not set worker env %s: %v", k, err))
+					}
 				}
 				if keys.unchecked && checkFlag {
 					say("note", noInferenceCheck)
