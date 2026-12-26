@@ -808,6 +808,8 @@ switch removes the others from worker.env and names them:
 				return err
 			}
 
+			inWorkerEnv := false // the worker has all it needs without the API
+
 			// Write to worker.env file for Docker installs (offline fallback)
 			if bootstrap.IsDockerInstall(installDir) {
 				composeDir := filepath.Join(installDir, bootstrap.ComposeSubDir)
@@ -828,6 +830,7 @@ switch removes the others from worker.env and names them:
 						output.F.Warning(fmt.Sprintf("Could not write worker.env: %v", err))
 					}
 				} else {
+					inWorkerEnv = dockerWorkerEnvPath(cfg) != ""
 					if !flagJSON {
 						output.F.Success(fmt.Sprintf("Worker env vars written to %s", workerEnvPath))
 					}
@@ -877,7 +880,9 @@ switch removes the others from worker.env and names them:
 				}
 				for k, err := range keys.sendWorkerVars(client, workerVars) {
 					writeErr = err
-					say("warning", fmt.Sprintf("Could not set worker env %s: %v", k, err))
+					if !inWorkerEnv {
+						say("warning", fmt.Sprintf("Could not set worker env %s: %v", k, err))
+					}
 				}
 				if keys.unchecked && checkFlag {
 					say("note", noInferenceCheck)
@@ -1045,30 +1050,11 @@ func newProviderShowCmd() *cobra.Command {
 			provider := cfg.EffectiveProvider()
 			model := cfg.EffectiveModel()
 
-			// Check worker env via API for validation
+			// The worker's own settings, for validation
+			currentEnv, envErr := workerSettings(cfg)
 			var workerProvider string
-			client, clientErr := getClient()
-			if clientErr == nil {
-				var envResp struct {
-					Entries []struct {
-						Key   string `json:"key"`
-						Value string `json:"value"`
-						Set   bool   `json:"set"`
-					} `json:"entries"`
-				}
-				if err := client.Get(ctx(), "/workers/worker-1/env?reveal=true", &envResp); err == nil {
-					for _, e := range envResp.Entries {
-						if e.Key == "CLAUDE_CODE_USE_BEDROCK" && e.Set && e.Value == "1" {
-							workerProvider = "bedrock"
-						}
-						if e.Key == "ANTHROPIC_BASE_URL" && e.Set {
-							workerProvider = "litellm"
-						}
-					}
-					if workerProvider == "" {
-						workerProvider = "anthropic"
-					}
-				}
+			if envErr == nil {
+				workerProvider = providerOfWorker(currentEnv, &pc)
 			}
 
 			if flagJSON {
@@ -1140,95 +1126,82 @@ func newProviderShowCmd() *cobra.Command {
 			if workerProvider != "" && workerProvider != string(provider) {
 				F.Println()
 				F.Warning(fmt.Sprintf("⚠ Config drift: CLI says '%s' but worker is running '%s'", provider, workerProvider))
-				F.Info("Run: reposwarm restart worker")
+				if dockerWorkerEnvPath(cfg) != "" { // a restart reads the same file again
+					F.Info("Run: reposwarm config provider set " + string(provider) + ", do what it asks, then: reposwarm restart worker")
+				} else {
+					F.Info("Run: reposwarm restart worker")
+				}
 			}
 
 			// Environment validation
-			if clientErr == nil {
-				var envResp struct {
-					Entries []struct {
-						Key   string `json:"key"`
-						Value string `json:"value"`
-						Set   bool   `json:"set"`
-					} `json:"entries"`
-				}
-				if err := client.Get(ctx(), "/workers/worker-1/env?reveal=true", &envResp); err == nil {
-					// Build current env map
-					currentEnv := make(map[string]string)
-					for _, e := range envResp.Entries {
-						if e.Set {
-							currentEnv[e.Key] = e.Value
+			if envErr == nil {
+				// Validate environment
+				validation := config.ValidateWorkerEnv(&pc, currentEnv)
+
+				F.Println()
+				F.Section("Environment Validation")
+
+				// Show required env vars and their status
+				reqs := config.RequiredEnvVars(&pc)
+				for _, req := range reqs {
+					if !req.Required {
+						continue // Skip optional vars in display
+					}
+
+					val, hasKey := currentEnv[req.Key]
+					// Check alternatives
+					if !hasKey || val == "" {
+						for _, alt := range req.Alts {
+							if altVal, hasAlt := currentEnv[alt]; hasAlt && altVal != "" {
+								hasKey = true
+								val = altVal
+								break
+							}
 						}
 					}
 
-					// Validate environment
-					validation := config.ValidateWorkerEnv(&pc, currentEnv)
-
-					F.Println()
-					F.Section("Environment Validation")
-
-					// Show required env vars and their status
-					reqs := config.RequiredEnvVars(&pc)
-					for _, req := range reqs {
-						if !req.Required {
-							continue // Skip optional vars in display
+					if hasKey && val != "" {
+						// For sensitive values, mask them
+						displayVal := val
+						if strings.Contains(req.Key, "KEY") || strings.Contains(req.Key, "SECRET") || strings.Contains(req.Key, "TOKEN") {
+							displayVal = config.MaskedToken(val)
 						}
-
-						val, hasKey := currentEnv[req.Key]
-						// Check alternatives
-						if !hasKey || val == "" {
-							for _, alt := range req.Alts {
-								if altVal, hasAlt := currentEnv[alt]; hasAlt && altVal != "" {
-									hasKey = true
-									val = altVal
-									break
-								}
-							}
+						if req.Key == "ANTHROPIC_BASE_URL" {
+							displayVal = config.RedactURL(val) // the proxy URL may hold a password
 						}
-
-						if hasKey && val != "" {
-							// For sensitive values, mask them
-							displayVal := val
-							if strings.Contains(req.Key, "KEY") || strings.Contains(req.Key, "SECRET") || strings.Contains(req.Key, "TOKEN") {
-								displayVal = config.MaskedToken(val)
-							}
-							if req.Key == "ANTHROPIC_BASE_URL" {
-								displayVal = config.RedactURL(val) // the proxy URL may hold a password
-							}
-							// Special handling for CLAUDE_CODE_USE_BEDROCK
-							if req.Key == "CLAUDE_CODE_USE_BEDROCK" {
-								F.KeyValue(fmt.Sprintf("✓ %s", req.Key), displayVal)
-							} else if req.Key == "AWS_REGION" || req.Key == "ANTHROPIC_MODEL" {
-								F.KeyValue(fmt.Sprintf("✓ %s", req.Key), displayVal)
-							} else {
-								F.KeyValue(fmt.Sprintf("✓ %s", req.Key), displayVal)
-							}
+						// Special handling for CLAUDE_CODE_USE_BEDROCK
+						if req.Key == "CLAUDE_CODE_USE_BEDROCK" {
+							F.KeyValue(fmt.Sprintf("✓ %s", req.Key), displayVal)
+						} else if req.Key == "AWS_REGION" || req.Key == "ANTHROPIC_MODEL" {
+							F.KeyValue(fmt.Sprintf("✓ %s", req.Key), displayVal)
 						} else {
-							F.KeyValue(fmt.Sprintf("✗ %s", req.Key), fmt.Sprintf("NOT SET — %s", req.Desc))
+							F.KeyValue(fmt.Sprintf("✓ %s", req.Key), displayVal)
 						}
+					} else {
+						F.KeyValue(fmt.Sprintf("✗ %s", req.Key), fmt.Sprintf("NOT SET — %s", req.Desc))
 					}
+				}
 
-					// Special case for IAM role auth - show inherited message
-					if pc.Provider == config.ProviderBedrock &&
-					   (pc.BedrockAuth == config.BedrockAuthIAMRole || pc.BedrockAuth == "") {
-						// Check if we're NOT using access keys
-						_, hasAccessKey := currentEnv["AWS_ACCESS_KEY_ID"]
-						_, hasSecretKey := currentEnv["AWS_SECRET_ACCESS_KEY"]
-						if !hasAccessKey && !hasSecretKey {
-							F.KeyValue("✓ AWS credentials", "inherited (IAM role)")
-						}
+				// Special case for IAM role auth - show inherited message
+				if pc.Provider == config.ProviderBedrock &&
+				   (pc.BedrockAuth == config.BedrockAuthIAMRole || pc.BedrockAuth == "") {
+					// Check if we're NOT using access keys
+					_, hasAccessKey := currentEnv["AWS_ACCESS_KEY_ID"]
+					_, hasSecretKey := currentEnv["AWS_SECRET_ACCESS_KEY"]
+					if !hasAccessKey && !hasSecretKey {
+						F.KeyValue("✓ AWS credentials", "inherited (IAM role)")
 					}
+				}
 
-					// Show warnings
-					for _, warning := range validation.Warnings {
-						F.Warning(warning)
-					}
+				// Show warnings
+				for _, warning := range validation.Warnings {
+					F.Warning(warning)
+				}
 
-					// Overall status
-					if !validation.Valid {
-						F.Println()
-						F.Error("Environment validation failed. Run 'reposwarm config provider setup' to fix.")
-					}
+				// Overall status
+				if !validation.Valid {
+					F.Println()
+					F.Error("Environment validation failed. Run 'reposwarm config provider setup' to fix.")
 				}
 			}
 
