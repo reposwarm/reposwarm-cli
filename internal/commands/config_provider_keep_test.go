@@ -254,6 +254,33 @@ func TestProviderSetupAndAKeyInTheShell(t *testing.T) {
 	}
 }
 
+func TestConfigSetProxyURLSaysThatTheKeyStays(t *testing.T) {
+	const newKey = "reposwarm config set proxyKey <key>"
+	for _, tc := range []struct {
+		name, key, url string
+		told           bool
+	}{
+		{"another URL", "key-a", urlB, true},
+		{"the same URL", "key-a", urlA + "/", false},
+		{"no key saved", "", urlB, false},
+		{"the URL is cleared", "key-a", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dockerInstallWithEnv(t, map[string]any{"provider": "litellm", "proxyUrl": urlA, "proxyKey": tc.key}, "")
+			out, err := runCmd(t, "config", "set", "proxyUrl", tc.url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(out, newKey) != tc.told || strings.Contains(out, "key-a") {
+				t.Errorf("says how to change the key = %v, want %v, and no key:\n%s", !tc.told, tc.told, out)
+			}
+			if got := loadTestConfig(t).ProviderConfig; got.ProxyKey != tc.key || got.ProxyURL != tc.url {
+				t.Errorf("config = %+v", got)
+			}
+		})
+	}
+}
+
 // Next to a gateway's URL, the shell's key is the gateway's: it is no Anthropic key.
 func TestAKeyThatTheShellUsesWithAGateway(t *testing.T) {
 	const useIt = `--api-key "$ANTHROPIC_API_KEY"`
