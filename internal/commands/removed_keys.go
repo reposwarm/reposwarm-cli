@@ -11,7 +11,8 @@ import (
 // worker.env and says how to set again those that are saved nowhere else.
 // removed maps each key to that value, which is never shown.
 // provider is the one that is in use now.
-func sayRemovedKeys(removed map[string]string, provider string) {
+// isSwitch says that it was another one before.
+func sayRemovedKeys(removed map[string]string, provider string, isSwitch bool) {
 	saved := savedProviderConfig()
 	var names, lost []string
 	for key, value := range removed {
@@ -31,7 +32,11 @@ func sayRemovedKeys(removed map[string]string, provider string) {
 	sort.Strings(lost)
 	say("note", "Old values removed from worker.env: "+strings.Join(names, ", "))
 	if len(lost) > 0 {
-		say("warning", "Not saved anywhere else: "+strings.Join(lost, ", ")+". To use one again, switch back and set it: reposwarm config worker-env set <KEY> <value>")
+		how := "set it"
+		if isSwitch {
+			how = "switch back and set it"
+		}
+		say("warning", "Not saved anywhere else: "+strings.Join(lost, ", ")+". To use one again, "+how+": reposwarm config worker-env set <KEY> <value>")
 	}
 }
 
@@ -41,6 +46,12 @@ func savedProviderConfig() config.ProviderConfig {
 		return config.ProviderConfig{}
 	}
 	return cfg.ProviderConfig
+}
+
+// isSavedPairValue reports whether a key or URL of the worker is one of the config.
+func isSavedPairValue(saved config.ProviderConfig, value string) bool {
+	value = unquoted(value)
+	return value == saved.APIKey || value == saved.ProxyKey || sameAddress(value, saved.ProxyURL)
 }
 
 // savedInConfig reports whether the CLI config holds the value too. A value of

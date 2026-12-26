@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"strings"
 
 	"github.com/reposwarm/reposwarm-cli/internal/config"
@@ -77,7 +78,7 @@ type keySetup struct {
 	urlGiven   bool
 	onlySaved  bool   // the URL and key given are the saved ones: 'provider set'
 	fromShell  bool   // the key given is shellKey
-	shellKey   string // ANTHROPIC_API_KEY of the shell, "" when it is the proxy's
+	shellKey   string // ANTHROPIC_API_KEY of the shell, "" when it is a proxy's or a gateway's
 	composeDir string // "" without Docker: the worker env is behind the API
 
 	// Set by fitWorker.
@@ -134,6 +135,8 @@ func (k *keySetup) say(pc config.ProviderConfig) {
 	switch {
 	case k.provider == config.ProviderAnthropic && !k.keyGiven && k.shellKey != "" && k.savedAnthropicKey() != "" && k.shellKey != k.saved.APIKey:
 		say("warning", "ANTHROPIC_API_KEY in the shell is not the saved key and was not used. To use it: "+give+`anthropic --api-key "$ANTHROPIC_API_KEY"`)
+	case k.provider == config.ProviderAnthropic && pc.APIKey == "" && os.Getenv("ANTHROPIC_API_KEY") != pc.ProxyKey && os.Getenv("ANTHROPIC_API_KEY") != "" && config.IsGateway(os.Getenv("ANTHROPIC_BASE_URL")):
+		say("warning", "ANTHROPIC_API_KEY in the shell was not used: next to ANTHROPIC_BASE_URL in the shell it is a gateway's key. If it is your Anthropic key: "+give+`anthropic --api-key "$ANTHROPIC_API_KEY"`+". To use the gateway: "+give+`litellm --proxy-url "$ANTHROPIC_BASE_URL" --proxy-key "$ANTHROPIC_API_KEY"`)
 	case k.provider == config.ProviderLiteLLM && !k.keyGiven && pc.ProxyKey == "" && k.saved.ProxyKey != "":
 		say("warning", "The saved proxy key is not known to be for this URL, so it is no longer saved and was not sent. If the proxy needs a key: "+give+"litellm --proxy-key <key>")
 	case k.noURL, k.provider == config.ProviderLiteLLM && !k.keyGiven && pc.ProxyURL == "" && pc.ProxyKey != "":
@@ -144,10 +147,11 @@ func (k *keySetup) say(pc config.ProviderConfig) {
 // printable returns vars with a key or URL that the user did not type now hidden.
 func (k *keySetup) printable(vars map[string]string) map[string]string {
 	shown := maps.Clone(vars)
-	if _, ok := vars["ANTHROPIC_API_KEY"]; ok && (!k.keyGiven || k.fromShell) {
+	areWorkers := k.move != sendOurs // what stays there, not what was given
+	if _, ok := vars["ANTHROPIC_API_KEY"]; ok && (!k.keyGiven || k.fromShell || areWorkers) {
 		shown["ANTHROPIC_API_KEY"] = "<the saved key>"
 	}
-	if url, ok := vars["ANTHROPIC_BASE_URL"]; ok && !k.urlGiven {
+	if url, ok := vars["ANTHROPIC_BASE_URL"]; ok && (!k.urlGiven || areWorkers) {
 		shown["ANTHROPIC_BASE_URL"] = config.RedactURL(url)
 	}
 	return shown

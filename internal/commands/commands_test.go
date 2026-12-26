@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -665,29 +666,20 @@ func TestReposShowCmd(t *testing.T) {
 }
 
 func TestUpgradeCmdJSON(t *testing.T) {
-	root := NewRootCmd("1.0.0")
-	var buf bytes.Buffer
-	root.SetOut(&buf)
-	root.SetArgs([]string{"upgrade", "--json"})
+	name := binaryName(runtime.GOOS, runtime.GOARCH)
+	githubAnswers(t, 200, `{"tag_name":"v9.9.9","assets":[{"name":"`+name+`","browser_download_url":"https://example.com/`+name+`"}]}`)
 
-	old := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-	root.Execute()
-	w.Close()
-	os.Stdout = old
+	out, err := runCmd(t, "upgrade", "cli", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	var captured bytes.Buffer
-	captured.ReadFrom(r)
-	out := captured.String()
-
-	if out != "" {
-		var result map[string]any
-		if err := json.Unmarshal([]byte(out), &result); err == nil {
-			if result["current"] != "1.0.0" {
-				t.Errorf("current = %v, want 1.0.0", result["current"])
-			}
-		}
+	var result map[string]any
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if result["current"] != "test" || result["latest"] != "9.9.9" {
+		t.Errorf("result = %v", result)
 	}
 }
 
