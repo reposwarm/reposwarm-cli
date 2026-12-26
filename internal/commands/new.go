@@ -246,6 +246,8 @@ Examples:
 
 				if saidYes(reader, "Configure git provider + arch-hub now?") {
 					setupArchHub(reader, cliCfg)
+				} else if hasArchHub(dir) {
+					output.F.Info("Skipped. To change it: reposwarm config arch-hub")
 				} else {
 					output.F.Info("Skipped. Configure later:")
 					output.F.Info("  reposwarm config worker-env set GITHUB_TOKEN <token>")
