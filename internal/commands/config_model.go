@@ -133,13 +133,16 @@ func pinDockerWorker(cfg *config.Config, envPath string) error {
 }
 
 // writeModelLines writes model names to worker.env, unless the worker still runs
-// a provider that names its models in another way: 'config set provider' does not
-// change the worker.
+// another provider, which can name its models in another way: 'config set
+// provider' does not change the worker.
 func writeModelLines(cfg *config.Config, envPath string, vars map[string]string) error {
-	env, provider := readEnvLines(envPath), cfg.EffectiveProvider()
-	inFile := providerInFile(env)
-	hasProvider := inFile != string(config.ProviderAnthropic) || unquoted(env["ANTHROPIC_API_KEY"]) != ""
-	if hasProvider && (inFile == string(config.ProviderBedrock)) != (provider == config.ProviderBedrock) {
+	settings, err := workerSettings(cfg)
+	if err != nil {
+		return err
+	}
+	provider, inFile := cfg.EffectiveProvider(), providerOfWorker(settings, &cfg.ProviderConfig)
+	hasProvider := inFile != string(config.ProviderAnthropic) || settings["ANTHROPIC_API_KEY"] != ""
+	if hasProvider && inFile != string(provider) {
 		return fmt.Errorf("the worker still runs %s; this gives it %s and the model: reposwarm config provider set %s", inFile, provider, provider)
 	}
 	return writeWorkerEnv(envPath, vars)
