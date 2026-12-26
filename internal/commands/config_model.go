@@ -152,21 +152,8 @@ func newModelShowCmd() *cobra.Command {
 
 			// Get worker model from env
 			var workerModel string
-			if clientErr == nil {
-				var envResp struct {
-					Entries []struct {
-						Key   string `json:"key"`
-						Value string `json:"value"`
-						Set   bool   `json:"set"`
-					} `json:"entries"`
-				}
-				if err := client.Get(ctx(), "/workers/worker-1/env?reveal=true", &envResp); err == nil {
-					for _, e := range envResp.Entries {
-						if e.Key == "ANTHROPIC_MODEL" && e.Set {
-							workerModel = e.Value
-						}
-					}
-				}
+			if env, err := workerSettings(cfg); err == nil {
+				workerModel = env["ANTHROPIC_MODEL"]
 			}
 
 			if flagJSON {

@@ -667,11 +667,11 @@ reposwarm services --json | jq '.[] | {name, status, pid}'
 | `reposwarm config worker-env unset <K>` | Remove worker env var |
 | `reposwarm config provider setup` | Interactive provider setup (Anthropic, Bedrock, LiteLLM) |
 | `reposwarm config provider set <provider>` | Quick-switch provider (`anthropic`, `bedrock`, `litellm`) |
-| `reposwarm config provider show` | Show provider config + drift detection |
-| `reposwarm config model set <alias\|id>` | Set model (resolves aliases per provider, `--sync` to worker) |
+| `reposwarm config provider show` | Show provider config + drift detection. It checks what the worker reads: `worker.env` in a Docker install, else the settings behind the API |
+| `reposwarm config model set <alias\|id>` | Set model (resolves aliases per provider, `--sync` to worker, then `restart worker`) |
 | `reposwarm config model show` | Show model across CLI, server, and worker |
 | `reposwarm config model list` | List aliases with resolved IDs per provider |
-| `reposwarm config model pin` | Pin all model aliases to current versions |
+| `reposwarm config model pin` | Pin all model aliases to current versions, in the config and for the worker (then `restart worker`). A model you chose goes to the worker too |
 | `reposwarm config git setup` | Interactive git provider setup |
 | `reposwarm config git set <provider>` | Set git provider (`github`, `codecommit`, `gitlab`, `azure`, `bitbucket`) |
 | `reposwarm config git show` | Show git provider config |

@@ -1,6 +1,9 @@
 package commands
 
-import "github.com/reposwarm/reposwarm-cli/internal/api"
+import (
+	"github.com/reposwarm/reposwarm-cli/internal/api"
+	"github.com/reposwarm/reposwarm-cli/internal/config"
+)
 
 // workerEnvBehindAPI returns what is set in the worker's .env behind the API.
 // It shows settings such as AWS_PROFILE in full and masks the keys (an old or
@@ -25,6 +28,48 @@ func workerEnvBehindAPI(client *api.Client) (map[string]string, error) {
 		}
 	}
 	return found, nil
+}
+
+// workerSettings returns the settings that the worker runs with after a restart:
+// those in worker.env with Docker, otherwise what the API shows.
+func workerSettings(cfg *config.Config) (map[string]string, error) {
+	settings := map[string]string{}
+	if envPath := dockerWorkerEnvPath(cfg); envPath != "" {
+		for name, value := range readEnvLines(envPath) {
+			settings[name] = unquoted(value)
+		}
+		return settings, nil
+	}
+	client, err := getClient()
+	if err != nil {
+		return nil, err
+	}
+	var env struct {
+		Entries []struct {
+			Key   string `json:"key"`
+			Value string `json:"value"`
+			Set   bool   `json:"set"`
+		} `json:"entries"`
+	}
+	if err := client.Get(ctx(), "/workers/worker-1/env?reveal=true", &env); err != nil {
+		return nil, err
+	}
+	for _, entry := range env.Entries {
+		if entry.Set {
+			settings[entry.Key] = entry.Value
+		}
+	}
+	return settings, nil
+}
+
+// providerOfWorker returns the provider that the worker's settings are for. A URL
+// that is not the saved proxy's is the user's own gateway under anthropic.
+func providerOfWorker(settings map[string]string, pc *config.ProviderConfig) string {
+	provider := providerInFile(settings)
+	if provider == string(config.ProviderLiteLLM) && pc.Provider != config.ProviderLiteLLM && ownerOfURL(settings["ANTHROPIC_BASE_URL"], pc.ProxyURL) != ours {
+		return string(config.ProviderAnthropic)
+	}
+	return provider
 }
 
 // isMasked reports whether value is what the API shows instead of a real one.
